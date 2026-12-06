@@ -1,0 +1,36 @@
+# Rust
+/target/
+**/target/
+
+# Node / UI
+node_modules/
+/ui/dist/
+*.tsbuildinfo
+
+# Tauri
+/src-tauri/target/
+/src-tauri/gen/
+
+# Benchmarks and test output
+/criterion/
+/test-results/
+/playwright-report/
+
+# Reference copies of voidtools Everything (downloaded locally, never committed)
+/reference/
+
+# Local data and secrets
+*.db
+*.db-journal
+.env
+.env.*
+*.pfx
+*.p12
+
+# Editors and OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,866 @@
+# Glass Finder: Everything Parity Checklist
+
+Every user-visible feature of voidtools Everything that Glass Finder must match, one checkbox each.
+This file is the contract for "1:1 parity". Each item gets a test ID once it is implemented.
+
+## Legend
+
+| Mark | Meaning |
+|---|---|
+| `[ ]` | not started |
+| `[~]` | partly done |
+| `[x]` | done and covered by a test |
+| **1.5** | documented as "Requires Everything 1.5". Untagged items exist in 1.4 and 1.5 |
+| **VERIFY** | the source was a summary, forum post, header comment or memory, not verbatim docs. Re-check before implementing |
+| **N/A** | not implemented on purpose. Reason given in section 16 |
+| **GF** | Glass Finder extension, not an Everything feature. Listed only where it shares a name with one |
+| P1 to P6 | target phase (see the master plan) |
+
+Item IDs (`SYN-001` and so on) stay fixed once assigned, so tests and commits can cite them.
+
+## Parity target (proposed, needs your confirmation)
+
+The voidtools site now documents **Everything 1.5**. Many features there are tagged "Requires Everything 1.5".
+Proposed target: **all 1.4 behavior, plus every 1.5 feature listed here**.
+Where 1.4 and 1.5 disagree (for example Ctrl+T, `len:`, the Picture/Image filter), the 1.5 behavior wins and the 1.4 form is kept as an alias where possible. Section 15 lists each case.
+
+## Sources (read 2026-12-06)
+
+- Search: [searching](https://www.voidtools.com/support/everything/searching/), [search_syntax](https://www.voidtools.com/support/everything/search_syntax/), [search_modifiers](https://www.voidtools.com/support/everything/search_modifiers/), [search_functions](https://www.voidtools.com/support/everything/search_functions/), [properties](https://www.voidtools.com/support/everything/properties/)
+- Settings: [options](https://www.voidtools.com/support/everything/options/), [indexes](https://www.voidtools.com/support/everything/indexes/), [folder_indexing](https://www.voidtools.com/support/everything/folder_indexing/), [file_lists](https://www.voidtools.com/support/everything/file_lists/), [ini](https://www.voidtools.com/support/everything/ini/) (verbatim to about 55%, the rest from a summary)
+- Service and instances: [everything_service](https://www.voidtools.com/support/everything/everything_service/), [multiple_instances](https://www.voidtools.com/support/everything/multiple_instances/)
+- UI: [keyboard_shortcuts](https://www.voidtools.com/support/everything/keyboard_shortcuts/), [using_everything](https://www.voidtools.com/support/everything/using_everything/), [results](https://www.voidtools.com/support/everything/results/), [run_history](https://www.voidtools.com/support/everything/run_history/), [search_history](https://www.voidtools.com/support/everything/search_history/), [FAQ](https://www.voidtools.com/faq/)
+- Interfaces: [command_line_options](https://www.voidtools.com/support/everything/command_line_options/), [command_line_interface (es.exe)](https://www.voidtools.com/support/everything/command_line_interface/), [http](https://www.voidtools.com/support/everything/http/), [etp](https://www.voidtools.com/support/everything/etp/), [sdk](https://www.voidtools.com/support/everything/sdk/) and its function pages, [ipc](https://www.voidtools.com/support/everything/sdk/ipc/), [ipc_c_example](https://www.voidtools.com/support/everything/sdk/ipc_c_example/)
+- IPC header (MIT): [voidtools/ES src/everything_ipc.h](https://github.com/voidtools/ES)
+- Returned 404: `/support/everything/filters/`, `/support/everything/bookmarks/`
+- Not read yet (needed in Phase 3): result_omissions, recent_changes, index_journal, find_duplicates, everything_server, plugins, customizing, language_ids, the tail of the INI page, the remaining SDK function pages, the ES source for IPC v3
+
+---
+
+## 1. Search syntax
+
+### 1.1 Grammar and operators (P3)
+
+- [ ] SYN-001 Term form `[!][modifier:]...[function:]text`
+- [ ] SYN-002 Space = AND
+- [ ] SYN-003 `|` = OR. Spaces around `|` are ignored
+- [ ] SYN-004 `!` = NOT, applies to the next term or group
+- [ ] SYN-005 `< >` grouping. Also a sub-expression inside a function value (`content:<abc 123>`)
+- [ ] SYN-006 `" "` makes text literal (spaces, operators, wildcards)
+- [ ] SYN-007 Default precedence: OR binds tighter than AND (`a b | c` = `a AND (b OR c)`)
+- [ ] SYN-008 Option: AND binds tighter than OR (Options > Search; INI `operator_precedence` 0 = OR first, 1 = AND first)
+- [ ] SYN-009 Per-query `?and-precedence:` and `?or-precedence:` **1.5**
+- [ ] SYN-010 "Allow literal operators": `AND`, `OR`, `NOT` words act as operators. Quotes escape them
+- [ ] SYN-011 Terms are reordered so the cheapest run first. `no-reorder:` turns this off **1.5**
+- [ ] SYN-012 `no-!:` treats `!` as a literal character **1.5**
+- [ ] SYN-013 "Replace forward slashes with backslashes" option (default VERIFY)
+- [ ] SYN-014 Entities `&sp: &vert: &excl: &lt: &gt: &quot: &#n: &#xn: &quest: &ast:` **1.5**
+- [ ] SYN-015 Function and modifier names are case-insensitive, and their dashes are optional (`date-modified:` = `datemodified:`)
+- [ ] SYN-016 `*` after a modifier or function name makes the rest of the query literal (`regex*:`, `wildcards*:`) **1.5**
+- [ ] SYN-017 `::` prefix forces the built-in meaning when a user macro has the same name **1.5**
+- [ ] SYN-018 `?` prefix makes a modifier apply to the rest of the query **1.5**
+- [ ] SYN-019 `no-` prefix disables a modifier (`no-case:`). 1.4 spellings without the dash also work (`nocase:`)
+- [ ] SYN-020 Modifiers apply to `< >` groups as well as single terms
+- [ ] SYN-021 Empty search shows every indexed item (unless "Hide results when search is empty" is on)
+
+### 1.2 Wildcards (P3)
+
+- [ ] WC-001 `*` matches zero or more characters, but not `\`
+- [ ] WC-002 `**` matches zero or more characters, including `\` **1.5**
+- [ ] WC-003 `?` matches exactly one character, but not `\`
+- [ ] WC-004 A wildcard term must match the whole filename: `foo*` = starts with foo, `*foo*` = contains foo ("Match whole filename when using wildcards", default on)
+- [ ] WC-005 With that option off, wildcard terms match anywhere in the name
+- [ ] WC-006 `wildcards:` extended set: `#` digit, `[abc]`, `[!abc]`, `\` C-style escapes **1.5**
+- [ ] WC-007 `no-wildcards:` makes `*` and `?` literal. INI `wildcards` (default 1)
+- [ ] WC-008 `star-all:` (`starall:`) lets `*` also match `\` and `/` **1.5**
+
+### 1.3 Path matching (P3)
+
+- [ ] PATH-001 A term containing `\` is matched against the full path (`\downloads`)
+- [ ] PATH-002 Trailing `\` = folders only, exact folder (`C:\windows\media\`)
+- [ ] PATH-003 Without a trailing `\`, a path term also matches longer names (`C:\windows\media` matches `C:\Windows\Media2`)
+- [ ] PATH-004 Match Path toggle (Ctrl+U), and `path:` / `\:` / `no-path:` per term
+- [ ] PATH-005 A drive term `d:` limits results to that drive. `d:|e:` and `!e:` work too
+- [ ] PATH-006 UNC paths (`\\server\share\`)
+- [ ] PATH-007 Quoted paths with spaces (`"c:\program files\"`)
+- [ ] PATH-008 Filename parts that can be targeted: full path, name, path, stem, extension
+
+### 1.4 Matching options: toggles, modifiers and defaults (P3)
+
+Each option exists as a menu toggle, a status bar indicator, a Home default, a filter or bookmark setting, an IPC flag and a modifier.
+
+- [ ] OPT-001 Match case: Ctrl+I, `case:` / `no-case:`. Default off
+- [ ] OPT-002 Match whole word: Ctrl+B, `whole-words:` / `ww:` / `no-whole-words:` (1.4: `wholeword:`, `nowholeword:`, `noww:`)
+- [ ] OPT-003 Match path: Ctrl+U
+- [ ] OPT-004 Match diacritics: Ctrl+M, `diacritics:` / `diac:` / `no-diacritics:`
+- [ ] OPT-005 Match prefix (start of words): `prefix:` / `no-prefix:` **1.5**
+- [ ] OPT-006 Match suffix (end of words): `suffix:` / `no-suffix:` **1.5**
+- [ ] OPT-007 Ignore punctuation: `ignore-punctuation:` / `nopunc:` **1.5**
+- [ ] OPT-008 Ignore white-space: `ignore-whitespace:` / `nows:` **1.5**
+- [ ] OPT-009 Regex (global toggle): Ctrl+R. When on, all normal syntax is off and the whole search is one regex
+- [ ] OPT-010 Wildcards on or off (INI `wildcards`)
+- [ ] OPT-011 Pinyin (INI `pinyin`, default 0)
+
+### 1.5 Search modifiers (P3)
+
+Syntax: `modifier:[function:]text`.
+
+Text and name matching
+- [ ] MOD-001 `case:` / `no-case:`
+- [ ] MOD-002 `diacritics:` (`diac:`) / `no-diacritics:`
+- [ ] MOD-003 `ignore-punctuation:` (`nopunc:`) / `no-ignore-punctuation:` **1.5**
+- [ ] MOD-004 `ignore-whitespace:` (`nows:`) / `no-ignore-whitespace:` **1.5**
+- [ ] MOD-005 `file:` (files only). 1.4 aliases `files:`, `nofileonly:`
+- [ ] MOD-006 `folder:` (folders only). 1.4 aliases `folders:`, `nofolderonly:`
+- [ ] MOD-007 `path:` (`\:`) / `no-path:` (1.4 `nopath:`)
+- [ ] MOD-008 `prefix:` / `no-prefix:` **1.5**
+- [ ] MOD-009 `suffix:` / `no-suffix:` **1.5**
+- [ ] MOD-010 `whole:` (`wfn:`, `whole-filename:`, `entire:`) / `no-whole:` (1.4 `wholefilename:`, `nowfn:`, `nowholefilename:`)
+- [ ] MOD-011 `whole-words:` (`ww:`) / `no-whole-words:`
+- [ ] MOD-012 `start-with:` (`^:`, 1.4 `startwith:`)
+- [ ] MOD-013 `end-with:` (`$:`, 1.4 `endwith:`)
+- [ ] MOD-014 `multi-string:` / `no-multi-string:` (how multi-value properties are matched)
+- [ ] MOD-015 `all-strings:` (every value of a multi-value property must match)
+
+Content matching
+- [ ] MOD-016 `each-line:` (`eachline:`). Match per line, stop at the first matching line
+- [ ] MOD-017 `binary:` (byte stream, `\xNN` escapes)
+- [ ] MOD-018 `hex:` (two-digit hex pairs become bytes)
+
+Search mode
+- [ ] MOD-019 `regex:` / `no-regex:`. Per term, normal syntax stays on elsewhere. `regex:` consumes `|`
+- [ ] MOD-020 `len:` (match by UTF-16 length). See decision D-002 for the 1.4 `len:` function
+- [ ] MOD-021 `wildcards:` / `no-wildcards:`
+- [ ] MOD-022 `pinyin:` (`py:`), `pinyin-jian:` (`pyj:`), `pinyin-quan:` (`pyq:`)
+- [ ] MOD-023 `soundex:` (SQL soundex, prefix, A to Z only)
+- [ ] MOD-024 `to-string:`, `to-integer:`, `to-number:` (`#:`)
+- [ ] MOD-025 `hex-to-number:`
+- [ ] MOD-026 `metric:` / `no-metric:` (1 KB = 1000 instead of 1024)
+- [ ] MOD-027 1.4 modifiers `ascii:` / `noascii:` and `utf8:` (VERIFY meaning; accept them at minimum)
+
+Result management
+- [ ] MOD-028 `enable-result-omissions:` / `disable-result-omissions:` **1.5**
+- [ ] MOD-029 `enable-temp-result-omissions:` / `disable-temp-result-omissions:` **1.5**
+- [ ] MOD-030 `no-highlight:`
+- [ ] MOD-031 `search-current-results:` / `no-search-current-results:` (default on) **1.5**
+- [ ] MOD-032 `from-disk:` (`fromdisk:`). Read values from disk, not from the index
+- [ ] MOD-033 `notindexed:` (match properties that are not indexed) **1.5**
+- [ ] MOD-034 `no-substitute:` (turn off `$property:` expansion)
+
+Parsing, filters and menus
+- [ ] MOD-035 `and-precedence:`, `or-precedence:` **1.5**
+- [ ] MOD-036 `no-!:`, `no-reorder:` **1.5**
+- [ ] MOD-037 `and-filter:`, `or-filter:` (how a filter combines with the search; default OR) **1.5**
+- [ ] MOD-038 `menu-break:`, `menu-separator:` (layout of filter and bookmark menus) **1.5**
+
+Regex flags
+- [ ] MOD-039 `dot-all:` (`dotall:`), `global:`, `multi-line:` (`multiline:`), `ungreedy:`, `no-fast-regex:`
+
+### 1.6 Comparison and range syntax (P3)
+
+- [ ] CMP-001 `f:value` = equal within the value's precision (`size:1kb` = 1024 to 2047 bytes)
+- [ ] CMP-002 `f:=value` and `f:==value` = exact
+- [ ] CMP-003 `f:<v`, `f:<=v`, `f:>v`, `f:>=v`
+- [ ] CMP-004 `f:!=v` = not exactly. `f:!v` = not within precision
+- [ ] CMP-005 Ranges `f:a..b` and `f:a-b` (inclusive)
+- [ ] CMP-006 `f:unknown` = value not indexed or not gathered
+- [ ] CMP-007 `f:` with an empty value = any non-zero number or non-empty text
+- [ ] CMP-008 `;` lists are OR (`width:1920;3840`)
+- [ ] CMP-009 `!f:value` negation
+
+### 1.7 Size syntax (P3)
+
+- [ ] SIZE-001 Plain bytes (`size:65536`)
+- [ ] SIZE-002 Units `KB MB GB TB`, case-insensitive, 1 KB = 1024
+- [ ] SIZE-003 `metric:` makes units 1000-based
+- [ ] SIZE-004 Ranges `size:20mb..30mb` and `size:20mb-30mb`
+- [ ] SIZE-005 Named sizes (VERIFY exact edges against the in-app syntax help):
+  `empty` = 0 · `tiny` = more than 0 up to 10 KB · `small` = 10 KB to 100 KB · `medium` = 100 KB to 1 MB · `large` = 1 MB to 16 MB · `huge` = 16 MB to 128 MB · `gigantic` = over 128 MB · `unknown`
+- [ ] SIZE-006 INI thresholds for named sizes (`size_tiny` .. `size_huge`) (VERIFY)
+- [ ] SIZE-007 `size-on-disk:` uses the same units, rounded to cluster size
+- [ ] SIZE-008 GF: accept `KiB MiB GiB TiB` as 1024-based too (superset, harmless)
+
+### 1.8 Date and duration syntax (P3)
+
+- [ ] DATE-001 Constants: `today`, `yesterday`, `mtd`, `ytd`, `qtd`, `unknown`
+- [ ] DATE-002 Month names, full and 3-letter (`january`, `jan` ...)
+- [ ] DATE-003 Weekday names, full and 3-letter (`monday`, `mon` ...)
+- [ ] DATE-004 1.4 relative keywords (VERIFY): `tomorrow`; `<last|past|prev|current|this|coming|next><year|month|week>` (`thisweek`, `lastmonth`); `<last|past|prev|coming|next><N><years|months|weeks|days|hours|minutes|mins|seconds|secs>` (`last2weeks`)
+- [ ] DATE-005 Relative `N<unit>`: years, months, weeks, days, hours, minutes, seconds, meaning "within the last N" (`dm:7days`)
+- [ ] DATE-006 `MM/YYYY` and `YYYY/MM`
+- [ ] DATE-007 `DD/MM/YYYY`, `YYYY/MM/DD`, `MM/DD/YYYY`, ordered by the user's locale
+- [ ] DATE-008 ISO 8601 extended `YYYY[-MM[-DD[Thh[:mm[:ss[.sss]]]]]]`, with `*` wildcards
+- [ ] DATE-009 ISO 8601 basic `YYYYMMDD[Thh[mm[ss[.sss]]]]`
+- [ ] DATE-010 `YYMMDD`, `YYYY`, `YY` (current century)
+- [ ] DATE-011 Excel serial dates (10000 to 99999)
+- [ ] DATE-012 FILETIME (9 or more digits, or `0x` hex)
+- [ ] DATE-013 Ranges with `..` and comparisons (`dm:>2024`, `dm:2024-01..2024-03`)
+- [ ] DATE-014 Precision: a value covers its whole period (`dm:2024` = all of 2024)
+- [ ] DATE-015 Date-part values: `day:25`, `day-of-week:monday`, `hour:>12`, `month:december`, `time:10am..2pm`, `time:17:30..18:30`, `year:2000..2010`
+- [ ] DATE-016 Durations: unit form `[nh][nm][ns]` (`hours|hour|h`, `minutes|minute|mins|min|m`, `seconds|second|secs|sec|s`)
+- [ ] DATE-017 Durations: clock form `[[[days:]hours:]minutes:]seconds[.ms]`
+- [ ] DATE-018 Durations: ISO 8601 (`PnYnMnDTnHnMnS`, `PnW`)
+
+### 1.9 Attributes (P3)
+
+- [ ] ATTR-001 Letters: A archive, C compressed, D directory, E encrypted, H hidden, I not content indexed, L reparse point, M recall on data access, N normal, O offline, P pinned, R read-only, S system, T temporary, U unpinned, V integrity stream, X no scrub data
+- [ ] ATTR-002 Every listed letter must match (`attrib:RASH`)
+- [ ] ATTR-003 Decimal or `0x` hex value (`attrib:0x200` = sparse)
+- [ ] ATTR-004 Aliases `attributes:`, `attrib:`, `attr:`
+
+### 1.10 Search functions
+
+Syntax `[modifier:]function:value`. Empty value = any non-zero or non-empty value.
+Functions marked † need the property system (Windows Property System, then built-in handlers, then `.metadata.efu`, then ADS; see IDX-060). Target: core functions P3, † functions P3 to P5.
+
+**Dates**
+- [ ] FN-001 `date-modified:` (`dm:`) + parts `-date -day -day-of-week -hour -month -time -year` (`dmdate: dmday: dmdow: dmhour: dmmonth: dmtime: dmyear:`)
+- [ ] FN-002 `date-created:` (`dc:`) + the same parts (`dcdate:` ... `dcyear:`)
+- [ ] FN-003 `date-accessed:` (`da:`) + the same parts (`dadate:` ... `dayear:`)
+- [ ] FN-004 `date-changed:` (NTFS change time)
+- [ ] FN-005 `date-recently-changed:` (`rc:`). Needs recent-changes indexing
+- [ ] FN-006 `date-run:` (1.4 `dr:`, VERIFY). Needs run history
+- [ ] FN-007 `date-deleted:` (Recycle Bin items)
+- [ ] FN-008 † `date-taken:`, `date-acquired:`, `date-encoded:` (`date-media-created:`), `date-released:`, `date-content-created:`, `date-printed:`, `date-saved:`, `date-received:`, `date-sent:`, `digital-signature-timestamp:`
+
+**Size and counts**
+- [ ] FN-010 `size:`
+- [ ] FN-011 `size-on-disk:`
+- [ ] FN-012 `name-length:` (`namelen:`)
+- [ ] FN-013 `full-path-length:` (`fullpathlen:`)
+- [ ] FN-014 `child-count:`, `child-file-count:`, `child-folder-count:` (1.4 `childcount:` ...)
+- [ ] FN-015 `descendant-count:`, `descendant-file-count:`, `descendant-folder-count:`
+- [ ] FN-016 `parent-count:` (`depth:`, 1.4 `parents:`)
+- [ ] FN-017 `run-count:` (1.4 `runcount:`)
+- [ ] FN-018 `hard-link-count:`
+- [ ] FN-019 `alternate-data-stream-count:` (`adscount:`)
+- [ ] FN-020 † `rating:` (1 to 5)
+- [ ] FN-021 † `container-file-count:` (archives)
+
+**Names, paths and hierarchy**
+- [ ] FN-030 `name:`
+- [ ] FN-031 `stem:` (files: name without extension; folders: full name)
+- [ ] FN-032 `full-path:`
+- [ ] FN-033 `location:` (`loc:`). Parent path contains the text; the folder itself is excluded
+- [ ] FN-034 `parent:` (exact absolute parent path)
+- [ ] FN-035 `parent-name:`
+- [ ] FN-036 `ancestor:` (absolute path, any depth), `ancestor-name:`
+- [ ] FN-037 `root:` (VERIFY 1.4 versus 1.5 meaning)
+- [ ] FN-038 `child:`, `child-file:`, `child-folder:` (direct children match)
+- [ ] FN-039 `descendant:`, `descendant-file:`, `descendant-folder:` (any depth)
+- [ ] FN-040 `sibling:`, `sibling-file:`, `sibling-folder:` (supports `$stem:` and wildcards)
+- [ ] FN-041 `empty:` (empty folders, from the index)
+- [ ] FN-042 `ext:` (`;` list; leading `.`, `*` and `*.` are stripped; wildcards allowed; `ext:` alone = no extension)
+- [ ] FN-043 `extension:` (single value)
+- [ ] FN-044 `type:` (registry type name; slow)
+- [ ] FN-045 † `kind:` (multi-value), `perceived-type:`
+- [ ] FN-046 `file-id:` (`frn:`; decimal or `0x` hex), `parent-file-id:` (`parentfrn:`)
+- [ ] FN-047 `filelist:`, `filelist-filename:`, `filelist-full-path:` (`;` lists, wildcards)
+- [ ] FN-048 `shortcut-target:` (.lnk), `url:` (.url)
+- [ ] FN-049 `exists:`, `file-exists:`, `folder-exists:` (with `$1:` substitution)
+- [ ] FN-050 1.4 `fsi:` (file system index, VERIFY), `len:` (see D-002)
+- [ ] FN-051 `hard-link-filenames:` (`hardlink-filename:`), `alternate-data-stream-names:` (`adsnames:`, `adsname:`)
+
+**Attributes and status**
+- [ ] FN-060 `attributes:` (`attrib:`, `attr:`)
+- [ ] FN-061 `online:`, `offline:`, † `offline-availability:`, † `offline-status:`, † `status:` (sync state)
+- [ ] FN-062 † `owner:`, † `shared-with:`, † `computer:`, `volume-label:`
+- [ ] FN-063 `network-index-host:` (only meaningful with network indexes, see N/A-06)
+
+**Content and hashes** (slow; always evaluated last)
+- [ ] FN-070 `content:` (plain text plus IFilters)
+- [ ] FN-071 1.4 encoding-forced variants `ansicontent:`, `utf8content:`, `utf16content:`, `utf16becontent:` (VERIFY)
+- [ ] FN-072 `content-type:` (from the extension), `file-signature:` (from the file header)
+- [ ] FN-073 `character-encoding:` (ANSI, UTF-8, UTF-16 (BE), UTF-16 (LE))
+- [ ] FN-074 `crc32:` (`crc:`), `crc64:`, `md5:`, `sha1:`, `sha256:` (also SHA384 and SHA512 from `.metadata.efu`)
+- [ ] FN-075 `system-index:` (`si:`, Windows Search AQS). See N/A-09
+
+**Duplicates and distinct**
+- [ ] FN-080 `dupe:` (by name by default; `dupe:size;sha256` style property lists)
+- [ ] FN-081 `dupe-count:`, `dupe-min:`, `dupe-max:`
+- [ ] FN-082 `dupe-from:` (folder, including subfolders; wildcards)
+- [ ] FN-083 `distinct:` (`distinct:path;ext`), `distinct-sort:`, `unique:`
+- [ ] FN-084 1.4 forms `sizedupe:`, `namepartdupe:`, `dmdupe:`, `dcdupe:`, `dadupe:`, `attribdupe:` as aliases (VERIFY exact 1.4 list)
+
+**Regex captures and substitution**
+- [ ] FN-090 `regular-expression-match0:` to `9:` (`regmatch0:` to `regmatch9:`)
+- [ ] FN-091 `$0:` to `$9:` capture substitution; `$property-name:` substitution per item
+
+**Audio** †
+- [ ] FN-100 `album:`, `album-artist:`, `artist:` (multi), `composer:`, `conductor:`, `genre:`, `mood:`, `period:`, `subtitle:`, `title:`, `year:`, `track:`, `part-of-set:`, `part-of-a-compilation:` (boolean), `initial-key:`, `beats-per-minute:` (`bpm:`)
+- [ ] FN-101 `length:` (`duration:`), `audio-bitrate:`, `total-bitrate:`, `audio-bits-per-sample:`, `audio-channels:`, `audio-format:`, `audio-sample-rate:`, `audio-track-count:`
+- [ ] FN-102 `encoded-by:`, `protected:` (DRM, boolean), `publisher:`, `producer:`, `software:`, `parental-rating:`, `parental-rating-reason:`, `copyright:`, `comment:`, `description:`, `authors:` (`author:`, multi), `tags:` (`tag:`)
+- [ ] FN-103 1.4 `bitrate:` alias (VERIFY)
+
+**Video** †
+- [ ] FN-110 `width:` (`wide:`), `height:` (`high:`), `dimensions:` (`WIDTHxHEIGHT`), `aspect-ratio:`, `frame-count:`, `frame-rate:` (`fps:`)
+- [ ] FN-111 `video-bitrate:`, `video-format:`, `video-track-count:`, `subtitle-track-count:`, `director:` (multi), `writer:` (multi), plus the audio properties above
+
+**Image** †
+- [ ] FN-120 `bit-depth:` (`bpp:`, 1.4 `bitdepth:`), `orientation:`, `horizontal-resolution:`, `vertical-resolution:`
+- [ ] FN-121 `camera-maker:` (`cameramake:`), `camera-model:`, `lens-model:`, `aperture:`, `f-stop:`, `max-aperture:`, `focal-length:`, `35mm-focal-length:`
+- [ ] FN-122 `exposure-bias:`, `exposure-program:`, `exposure-time:`, `iso-speed:`, `flash-mode:`, `metering-mode:`, `white-balance:`, `light-source:`
+- [ ] FN-123 `saturation:`, `contrast:`, `brightness:`, `exif-version:`, `latitude:`, `longitude:`, `altitude:`, `people:`, `subject:`, `subject-distance:`
+
+**Document** †
+- [ ] FN-130 `page-count:`, `word-count:`, `line-count:`, `slide-count:`, `total-editing-time:`
+- [ ] FN-131 `last-author:`, `category:`, `company:`, `content-status:`, `document-content-type:`
+
+**Email** †
+- [ ] FN-140 `from:`, `to:`, `subject:`, `date-received:`, `date-sent:`
+
+**Executable** †
+- [ ] FN-150 `version:`, `product-name:`, `product-version:`, `company:`, `language:`, `trademarks:` (`trademark:`)
+- [ ] FN-151 `digital-signature-name:`, `digital-signature-timestamp:`
+- [ ] FN-152 `is-running:` (no value)
+
+**Archives** †
+- [ ] FN-160 `container-filenames:`
+
+**Sort and result control**
+- [ ] FN-170 `sort:` (any property; `-ascending` / `-descending` suffix; quotes for names with spaces), `sort-ascending:`, `sort-descending:`
+- [ ] FN-171 `sort-mix:` / `no-sort-mix:` (mix files and folders)
+- [ ] FN-172 `folders-first:` / `no-folders-first:`, `folders-first-ascending:`, `folders-first-descending:`
+- [ ] FN-173 `count:` (limit results)
+- [ ] FN-174 `max-threads:` (0 = one per CPU)
+
+**UI overrides** (apply only while the search is active) **1.5**
+- [ ] FN-180 `details:`, `thumbnails:` (optional size)
+- [ ] FN-181 `columns:` (`;` list or JSON), `add-columns:` (`addcol:`, `addcolumn:`; optional `:index`), `remove-columns:` (`remove-column:`)
+- [ ] FN-182 `layout:`, `add-layout:`, `remove-layout:` (items: preview, folders, filters, filterbar, menu, fullscreen-menu, statusbar, header)
+- [ ] FN-183 `preview:` / `no-preview:`, `folders-sidebar:`, `filters-sidebar:`, `bookmarks-sidebar:` (and `no-` forms)
+- [ ] FN-184 `on-top:` / `no-on-top:`, `alternate-row-color:` / `no-alternate-row-color:`
+
+**Not in the Everything docs** (requested in the brief, kept out of parity)
+- [ ] FN-190 GF `top:` (alias of `count:`), GF `isdupe:`, GF `tag:` for Glass Finder tags. Note that `tag:` is already an Everything alias of `tags:` (Windows tags property). See D-014
+
+### 1.11 Macros and filters (P3)
+
+- [ ] FLT-001 Default filters: Everything, Audio, Compressed, Document, Executable, Folder, Image (1.4 name: Picture), Video
+- [ ] FLT-002 Default macros: `audio:`, `zip:`, `doc:`, `exe:`, `image:` (1.4 `pic:`, kept as an alias), `video:`. Folder filter = `folder:`
+- [ ] FLT-003 Default extension lists for each filter (VERIFY: copy them exactly from Everything 1.5's default `Filters.csv`; they are not on the website)
+- [ ] FLT-004 Filter fields: name, search text, macro, keyboard shortcut, match case, whole word, path, diacritics, regex (plus prefix, suffix, punctuation and white-space **1.5**) (VERIFY, the filters page is 404)
+- [ ] FLT-005 Organize Filters dialog (Ctrl+Shift+F): add, edit, remove, reorder, restore defaults
+- [ ] FLT-006 Filter is applied without changing the search box text. It combines with the search by OR unless `and-filter:` is used
+- [ ] FLT-007 Search menu > Add to filters...
+- [ ] FLT-008 Filter bar, filters sidebar, filter dropdown **1.5**
+- [ ] FLT-009 Macros combine (`audio:|video:`)
+- [ ] FLT-010 Status bar shows the active filter. Double-click it to clear
+- [ ] FLT-011 Saved to `Filters.csv`
+
+### 1.12 Regex (P3)
+
+- [ ] RX-001 Perl-compatible syntax (implementation: `regex` crate, falling back to `fancy-regex` for look-around and back-references; differences recorded here as found)
+- [ ] RX-002 Global toggle: whole search is one regex, normal syntax off
+- [ ] RX-003 `regex:` per term; `regex*:` makes the rest literal; patterns with spaces need quotes
+- [ ] RX-004 Matches the name by default, the full path when Match Path is on or the pattern contains `\\` (VERIFY)
+- [ ] RX-005 `case:` applies (`case:regex:content:^FOO`)
+- [ ] RX-006 `regex:content:` matches file contents
+- [ ] RX-007 Flags `dot-all:`, `global:`, `multi-line:`, `ungreedy:`, `no-fast-regex:`
+- [ ] RX-008 Captures feed `regmatch0..9` columns and `$0:..$9:` substitution
+
+### 1.13 Bookmarks (P3) (VERIFY, the bookmarks page is 404)
+
+- [ ] BM-001 Bookmark = search text plus remembered settings: case, whole word, path, diacritics, regex, sort, view, filter, index (each controlled by `bookmark_remember_*`)
+- [ ] BM-002 Add to Bookmarks (Ctrl+D), Organize Bookmarks (Ctrl+Shift+B), the Bookmarks menu
+- [ ] BM-003 A bookmark can have a macro keyword and a keyboard shortcut
+- [ ] BM-004 Bookmarks sidebar **1.5**
+- [ ] BM-005 `-bookmark <name>` on the command line
+
+### 1.14 Search history and run history (P3)
+
+- [ ] HIST-001 Search history: off by default; a search is recorded on Enter or when an action is taken on a result
+- [ ] HIST-002 Keep for N days or forever; "Clear Now"
+- [ ] HIST-003 Suggestions: Ctrl+Space; "Always show search suggestions" option; dropdown with Alt+Up / Alt+Down
+- [ ] HIST-004 Show all history (Ctrl+H / Ctrl+Shift+H), sorted by search, count or date
+- [ ] HIST-005 Stored in `Search History.csv`
+- [ ] HIST-006 Run history: each open increments the run count and sets the date run. Stored in `Run History.csv`
+- [ ] HIST-007 "Set Run Count..." on the context menu. Keep N days or forever. Clear Now
+- [ ] HIST-008 Enter in the search box focuses the result with the highest run count
+- [ ] HIST-009 Navigation history: Back (Alt+Left, mouse back), Forward (Alt+Right), Home (Alt+Home)
+- [ ] HIST-010 Session store: restore previous session, recently closed tabs and windows (24 each), save delay 15 s **1.5**
+
+### 1.15 Highlighting (P3)
+
+- [ ] HL-001 Highlight matched text in name and path columns (default on)
+- [ ] HL-002 "Highlight filename only" option; max highlight length 4096; max OR paths 65536
+- [ ] HL-003 `no-highlight:` per term
+- [ ] HL-004 Highlighting for regex matches and text functions
+- [ ] HL-005 IPC and SDK highlighted fields use `*text*` markup, with `**` for a literal `*`
+
+### 1.16 Multi-value properties
+
+- [ ] MS-001 Multi-value properties (artist, authors, tags, ADS names ...) display as `;` lists and match if any value matches
+- [ ] MS-002 `all-strings:` requires every value to match; `no-multi-string:` matches the joined string; `whole:` matches a single value exactly
+
+---
+
+## 2. Indexing
+
+### 2.1 NTFS and ReFS volumes (P1)
+
+- [ ] IDX-001 Read the MFT directly for the initial index
+- [ ] IDX-002 Follow the USN change journal for live updates; handle journal wrap, journal re-creation and deletion
+- [ ] IDX-003 Auto-include new fixed volumes (NTFS default on), removable volumes (default off)
+- [ ] IDX-004 Auto-remove offline volumes (NTFS default on)
+- [ ] IDX-005 Detect moved volumes (drive letter changed; `auto_move_ntfs_volumes` default on)
+- [ ] IDX-006 Per volume: include in database, include only (`;` folder list), monitor changes (default on)
+- [ ] IDX-007 Per volume: enable USN journal; maximum size (typical 32768 KB); allocation delta (typical 8192 KB; ReFS always 0)
+- [ ] IDX-008 "Load recent changes from USN journal" (default off)
+- [ ] IDX-009 Hard links indexed under every name. Deleted hard links need a rebuild (same limitation as Everything)
+- [ ] IDX-010 Folder junctions are not followed on NTFS. Reparse loops are never followed
+- [ ] IDX-011 Mount points (`find_mount_points_on_removable_volumes`, `scan_volume_drive_letters`)
+- [ ] IDX-012 ReFS options mirror NTFS (auto-include defaults off for ReFS)
+- [ ] IDX-013 `-create-usn-journal <vol> <max> <delta>`, `-delete-usn-journal <vol>`
+
+### 2.2 FAT, exFAT and network drives (P1 crawler, P3 options)
+
+- [ ] IDX-020 FAT/FAT32/exFAT: auto-include fixed or removable, auto-remove offline (all default off) **1.5**
+- [ ] IDX-021 Include only, monitor changes with `ReadDirectoryChangesW` (default on), buffer size (default 64 KB), rescan on full buffer (default off)
+- [ ] IDX-022 Rescan schedule: every day at a time (default 03:00), every N hours or minutes, or never. A missed rescan runs at the next start
+- [ ] IDX-023 Rescan Now (per volume) and Rescan All Now
+- [ ] IDX-024 Network drives: auto-include mapped drives, auto-remove, buffer max 64 KB **1.5**
+- [ ] IDX-025 Fast rescan: only rescan folders whose date modified changed (needs date modified indexing; default off)
+- [ ] IDX-026 Mapped drives are not visible to an elevated process: handle and explain this
+
+### 2.3 Folder indexes (P1 crawler, P3 options) **1.5**
+
+- [ ] IDX-030 Add a folder (local, UNC share, mapped drive, cloud folder); Add Custom (virtual paths); Remove
+- [ ] IDX-031 Per folder: index subfolders (default on), monitor changes (default on), buffer size, rescan on full buffer, fast rescan (NTFS only), schedule
+- [ ] IDX-032 Works without admin or the service
+- [ ] IDX-033 `folder_update_rescan_asap` (run a missed rescan at startup)
+
+### 2.4 File lists (P3)
+
+- [ ] EFU-001 EFU read: UTF-8 (BOM optional), CSV, header line required, `Filename` column required
+- [ ] EFU-002 Optional columns: `Size`, `Date Modified`, `Date Created`, `Attributes` (plus property columns in 1.5)
+- [ ] EFU-003 Filenames: absolute; relative to the EFU folder; `.` and `..`; a leading `\` = root of the list; a trailing `\` or `/` = folder; URLs allowed
+- [ ] EFU-004 Dates as FILETIME or ISO 8601. Attributes in decimal or `0x` hex
+- [ ] EFU-005 CSV quoting: values with `,` or `"` are quoted; `""` inside quotes. A repeated column or filename: the last one wins
+- [ ] EFU-006 EFU write (export): same format, round-trips
+- [ ] EFU-007 Other inputs: TXT (one path per line), CSV, Everything `.db` / `.backup.db` (not planned for `.db`; see N/A-07)
+- [ ] EFU-008 Open file list (Ctrl+O, double-click an `.efu`), Close file list (or double-click its name in the status bar), status bar shows the list name
+- [ ] EFU-009 Options > File Lists: include lists in the index; monitor changes (default on)
+- [ ] EFU-010 File List Editor: new, open, save, import (merge), remove duplicates, update (rescan, drop missing), export (CSV, EFU, M3U, M3U8, TXT, TSV)
+- [ ] EFU-011 `-create-file-list <out.efu> <paths>` with include-only/exclude folder and file filters, `-no-subfolders`, `-no-folders`, `-no-files` (filters **1.5**)
+- [ ] EFU-012 File list behaviour keys: `filelist_hide_reconstructed_folders`, `filelist_fast_*_sort`, `filelist_index_folder_size`, `filelist_icons`, `filelist_thumbnails`, `filelist_properties`, `filelist_preview`, `filelist_context_menu`
+- [ ] EFU-013 `.metadata.efu` sidecar files supply property values (Rating, Tags, Comment, hashes, media properties); looked up from the item's folder up to the root; take priority over the Windows Property System; F5 refreshes, Ctrl+F5 refreshes indexed values **1.5**
+
+### 2.5 Exclusions (P3)
+
+- [ ] EXC-001 Exclude hidden files and folders; exclude system files and folders
+- [ ] EXC-002 Exclude folders: paths and filters, including `regex:` filters
+- [ ] EXC-003 Include only files (`;` wildcard list, `regex:` allowed); exclude files (`;` list)
+- [ ] EXC-004 Changing exclusions triggers a quick reindex
+- [ ] EXC-005 Result omissions: hide results without reindexing (VERIFY, page not read) **1.5**
+
+### 2.6 Index contents and fast sorts (P1 engine, P3 options)
+
+Name and path are always indexed and always fast-sorted.
+
+- [ ] IDX-040 Index file size (default on; +8 bytes per file) and fast size sort
+- [ ] IDX-041 Index folder size (+8 bytes per folder; excludes excluded files)
+- [ ] IDX-042 Index date created, date modified (default on), date accessed (+8 bytes each) and their fast sorts
+- [ ] IDX-043 Index attributes (+4 bytes) and fast attributes sort
+- [ ] IDX-044 Fast extension sort
+- [ ] IDX-045 Run count, date run and date recently changed are always fast-sorted
+- [ ] IDX-046 Fast sorts for Home defaults: only fast sorts are restored from the last value
+- [ ] IDX-047 Index recent changes (separate database) **1.5**
+- [ ] IDX-048 Index journal: log of changes, max size in KB, Index > Index Journal viewer **1.5**
+- [ ] IDX-049 Pause updates / Update indexes (Index menu; monitoring continues while paused)
+- [ ] IDX-050 Force rebuild (Options > Indexes, `-reindex`)
+- [ ] IDX-051 Quick reindex: reuse existing indexes when volumes, folders, properties or exclusions change
+
+### 2.7 Property indexing (P5) **1.5**
+
+- [ ] IDX-060 Property sources in priority order: user values, `.metadata.efu`, alternate data streams, Windows Property System, Summary Information, built-in handlers
+- [ ] IDX-061 Options > Properties: add a property; include folders and files; include-only and exclude folders; include-only and exclude file filters; exclude not-content-indexed; exclude recall-on-data-access (no cloud downloads); maximum size (0 = no limit); fast sort
+- [ ] IDX-062 Background gathering with a progress bar; right-click the bar to pause or resume
+- [ ] IDX-063 Unindexed properties are gathered on demand for visible rows (Ctrl+E reads them for the selection)
+
+### 2.8 Database (P1)
+
+- [ ] DB-001 Index kept in memory; saved daily and on exit; plus a backup copy (`.backup.db` equivalent)
+- [ ] DB-002 Default location `%LOCALAPPDATA%\<App>`; Browse to change; next to the exe when portable
+- [ ] DB-003 Multi-user filename `<name>.<Computer>.<User>.db`
+- [ ] DB-004 Optional compression of the database (`db_compress`)
+- [ ] DB-005 `-db <file>`, `-read-only`, `-no-db`, `-load-delay <ms>`, `-local`, `-save-db`, `-save-db-now`
+
+### 2.9 Service and elevation (P1 skeleton, P3 options)
+
+- [ ] SVC-001 Elevated service gives NTFS indexing and monitoring to a standard user; it only provides filenames (cannot read or change files)
+- [ ] SVC-002 Installed by default; starts on install and at boot; the app starts it when needed **1.5**
+- [ ] SVC-003 Named pipe, default name per instance; access controlled by a security descriptor (`ipc_pipe_security_descriptor`)
+- [ ] SVC-004 Only the signed client may talk to the service (Glass Finder: verify the client binary signature, or the client hash in development builds)
+- [ ] SVC-005 Install or uninstall from Options > General; `-install-service`, `-uninstall-service`, `-start-service`, `-stop-service`, `-service-pipe-name`, `-svc`, `-svc-pipe-name`, `-svc-security-descriptor`
+- [ ] SVC-006 Alternative: "Run indexing process as administrator" (separate elevated process, UAC at start) **1.5**
+- [ ] SVC-007 Alternative: "Run as administrator" (whole app elevated; no service needed)
+- [ ] SVC-008 About 1 MB of RAM and no noticeable CPU when idle
+
+### 2.10 Multiple instances (P3)
+
+- [ ] INST-001 Single instance by default; a second launch passes its command line to the running instance
+- [ ] INST-002 `-instance <name>`: separate settings and data (`<App>-<NAME>.ini` style naming), one process per name
+- [ ] INST-003 Instance name shown in the window caption and the tray tooltip
+- [ ] INST-004 Each instance installs its own service by default; `service_pipe_name` lets instances share one
+- [ ] INST-005 `instance_name`, `version_instance`, `path_instance`, `parent_name_instance` INI keys
+
+---
+
+## 3. Results view
+
+### 3.1 Columns (P2 basic, P3 full)
+
+- [ ] COL-001 Core: Name, Path, Size, Extension, Type, Date Modified, Date Created, Date Accessed, Attributes, Date Recently Changed, Run Count, Date Run, File List Filename
+- [ ] COL-002 Folder size shown in the Size column for folders when indexed
+- [ ] COL-003 Every property in section 1.10 is available as a column (Add Columns dialog, "Show advanced properties")
+- [ ] COL-004 Show, hide, reorder, resize; auto-fit (Ctrl+Plus); widths saved
+- [ ] COL-005 Header right-click: Add column(s), Search &lt;property&gt;... (appends that function), Find &lt;property&gt; Duplicates **1.5**
+- [ ] COL-006 Size display: standard JEDEC / IEC / Metric; format Auto / Bytes / KB / MB
+- [ ] COL-007 Date, time, duration, bitrate, sample rate, GPS, aspect ratio and file ID display formats (INI `*_format`)
+
+### 3.2 Sorting (P2 basic, P3 full)
+
+- [ ] SORT-001 Click a header to sort; click again to reverse; animated indicator
+- [ ] SORT-002 Default sort: Name, then Path
+- [ ] SORT-003 "Sort date descending first", "Sort size descending first"
+- [ ] SORT-004 Secondary and tertiary sorts **1.5**
+- [ ] SORT-005 Folders first (ascending/descending) and sort-mix
+- [ ] SORT-006 Sort shortcuts Ctrl+1 to Ctrl+9 (section 4)
+- [ ] SORT-007 Sort by any property; non-indexed properties are gathered then sorted, with progress
+
+### 3.3 Views (P2 details, P4 thumbnails)
+
+- [ ] VIEW-001 Details view (default)
+- [ ] VIEW-002 Thumbnails: medium 64, large 128 (default), extra large 256; min 32, max 256; Ctrl+Alt+Plus/Minus to grow or shrink
+- [ ] VIEW-003 Large icons view
+- [ ] VIEW-004 Ctrl+mouse wheel changes the view; Ctrl+Shift+1/2/3/6 shortcuts
+- [ ] VIEW-005 Shell icons and thumbnails loaded asynchronously and cached; overlay icons; offline items drawn faded (`offline_alpha`)
+- [ ] VIEW-006 Alternate row colour; row mouseover; full row select; single-click open with hover select; underline titles
+- [ ] VIEW-007 Preview pane (Alt+P), resizable **1.5**
+- [ ] VIEW-008 Folders sidebar, filters sidebar, bookmarks sidebar, filter bar (left or right) **1.5**
+- [ ] VIEW-009 Tabs: new tab, open searches in tabs, switch to new tab, recently closed tabs **1.5**
+- [ ] VIEW-010 Full screen (F11); always on top (never / always / while searching)
+- [ ] VIEW-011 Window size presets Alt+1 (512×398), Alt+2 (640×497), Alt+3 (768×597), Alt+4 (auto-size)
+- [ ] VIEW-012 UI zoom (Ctrl+Plus/Minus/0; steps 25% to 500%)
+- [ ] VIEW-013 Dark and light themes; accent colour; per-item fonts and colours
+- [ ] VIEW-014 Duplicate grouping lines and colours (`dupe_lines`, `dupe_group_colors`)
+
+### 3.4 Selection and navigation (P2)
+
+- [ ] SEL-001 Click, Shift, Ctrl, Ctrl+Shift selection with all navigation keys (section 4.2)
+- [ ] SEL-002 Select all (Ctrl+A); Space selects, Ctrl+Space toggles
+- [ ] SEL-003 Type-ahead "jump to" with Backspace
+- [ ] SEL-004 "Clear selection on search" option (default on); keep focus options
+- [ ] SEL-005 Auto-scroll when dragging past the edge
+
+### 3.5 Status bar (P2 basic, P3 full)
+
+- [ ] SB-001 Result count; selection count; total size (selection, or all results)
+- [ ] SB-002 Selected item details (format `statusbar_selected_item_format`)
+- [ ] SB-003 Format tokens `$f $n $p $s $e $t $m $c $a $b $d $r $u $l $o $x $y $z $$`
+- [ ] SB-004 Indicators for active options (for example `CASE`) and the active filter; double-click to turn off
+- [ ] SB-005 `DUPE` indicator in duplicate mode; double-click restores
+- [ ] SB-006 Progress bar for slow queries; double-click or change the search to cancel
+- [ ] SB-007 Jump-to text while typing in the list
+- [ ] SB-008 File list name; double-click to close the list
+- [ ] SB-009 Window title format tokens `$s $a $d $f $t $v $i` with `$s?{text}` conditionals
+
+### 3.6 File actions (P2 open/copy, P3 the rest)
+
+- [ ] ACT-001 Open (Enter, double-click); "Close window on execute"
+- [ ] ACT-002 Open path (Ctrl+Enter); open path with double-click in the path column
+- [ ] ACT-003 Explore and open-path commands configurable (`open_*_command2`, `explore_*_command2`) for third-party file managers
+- [ ] ACT-004 Custom open commands (`custom_open_commands` JSON)
+- [ ] ACT-005 Copy files (Ctrl+C / Ctrl+Insert), cut (Ctrl+X), paste into the selected folder (Ctrl+V / Shift+Insert)
+- [ ] ACT-006 Copy full path as text (Ctrl+Shift+C); "Double quote copy as path"
+- [ ] ACT-007 Delete to Recycle Bin (Delete); permanent delete (Shift+Delete) with confirmation
+- [ ] ACT-008 Rename (F2); "Do not select extension when renaming"
+- [ ] ACT-009 Multi-file rename (F2 with several selected): text changes, extension changes, find and replace, edit all names in one box
+- [ ] ACT-010 Advanced Rename, Copy To, Move To dialogs; `-rename`, `-copyto`, `-moveto`, `-rename-list`, `-copy-to-list`, `-move-to-list` **1.5**
+- [ ] ACT-011 Properties (Alt+Enter)
+- [ ] ACT-012 Shell context menu (`IContextMenu`) with shell extensions; Shift for extended verbs; `context_menu_remove_verbs`
+- [ ] ACT-013 Everything's own context items: Open, Open Path, Copy Full Path, Set Run Count..., Search &lt;property&gt;..., Find &lt;property&gt; Duplicates, Read Extended Information; each shown / shown with Shift / hidden; each can run a command (`%1`, `$openpath("%1")`) **1.5**
+- [ ] ACT-014 Drag and drop out to Explorer and other apps
+- [ ] ACT-015 Undo (Ctrl+Z) and Undo History for rename, move and delete **1.5**
+- [ ] ACT-016 Read extended information (Ctrl+E): gather size, dates, attributes for the selection
+- [ ] ACT-017 Reload icons, sizes, dates and attributes (F5)
+- [ ] ACT-018 Export results (Ctrl+S): EFU, CSV, TXT, TSV, JSON, HTML, M3U, M3U8; "export selection only"
+- [ ] ACT-019 Warnings when opening or pasting to many items (`open_many_files_warning_threshold` 32, `paste_many_destinations_warning_threshold` 32)
+
+### 3.7 Advanced Search dialog (P3) (VERIFY: the docs only show a screenshot)
+
+- [ ] ADV-001 Word fields: all of these words, any of these words, none of these words, exact phrase
+- [ ] ADV-002 Match case, whole word, diacritics, regex
+- [ ] ADV-003 In folder (with or without subfolders)
+- [ ] ADV-004 File type: filter or custom extensions
+- [ ] ADV-005 Content text with its own options
+- [ ] ADV-006 Size condition (any, is, less than, more than, between)
+- [ ] ADV-007 Date condition (modified, created, accessed, run; any, today, ..., between)
+- [ ] ADV-008 Attributes
+- [ ] ADV-009 Produces normal search text in the search box
+
+---
+
+## 4. Keyboard shortcuts (P2 core, P3 all; every binding editable)
+
+Scopes: Global, Search Edit, Result List (Options > Keyboard).
+
+### 4.1 Search box
+
+- [ ] KEY-001 Ctrl+A select all text · Ctrl+Backspace delete previous word · double-click word, triple-click all
+- [ ] KEY-002 Ctrl+Space complete from search history
+- [ ] KEY-003 Enter focuses the list and selects the highest run count result
+- [ ] KEY-004 Up / Down focus the result list
+- [ ] KEY-005 Alt+Up / Alt+Down show the search history dropdown
+
+### 4.2 Result list
+
+- [ ] KEY-010 F2 rename (multi-rename when several selected)
+- [ ] KEY-011 Delete recycle · Shift+Delete permanent
+- [ ] KEY-012 Left / Right scroll horizontally · Ctrl+Left / Ctrl+Right scroll a page
+- [ ] KEY-013 Enter open · Ctrl+Enter open path · Alt+Enter properties
+- [ ] KEY-014 Ctrl+Plus auto-fit columns
+- [ ] KEY-015 Up, Down, Page Up, Page Down, Home, End move focus and selection; with Shift extend; with Ctrl move focus only; with Ctrl+Shift extend and keep
+- [ ] KEY-016 Space select focused · Ctrl+Space toggle focused · Escape cancel
+- [ ] KEY-017 Ctrl+A select all · Ctrl+C / Ctrl+Insert copy · Ctrl+X cut · Ctrl+V / Shift+Insert paste
+- [ ] KEY-018 Ctrl+Shift+C copy full path · Ctrl+E read extended information
+- [ ] KEY-019 Shift+F10 / Menu key context menu
+- [ ] KEY-020 Printable characters jump to name; Backspace edits the jump text
+
+### 4.3 Global (any search window)
+
+- [ ] KEY-030 Escape or Ctrl+W close window · F1 help · Ctrl+F1 about
+- [ ] KEY-031 F3, Ctrl+F, Alt+D focus and select the search box
+- [ ] KEY-032 F5 reload · F11 full screen · Ctrl+` debug console
+- [ ] KEY-033 Ctrl+Tab / Ctrl+Shift+Tab cycle windows or tabs · Tab / Shift+Tab move between search box and list
+- [ ] KEY-034 Alt+1/2/3/4 window size presets · Alt+P preview pane
+- [ ] KEY-035 Ctrl+Shift+1 extra large thumbnails · Ctrl+Shift+2 large · Ctrl+Shift+3 medium · Ctrl+Shift+6 details · Ctrl+Alt+Plus / Minus thumbnail size
+- [ ] KEY-036 Ctrl+1 name · Ctrl+2 path · Ctrl+3 size · Ctrl+4 extension · Ctrl+5 type · Ctrl+6 date modified · Ctrl+7 date created · Ctrl+8 attributes · Ctrl+9 date recently changed
+- [ ] KEY-037 Ctrl+B whole word · Ctrl+I match case · Ctrl+M diacritics · Ctrl+R regex · Ctrl+U match path
+- [ ] KEY-038 Ctrl+D bookmark · Ctrl+Shift+B organize bookmarks · Ctrl+Shift+F organize filters
+- [ ] KEY-039 Ctrl+N new window · Ctrl+T new tab (see D-001)
+- [ ] KEY-040 Ctrl+O open file list · Ctrl+S export · Ctrl+P options · Ctrl+Q exit
+- [ ] KEY-041 Ctrl+Plus / Ctrl+Minus / Ctrl+0 text size · Ctrl+wheel change view
+- [ ] KEY-042 Alt+Home home · Alt+Left back · Alt+Right forward (and mouse buttons)
+- [ ] KEY-043 Ctrl+H / Ctrl+Shift+H search history · Ctrl+Z undo
+
+### 4.4 System-wide hotkeys
+
+- [ ] KEY-050 New window, Show window, Toggle window hotkeys (all unset by default in Everything; GF default Ctrl+Alt+Space for Toggle, see D-010)
+- [ ] KEY-051 Cannot steal a hotkey that another app owns; report the conflict
+- [ ] KEY-052 GF optional double-Ctrl activation (not an Everything feature)
+
+---
+
+## 5. Menus (P3)
+
+- [ ] MENU-001 File: New Window, New Tab, Open File List, Close File List, Export, Exit
+- [ ] MENU-002 Edit: Undo, Undo History, Cut, Copy, Paste, Copy Full Path, Select All, Invert Selection, Advanced Rename (VERIFY items beyond Undo)
+- [ ] MENU-003 View: Details, thumbnail sizes, Large Icons, Preview, Folders, Filters, Bookmarks sidebars, Filter bar, Status bar, Full screen, On top, Window size, Text size, Sort by, Goto (Show All History)
+- [ ] MENU-004 Search: Advanced Search, Match Case, Whole Word, Path, Diacritics, Prefix, Suffix, Ignore Punctuation, Ignore White-space, Enable Regex, the filter list, Add to filters, Organize filters
+- [ ] MENU-005 Bookmarks: Add to Bookmarks, Organize Bookmarks, bookmark list
+- [ ] MENU-006 History: Find Search History, Restore Previous Session, Recently Closed Tabs, Recently Closed Windows, Home, Show All History **1.5**
+- [ ] MENU-007 Index: Index Journal, Pause/Update, Rescan, Force Rebuild **1.5**
+- [ ] MENU-008 Tools: Options, File List Editor, Import and Export Settings, Debug (Config) 
+- [ ] MENU-009 Help: Search Syntax, Regular Expression Syntax, About
+- [ ] MENU-010 Option to hide the menu; full-screen menu **1.5**
+
+---
+
+## 6. Options dialog (P3; every page also has "Restore defaults")
+
+- [ ] OPTS-001 **General**: language; store settings in %APPDATA%; check for updates; start on system startup; service; run indexing as administrator **1.5**; run as administrator; folder context menu item; Start menu shortcuts; desktop shortcut; URL protocol; EFU association
+- [ ] OPTS-002 **UI**: scale (75% to 200%); run in background; tray icon; single-click tray; new window from tray; new window when run; open searches in tabs **1.5**; switch to new tabs **1.5**
+- [ ] OPTS-003 **Home**: defaults (or "use last value") for every match option, regex, search text, filter, columns **1.5**, sort, view **1.5**, index (database, file list or ETP server), file list, ETP server and link type
+- [ ] OPTS-004 **Search**: search as you type; search delay (ms) **1.5**; select search on mouse click; focus search on activate; match whole filename with wildcards; allow literal operators; replace forward slashes; operator precedence
+- [ ] OPTS-005 **Results**: hide results when search is empty; clear selection on search; close window on execute; open path with double-click in path column; auto scroll; double quote copy as path; do not select extension when renaming; sort date descending first; sort size descending first; full row select; single click open; underline icon titles
+- [ ] OPTS-006 **View**: alternate row colour; row mouseover; highlighted search terms; selected item in status bar; total size in status bar; size standard; size format
+- [ ] OPTS-007 **Context Menu**: per-item visibility and command **1.5**
+- [ ] OPTS-008 **Fonts and Colors**: theme (User default, Dark, Standard); item; font and size; accent colour; item states; foreground, background, bold
+- [ ] OPTS-009 **Keyboard**: three hotkeys; command list with filter; add, edit, remove shortcuts with scope; conflicts removed on OK
+- [ ] OPTS-010 **History**: search history on/off, keep days, always suggest, sort; run history on/off, keep days; Clear Now for each
+- [ ] OPTS-011 **Indexes**: basic info and fast sorts (2.6); recent changes; journal; database location; multi-user filename; Force Rebuild
+- [ ] OPTS-012 **FAT** **1.5**, **NTFS**, **ReFS**, **Network Drives** **1.5**: per section 2.1 and 2.2
+- [ ] OPTS-013 **Folders** **1.5**: section 2.3
+- [ ] OPTS-014 **File Lists**: section 2.4
+- [ ] OPTS-015 **Network Indexes** **1.5**: see N/A-06
+- [ ] OPTS-016 **Properties** **1.5**: section 2.7
+- [ ] OPTS-017 **Exclude**: section 2.5
+- [ ] OPTS-018 **HTTP Server**: section 10
+- [ ] OPTS-019 **ETP/FTP Server**: section 11
+- [ ] OPTS-020 **Plugins** **1.5**: see N/A-01
+- [ ] OPTS-021 **Advanced** **1.5**: every setting with name filter, "show only modified", edit value, reset to default, F1 help
+- [ ] OPTS-022 **Import and Export Settings** wizard: export, import, reset; excludes history, filters and bookmarks; restarts on import **1.5**
+
+---
+
+## 7. Main program command line (`GlassFinder.exe`; P3)
+
+Switches start with `-` or `/`; dashes inside names are optional; toggles take a `no-` prefix; `--` ends switch parsing; a bare `.efu` argument opens it, a file sets the search to its path, a folder searches inside it.
+
+- [ ] CLI-001 Search: `-search`/`-s`, `-search*`/`-s*` **1.5**, `-filename`, `-path`/`-p`, `-parent-path`, `-parent`, `-name-part`, `-stem` **1.5**, `-extension` **1.5**, `-url` **1.5**
+- [ ] CLI-002 Match toggles: `-case`, `-diacritics`, `-whole-words`/`-ww`, `-match-path`, `-prefix` **1.5**, `-suffix` **1.5**, `-ignore-punctuation` **1.5**, `-ignore-whitespace` **1.5**, `-regex` (each with `no-`)
+- [ ] CLI-003 `-filter <name>`, `-bookmark <name>`, `-home`
+- [ ] CLI-004 Explore: `-explore`, `-explore-parent`, `-explore-expand`, `-explore-sub-folders` **1.5**
+- [ ] CLI-005 Sort: `-sort <name>`, `-sort-ascending`, `-sort-descending`, `-sort-mix` **1.5**, `-secondary-sort*`, `-tertiary-sort*` **1.5**
+- [ ] CLI-006 View: `-details`, `-thumbnails`, `-thumbnail-size`, `-columns`, `-add-columns`, `-remove-columns` **1.5**
+- [ ] CLI-007 Result omissions: `-enable/-disable-result-omissions`, `-enable/-disable-temp-result-omissions` **1.5**
+- [ ] CLI-008 Selection: `-select <filename>`, `-select-most-run-result`, `-select-last-run-result`, `-select-top-result`, `-select-bottom-result`, `-select-random-result` **1.5**
+- [ ] CLI-009 Window: `-new-window`, `-new-tab`, `-new-tab-position` **1.5**, `-toggle-window`, `-close`, `-close-all` **1.5**, `-minimize`, `-unminimize`, `-minimize-all`, `-unminimize-all`, `-maximize`, `-fullscreen`, `-on-top`, `-x`, `-y`, `-width`, `-height`, `-zoom` **1.5**
+- [ ] CLI-010 Layout: `-menu`, `-fullscreen-menu`, `-filter-bar`, `-status-bar`, `-folders-sidebar`, `-folders-sidebar-subfolders`, `-bookmarks-sidebar`, `-filters-sidebar`, `-preview`, `-focus-search`, `-focus-results` **1.5**
+- [ ] CLI-011 General: `-help`/`-h`/`-?`, `-instance`, `-first-instance`, `-no-first-instance`, `-startup`, `-restore-previous-session`, `-restore-session`, `-is-relaunch-command`, `-admin`, `-index-as-admin`, `-safe-mode`, `-config`, `-no-policy`, `-command <ids>`, `-language`, `-exit`, `-wait`, `-restart`, `-debug`, `-verbose`, `-debug-log`
+- [ ] CLI-012 Service: `-svc`, `-svc-pipe-name`, `-svc-security-descriptor`
+- [ ] CLI-013 Database and indexes: `-db`, `-read-only`, `-load-delay`, `-no-db`, `-local`, `-add-volume`, `-volumes`, `-add-folder`, `-folders`, `-add-filelist`, `-filelists`, `-add-network-index`, `-network-indexes`, `-add-property`, `-properties`, `-add-exclude-folder`, `-exclude-folders`, `-no-auto-index` (most **1.5**), `-rescan`, `-rescan-all`, `-reindex`, `-monitor-pause`, `-monitor-resume`, `-monitor-start`, `-monitor-stop` **1.5**, `-save-db`, `-save-db-now` **1.5**
+- [ ] CLI-014 File lists: `-filelist`, `-edit`, `-filelist-editor`, `-create-file-list` and its filters (EFU-011)
+- [ ] CLI-015 Rename: `-copyto`, `-moveto`, `-rename`, `-rename-list`, `-copy-to-list`, `-move-to-list` **1.5**
+- [ ] CLI-016 ETP client: `-connect`, `-admin-server-share-links`, `-server-share-links`, `-ftp-links`, `-drive-links`
+- [ ] CLI-017 Install/uninstall (return without a window): `-install-language`, `-app-data`, update notification, run on startup (current user, all users), service, index-as-admin, run-as-admin, folder context menu, Start menu, desktop shortcut, URL protocol, EFU association (each with current-user and all-users forms), `-choose-volumes`, `-enable/-disable-auto-index-fat-volumes` **1.5**, `-install`, `-install-options`, `-install-config`, `-uninstall`, `-uninstall-user`, client service install/start/stop
+
+---
+
+## 8. Command-line client `gf.exe` (es.exe compatible; P3)
+
+Requires the app running. Same switch rules as section 7. Settings saved to its own INI.
+
+- [ ] ES-001 Search: `-regex`/`-r`, `-case`/`-i` (note: `-i` means match case), `-whole-word`/`-whole-words`/`-ww`, `-match-path`/`-p`, `-diacritics`/`-a`, `-prefix`, `-suffix`, `-ignore-punctuation`, `-ignore-whitespace`
+- [ ] ES-002 `-count`/`-n`, `-path`, `-parent-path`, `-parent`
+- [ ] ES-003 DIR-style attribute filters `/ad`, `/a-d`, `/a<RHSDAVXNTLCOIEUPM>` with `-` to exclude
+- [ ] ES-004 Sort: `-s` (full path), `-sort <property>[-ascending|-descending]` (name, path, size, extension, date-created, date-modified, date-accessed, attributes, filelist-filename, run-count, date-recently-changed, date-run, any property **1.5**), DIR-style `/on /o-n /os /o-s /oe /o-e /od /o-d`
+- [ ] ES-005 Columns: `-name`, `-path-column`, `-full-path`, `-extension`/`-ext`, `-size`, `-date-created`/`-dc`, `-date-modified`/`-dm`, `-date-accessed`/`-da`, `-attributes`/`-attribs`/`-attrib`, `-filelist-filename`, `-run-count`, `-date-run`, `-date-recently-changed`/`-rc`, `-<property>` **1.5**, `-add-columns` **1.5**
+- [ ] ES-006 `-highlight`, `-highlight-color`
+- [ ] ES-007 `-viewport-offset`, `-viewport-count`
+- [ ] ES-008 Output formats `-csv`, `-efu`, `-json`, `-m3u`, `-m3u8`, `-tsv`, `-txt`
+- [ ] ES-009 `-size-format 0..3`, `-date-format 0..6`
+- [ ] ES-010 Per-column colours and widths (`-<column>-color`, `-<column>-width`, `-set-column-colors`, `-set-column-widths` **1.5**)
+- [ ] ES-011 `-no-digit-grouping`, `-header`, `-footer`, `-double-quote`
+- [ ] ES-012 Journal: `-journal`/`-j`, `-get-journal-id`, `-get-journal-pos`, `-action-filter`, `-added-filename-only`, `-removed-filename-only`, `-watch`, `-from-*`, `-to-*`, `-after-journal-pos`, `-changed-today`, `-changed-yesterday` **1.5**
+- [ ] ES-013 Export: `-export-csv/-efu/-json/-m3u/-m3u8/-tsv/-txt <file>`, `-no-header`, `-no-folder-append-path-separator`, `-utf8-bom`
+- [ ] ES-014 General: `-help`, `-instance`, `-pause`/`-more`, `-timeout`, `-set-run-count`, `-inc-run-count`, `-get-run-count`, `-get-result-count`, `-get-total-size`, `-get-folder-size`, `-save-settings`, `-clear-settings`, `-version`, `-get-everything-version`, `-exit`, `-save-db`, `-reindex`, `-no-result-error`, `-ipc1`/`-ipc2`/`-ipc3`, `-search`, `-search*`, `--`, `-argv`
+- [ ] ES-015 Exit codes: 0 ok, 1 register class failed, 2 create window failed, 3 out of memory, 4 missing argument, 5 export file failed, 6 unknown switch, 7 IPC send failed or bad reply, 8 app not running, 9 no results (with `-no-result-error`)
+- [ ] ES-016 GF additions (outside parity): JSON-lines output, `-content`, `-tag`, `-dupes`
+
+---
+
+## 9. IPC and SDK compatibility (P3)
+
+Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) ship voidtools' own `Everything64.dll`, which talks to the running app over window-message IPC. Implementing the IPC server side is therefore what makes them work; a shim DLL is only needed for programs that load the DLL from the Everything install folder (IPC-030).
+
+- [ ] IPC-001 Hidden IPC window with class `EVERYTHING_TASKBAR_NOTIFICATION`, behind an on/off option (default: on only when real Everything is not running; see D-008)
+- [ ] IPC-002 Broadcast registered message `EVERYTHING_IPC_CREATED` to top-level windows at startup
+- [ ] IPC-003 `EVERYTHING_WM_IPC` (= `WM_USER`) commands: version 0 to 3 (report a configurable version, default 1.5.x so clients enable QUERY2), exit 4, target machine 5, restart 6
+- [ ] IPC-004 Shortcut commands 100 to 105 (delete), 200 to 205 (create), 300 to 306 (query state)
+- [ ] IPC-005 Database commands 400 to 413: NTFS drive indexed, DB loaded, DB busy, is admin, is appdata, rebuild, update folder indexes, save DB, save run history, delete run history, is fast sort, is file info indexed, queue rebuild, save DB now
+- [ ] IPC-006 Search-window commands 500 to 523 on a window of class `EVERYTHING` (match flags, filters, preview, status bar, details, thumbnail size, sort, on top, filter, sidebar widths) (needs D-008 decision as well)
+- [ ] IPC-007 `WM_COPYDATA` 0: UTF-8 command line (`EVERYTHING_IPC_COMMAND_LINE { DWORD show_command; BYTE text[] }`)
+- [ ] IPC-008 `WM_COPYDATA` 1 / 2: legacy query A / W (`EVERYTHING_IPC_QUERY`: reply_hwnd, reply_copydata_message, search_flags, offset, max_results, search_string), reply `EVERYTHING_IPC_LIST` (totfolders, totfiles, totitems, numfolders, numfiles, numitems, offset, items of {flags, filename_offset, path_offset}); packed to 1 byte
+- [ ] IPC-009 `WM_COPYDATA` 17 / 18: QUERY2 A / W (adds request_flags, sort_type), reply `EVERYTHING_IPC_LIST2` (totitems, numitems, offset, request_flags, sort_type, items of {flags, data_offset}) with per-item data in request-flag order (VERIFY exact order against the SDK's reader, see D-012)
+- [ ] IPC-010 QUERY2 field encodings: text = DWORD length + null-terminated text; size = 8 bytes; dates = FILETIME; attributes and run count = DWORD; highlighted text uses `*` markup
+- [ ] IPC-011 Search flags: MATCHCASE 0x1, MATCHWHOLEWORD 0x2, MATCHPATH 0x4, REGEX 0x8, MATCHDIACRITICS 0x10, MATCHPREFIX 0x20, MATCHSUFFIX 0x40, IGNOREPUNCTUATION 0x80, IGNOREWHITESPACE 0x100
+- [ ] IPC-012 Item flags: FOLDER 0x1, DRIVE/ROOT 0x2. `EVERYTHING_IPC_ALLRESULTS` = 0xFFFFFFFF
+- [ ] IPC-013 Request flags 0x1 to 0x8000 (name, path, full path, extension, size, dates, attributes, file list filename, run count, date run, date recently changed, three highlighted variants)
+- [ ] IPC-014 Sort types 1 to 26 (name, path, size, extension, type name, date created, date modified, attributes, file list filename, run count, date recently changed, date accessed, date run; ascending/descending)
+- [ ] IPC-015 Run count commands 19 to 24 (get, set, increment; A and W), `EVERYTHING_IPC_RUN_HISTORY { DWORD run_count; TCHAR filename[] }`
+- [ ] IPC-016 Filter ids 0 to 8, file-info ids 1 to 6, target machine ids 1 to 4
+- [ ] IPC-017 `WM_COMMAND` ids (about 250 UI commands, also used by `-command`): implement the subset that maps to Glass Finder commands; ignore the rest without error
+- [ ] IPC-018 Window message filter (UIPI) so unelevated clients can reach an elevated app (`allow_window_message_filter_ipc`)
+- [ ] IPC-019 IPC v3 (Everything 1.5 named-pipe protocol used by `es -ipc3` and SDK3): read the ES source in Phase 3, then implement (VERIFY)
+- [ ] IPC-020 Policy switches `allow_ipc`, `allow_ipc_pipe`
+- [ ] IPC-030 Optional shim `Everything64.dll` exporting the documented SDK functions (90+ names: Set/Get search state, Query, IsQueryReply, SortResultsByPath, Reset, CleanUp, result counts, result types, result data, version, Exit, IsDBLoaded, IsAdmin, IsAppData, RebuildDB, UpdateAllFolderIndexes, SaveDB, run history, GetTargetMachine, IsFastSort, IsFileInfoIndexed) with error codes 0 to 7. Low priority; see D-015
+
+---
+
+## 10. HTTP server (P3)
+
+- [ ] HTTP-001 Enable (default off); bind interfaces (default: GF binds to 127.0.0.1, see D-011); port (Everything default 80)
+- [ ] HTTP-002 Basic auth username and password (none when both empty)
+- [ ] HTTP-003 Logging: file, maximum size in KB, trimmed from the start
+- [ ] HTTP-004 Serve pages from a folder; default page; custom strings file
+- [ ] HTTP-005 Allow file download (off = browse and search only)
+- [ ] HTTP-006 Root page: search UI and drive list; folder browsing by URL path
+- [ ] HTTP-007 Query keys: `search`/`s`/`q`, `offset`/`o`, `count`/`c`, `json`/`j`, `case`/`i`, `diacritics`/`m`, `wholeword`/`w`, `path`/`p`, `prefix`, `suffix`, `ignore_punctuation`, `ignore_whitespace`, `regex`/`r`, `path_column`, `size_column`, `date_modified_column`, `sort` (`name`, `path`, `date_modified`, `size`), `ascending`
+- [ ] HTTP-008 Defaults: HTML mode count 32; JSON mode count 4294967295; sort name ascending; columns off
+- [ ] HTTP-009 JSON reply shape (VERIFY: not documented; capture from real Everything; expected `totalResults` plus `results[]` with `type`, `name`, optional `path`, `size`, `date_modified`)
+- [ ] HTTP-010 Glass web client replaces the classic HTML page (the classic page remains available for parity tests)
+- [ ] HTTP-011 Path traversal protection; only indexed paths are downloadable
+
+---
+
+## 11. ETP/FTP server (P3)
+
+- [ ] ETP-001 Enable; bind interfaces; port; username and password (plain text, as in Everything); logging; allow file download
+- [ ] ETP-002 Welcome message with `%n`, `%v`, `%%`
+- [ ] ETP-003 Standard FTP commands for browse and download: USER, PASS, SYST, FEAT, PWD, CWD, CDUP, TYPE, PASV, EPSV, PORT, LIST, NLST, MLSD, RETR, REST, SIZE, MDTM, NOOP, QUIT (VERIFY which ones Everything supports)
+- [ ] ETP-004 `FEAT` advertises `EVERYTHING`
+- [ ] ETP-005 `SITE EVERYTHING` options: SEARCH, CASE, WHOLE_WORD, PATH, DIACRITICS, PREFIX, SUFFIX, IGNORE_PUNCTUATION, IGNORE_WHITESPACE, REGEX, HIDE_EMPTY_SEARCH_RESULTS
+- [ ] ETP-006 `SITE EVERYTHING FILTER_*` secondary search with the same option set
+- [ ] ETP-007 `SITE EVERYTHING SORT <NAME|PATH|SIZE|EXTENSION|DATE_CREATED|DATE_MODIFIED|ATTRIBUTES|FILE_LIST_FILENAME>_<ASCENDING|DESCENDING>`, OFFSET, COUNT
+- [ ] ETP-008 `SITE EVERYTHING` columns: SIZE_COLUMN, DATE_CREATED_COLUMN, DATE_MODIFIED_COLUMN, ATTRIBUTES_COLUMN, PATH_COLUMN, FILE_LIST_FILENAME_COLUMN
+- [ ] ETP-009 `SITE EVERYTHING QUERY` and its reply format (VERIFY: not documented; needs a capture against real Everything)
+- [ ] ETP-010 ETP client: connect from Home index setting or `-connect`; link types `C:`, `\\Server\C`, `\\Server\C$`, `ftp://`; path rewrite patterns (`etp_client_rewrite_patterns`)
+
+---
+
+## 12. Windows integration (P3)
+
+- [ ] WIN-001 Tray icon; single or double click; new window from tray; custom tray icon file
+- [ ] WIN-002 Run in background; minimize to tray; show in taskbar
+- [ ] WIN-003 Start on system startup (current user or all users)
+- [ ] WIN-004 Folder context menu item (current user or all users); label per D-009
+- [ ] WIN-005 Start menu and desktop shortcuts
+- [ ] WIN-006 URL protocol (see D-009)
+- [ ] WIN-007 `.efu` file association
+- [ ] WIN-008 Single instance; second launch forwards its command line; multiple windows; tabs
+- [ ] WIN-009 Per-monitor DPI v2; scale option
+- [ ] WIN-010 Language selection and UI string overrides (`localization_strings`) (see N/A-04)
+- [ ] WIN-011 Settings stored in an INI-style file; app-data versus portable; `-config`
+
+## 13. Policy and lock-down settings (P6)
+
+- [ ] POL-001 Machine-level settings file next to the exe that only admins can edit
+- [ ] POL-002 `allow_*` switches: open, context menu, delete, rename, cut, copy, paste, drag-drop, options, run on startup, service, folder context menu, shortcuts, URL protocol, EFU association, export, check for updates, clear search/run history, force rebuild, rescan now, admin options, advanced settings, dark mode, ETP connect, file list editor, debug, set file time
+- [ ] POL-003 `-no-policy` (admin only)
+
+## 14. Debug and diagnostics (P6)
+
+- [ ] DBG-001 Debug console (Ctrl+`), `-debug`, `-verbose`, `-debug-log` (log file in %TEMP%)
+- [ ] DBG-002 Tools > Debug > open the config file
+
+---
+
+## 15. Decisions where the docs are silent or disagree
+
+| ID | Topic | Decision | Status |
+|---|---|---|---|
+| D-001 | Ctrl+T: Keyboard page says "toggle always on top", Using Everything says "New Tab" (1.5) | Ctrl+T = New Tab (1.5 target). Always on top has no default key; bindable | proposed |
+| D-002 | `len:` is a function (filename length) in 1.4 and a modifier in 1.5 | `len:` followed by a number or comparison = name length (1.4); `len:` followed by another function = 1.5 modifier | proposed |
+| D-003 | Named size edges (inclusive/exclusive) | Use SIZE-005 edges, upper edge inclusive; confirm against the in-app syntax help | VERIFY |
+| D-004 | Default filter extension lists are not on the website | Copy from Everything 1.5's default `Filters.csv` (needs a copy of Everything; see question to user) | open |
+| D-005 | Picture filter renamed Image in 1.5 | Name "Image", macro `image:`, `pic:` kept as alias | proposed |
+| D-006 | es.exe doc examples use `-sizecolor`, `-dmcolor` | Not a conflict: dashes are optional, so `-sizecolor` = `-size-color` and `-dmcolor` = `-dm-color` | resolved |
+| D-007 | HTTP JSON field names and ETP QUERY reply are undocumented | Capture from real Everything before claiming parity; until then mark `[~]` | open |
+| D-008 | Real Everything and Glass Finder running together would both claim `EVERYTHING_TASKBAR_NOTIFICATION` | At startup, if another process owns the class, Glass Finder's IPC stays off and the UI says so. Option: always / never / auto (default auto) | proposed |
+| D-009 | Branding of OS integration (`es:` protocol, "Search Everything..." menu item) | Register `gf:` and label the item "Search with Glass Finder..."; `es:` only if the user opts in and Everything is not installed. Avoids hijacking or impersonating Everything | proposed |
+| D-010 | Everything ships no default hotkey; the brief asks for Ctrl+Alt+Space | GF default Toggle hotkey Ctrl+Alt+Space (documented deviation) | proposed |
+| D-011 | Everything's HTTP/ETP bind to all interfaces when the field is empty; the brief says localhost by default | Default bind 127.0.0.1; an empty field still means all interfaces, as in Everything | proposed |
+| D-012 | QUERY2 per-item data order: header comments list SIZE before EXTENSION, bit order has EXTENSION first | Settle by reading the SDK's reader code (`Everything.c` in the SDK zip) before coding | VERIFY |
+| D-013 | Date keywords like `last2weeks`, `thisweek`: in the 1.4 syntax help, not on current pages | Implement them (harmless superset of 1.5); confirm the exact list against 1.4 help | VERIFY |
+| D-014 | `tag:` is an Everything alias of `tags:` (Windows property); the brief wants `tag:` for Glass Finder tags | Glass Finder tags use `gftag:` (alias `#tag` in the palette); `tag:` keeps Everything's meaning | proposed |
+| D-015 | Shim `Everything64.dll` | Low priority: clients bundle the real DLL. Build only if a target tool needs it | proposed |
+
+## 16. Not implemented (N/A)
+
+| ID | Feature | Reason |
+|---|---|---|
+| N/A-01 | Everything plugin DLL interface (Plugins page) | Proprietary ABI. HTTP and ETP are built in instead of plugins. Glass Finder has its own action system |
+| N/A-02 | Quick Launch shortcut (IPC 101/201/301) | Quick Launch does not exist on Windows 10/11. IPC commands answer "not present" |
+| N/A-03 | 32-bit x86 build | Brief: x64 (arm64 optional) |
+| N/A-04 | Language packs and `-install-language` | English first; strings are externalised so packs can be added later. `localization_strings` overrides are supported |
+| N/A-05 | Floppy disk volumes | Obsolete hardware |
+| N/A-06 | Everything Server protocol and Network Indexes (port 14630) | Proprietary and undocumented. Glass Finder's remote access (REST/WebSocket) covers the use case |
+| N/A-07 | Reading Everything's binary `.db` files | Undocumented format. EFU import covers migration |
+| N/A-08 | Update checks against voidtools | Glass Finder has its own signed update channel |
+| N/A-09 | `system-index:` (Windows Search AQS) | Deferred, not dropped: needs Windows Search OLE DB; revisit in Phase 5 |
+| N/A-10 | `-index-as-admin` as a separate process | Mapped to the Glass Finder service; the switch is accepted and starts the service in the user session |
+
+Note: N/A-09 and N/A-10 are "different implementation", not "missing". Items move out of this table if a real need appears.
