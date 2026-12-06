@@ -1,0 +1,78 @@
+# Line endings: the repository stores LF and every checkout gets LF, whatever
+# core.autocrlf says, so files stop flip-flopping between CRLF and LF.
+* text=auto eol=lf
+
+# cmd.exe needs CRLF to run batch files reliably.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Language-aware diff hunks.
+*.rs diff=rust
+*.md diff=markdown
+
+# Binary files: never converted, never diffed or merged as text.
+# Test fixtures that must keep their exact bytes (recorded MFT and USN buffers,
+# EFU or CSV files with CRLF) also go here, as `binary` or `-text`.
+*.7z binary
+*.a binary
+*.avif binary
+*.bin binary
+*.bmp binary
+*.bz2 binary
+*.cab binary
+*.dat binary
+*.db binary
+*.dll binary
+*.docx binary
+*.dylib binary
+*.eot binary
+*.exe binary
+*.flac binary
+*.gfdb binary
+*.gif binary
+*.gz binary
+*.icns binary
+*.ico binary
+*.iso binary
+*.jpeg binary
+*.jpg binary
+*.lib binary
+*.m4a binary
+*.mkv binary
+*.mov binary
+*.mp3 binary
+*.mp4 binary
+*.msi binary
+*.msix binary
+*.o binary
+*.obj binary
+*.odp binary
+*.ods binary
+*.odt binary
+*.ogg binary
+*.otf binary
+*.pdb binary
+*.pdf binary
+*.png binary
+*.pptx binary
+*.res binary
+*.so binary
+*.sqlite binary
+*.sys binary
+*.tar binary
+*.tgz binary
+*.tif binary
+*.tiff binary
+*.ttf binary
+*.vhd binary
+*.vhdx binary
+*.wasm binary
+*.wav binary
+*.webm binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.xlsx binary
+*.xz binary
+*.zip binary
+*.zst binary
