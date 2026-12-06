@@ -33,6 +33,7 @@ Where 1.4 and 1.5 disagree (for example Ctrl+T, `len:`, the Picture/Image filter
 - Interfaces: [command_line_options](https://www.voidtools.com/support/everything/command_line_options/), [command_line_interface (es.exe)](https://www.voidtools.com/support/everything/command_line_interface/), [http](https://www.voidtools.com/support/everything/http/), [etp](https://www.voidtools.com/support/everything/etp/), [sdk](https://www.voidtools.com/support/everything/sdk/) and its function pages, [ipc](https://www.voidtools.com/support/everything/sdk/ipc/), [ipc_c_example](https://www.voidtools.com/support/everything/sdk/ipc_c_example/)
 - IPC header (MIT): [voidtools/ES src/everything_ipc.h](https://github.com/voidtools/ES)
 - Reference copy (local only, in git-ignored `reference/`): Everything 1.5.0.1424b x64 portable (SHA-256 checked against voidtools' published list) and Everything-SDK.zip. Used for the built-in Search Syntax help text, the default filter definitions and the SDK's `Everything.c` reply reader
+- voidtools source code, MIT licensed (local only, in `reference/`): HTTP Server plugin 1.0.5.6 (`http_server.c`), ETP Server plugin 1.0.2.5 (`etp_server.c`), ES 1.1.1.40 (`es.c`, `ipc3.c`, `ipc3.h`, `Everything3.h`, `property_name_to_id_macro.h`). Used for wire formats and the property catalog. Any table derived from them is credited in `THIRD_PARTY_NOTICES.md`
 - Returned 404: `/support/everything/filters/`, `/support/everything/bookmarks/`
 - Not read yet (needed in Phase 3): result_omissions, recent_changes, index_journal, find_duplicates, everything_server, plugins, customizing, language_ids, the tail of the INI page, the remaining SDK function pages, the ES source for IPC v3
 
@@ -221,6 +222,8 @@ Undocumented, found in the 1.5.0.1424b parser's keyword table
 ### 1.10 Search functions
 
 Syntax `[modifier:]function:value`. Empty value = any non-zero or non-empty value.
+
+**Authoritative catalog.** `Everything3.h` (ES 1.1.1.40) defines 418 built-in property IDs (0 to 417), each with a value type. `property_name_to_id_macro.h` maps 572 accepted names and aliases to those IDs. Phase 3 generates the engine's property table from these two files, so every property below, and any the website omits, gets a function, a column and a sort key. The lists below are the documented subset, kept for readability.
 Functions marked † need the property system (Windows Property System, then built-in handlers, then `.metadata.efu`, then ADS; see IDX-060). Target: core functions P3, † functions P3 to P5.
 
 **Dates**
@@ -781,7 +784,12 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 - [ ] IPC-016 Filter ids 0 to 8, file-info ids 1 to 6, target machine ids 1 to 4
 - [ ] IPC-017 `WM_COMMAND` ids (about 250 UI commands, also used by `-command`): implement the subset that maps to Glass Finder commands; ignore the rest without error
 - [ ] IPC-018 Window message filter (UIPI) so unelevated clients can reach an elevated app (`allow_window_message_filter_ipc`)
-- [ ] IPC-019 IPC v3 (Everything 1.5 named-pipe protocol used by `es -ipc3` and SDK3): read the ES source in Phase 3, then implement (VERIFY)
+- [ ] IPC-019 IPC v3 named pipe (Everything 1.5, used by `es -ipc3` and SDK3), spec in ES `ipc3.c` / `ipc3.h`:
+  - Pipe `\\.\PIPE\Everything IPC Session <session-id>` (1.5.0.1424b and later), fallback `\\.\PIPE\Everything IPC`, with ` (<instance>)` appended for named instances. The server creates the pipe before the IPC window. Clients reject a server in another session
+  - Framing: `{ DWORD code; DWORD size; }` then `size` bytes, in chunks of at most 64 KB. Replies: 100 more data, 200 OK, 400 bad request, 401 cancelled, 404 not found, 500 out of memory, 501 invalid command
+  - Commands 0 to 29: pipe version, major/minor/revision/build, target machine, find property from name, SEARCH, is DB loaded, property indexed / fast sort / name / canonical name / type / right-aligned / sort-descending / default width, is result change, get/set/inc run count, folder size, file attributes (and ex), find first file, GET_RESULTS, SORT, wait for result change, journal info, read journal
+  - Search flags 0x1 to 0x8000 (the IPC-011 set plus folders-first modes, total size, hide result omissions, sort mix, 64-bit sizes, force); property request flags FORMAT and HIGHLIGHT; result item flags FOLDER 0x01, ROOT 0x02; lengths encoded as VLQ
+  - Journal item types 0 to 10 and read flags 0x1 to 0x2000 (backs `es -journal`)
 - [ ] IPC-020 Policy switches `allow_ipc`, `allow_ipc_pipe`
 - [ ] IPC-030 Optional shim `Everything64.dll` exporting the documented SDK functions (90+ names: Set/Get search state, Query, IsQueryReply, SortResultsByPath, Reset, CleanUp, result counts, result types, result data, version, Exit, IsDBLoaded, IsAdmin, IsAppData, RebuildDB, UpdateAllFolderIndexes, SaveDB, run history, GetTargetMachine, IsFastSort, IsFileInfoIndexed) with error codes 0 to 7. Low priority; see D-015
 
@@ -795,9 +803,10 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 - [ ] HTTP-004 Serve pages from a folder; default page; custom strings file
 - [ ] HTTP-005 Allow file download (off = browse and search only)
 - [ ] HTTP-006 Root page: search UI and drive list; folder browsing by URL path
-- [ ] HTTP-007 Query keys: `search`/`s`/`q`, `offset`/`o`, `count`/`c`, `json`/`j`, `case`/`i`, `diacritics`/`m`, `wholeword`/`w`, `path`/`p`, `prefix`, `suffix`, `ignore_punctuation`, `ignore_whitespace`, `regex`/`r`, `path_column`, `size_column`, `date_modified_column`, `sort` (`name`, `path`, `date_modified`, `size`), `ascending`
-- [ ] HTTP-008 Defaults: HTML mode count 32; JSON mode count 4294967295; sort name ascending; columns off
-- [ ] HTTP-009 JSON reply shape (VERIFY: not documented; capture from real Everything; expected `totalResults` plus `results[]` with `type`, `name`, optional `path`, `size`, `date_modified`)
+- [ ] HTTP-007 Query keys: `search`/`s`/`q`, `offset`/`o`, `count`/`c`/`n`, `json`/`j`, `case`/`i`, `diacritics`/`m`, `wholeword`/`whole_word`/`w`, `path`/`p`, `prefix`, `suffix`, `ignore_punctuation`, `ignore_whitespace`, `regex`/`r`, `path_column`, `size_column`, `date_modified_column`, `sort` (`name`, `path`, `date_modified`, `size`), `ascending`
+- [ ] HTTP-008 Defaults: HTML mode count 32; JSON mode count 4294967295 unless `count` is given; sort name ascending; columns off. `+` in the search value becomes a space before URL-unescaping
+- [ ] HTTP-009 JSON reply (from `http_server.c`): `{"totalResults":N,"results":[{"type":"file"|"folder","name":"…","path":"…","size":"…","date_modified":"…"}]}`. `path`, `size` and `date_modified` appear only when their `_column` key is set. `size` and `date_modified` are decimal strings (FILETIME for the date), empty when unknown. Content-Type `application/json`; CRLF and tab formatting as in the original
+- [ ] HTTP-012 Folder browsing also answers in JSON when `json=1` (same item shape)
 - [ ] HTTP-010 Glass web client replaces the classic HTML page (the classic page remains available for parity tests)
 - [ ] HTTP-011 Path traversal protection; only indexed paths are downloadable
 
@@ -805,15 +814,17 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 
 ## 11. ETP/FTP server (P3)
 
-- [ ] ETP-001 Enable; bind interfaces; port; username and password (plain text, as in Everything); logging; allow file download
+- [ ] ETP-001 Enable; bind interfaces; port (plugin default 21); username and password (plain text, as in Everything); logging (default max 4 MB); allow file download
 - [ ] ETP-002 Welcome message with `%n`, `%v`, `%%`
-- [ ] ETP-003 Standard FTP commands for browse and download: USER, PASS, SYST, FEAT, PWD, CWD, CDUP, TYPE, PASV, EPSV, PORT, LIST, NLST, MLSD, RETR, REST, SIZE, MDTM, NOOP, QUIT (VERIFY which ones Everything supports)
-- [ ] ETP-004 `FEAT` advertises `EVERYTHING`
-- [ ] ETP-005 `SITE EVERYTHING` options: SEARCH, CASE, WHOLE_WORD, PATH, DIACRITICS, PREFIX, SUFFIX, IGNORE_PUNCTUATION, IGNORE_WHITESPACE, REGEX, HIDE_EMPTY_SEARCH_RESULTS
-- [ ] ETP-006 `SITE EVERYTHING FILTER_*` secondary search with the same option set
-- [ ] ETP-007 `SITE EVERYTHING SORT <NAME|PATH|SIZE|EXTENSION|DATE_CREATED|DATE_MODIFIED|ATTRIBUTES|FILE_LIST_FILENAME>_<ASCENDING|DESCENDING>`, OFFSET, COUNT
-- [ ] ETP-008 `SITE EVERYTHING` columns: SIZE_COLUMN, DATE_CREATED_COLUMN, DATE_MODIFIED_COLUMN, ATTRIBUTES_COLUMN, PATH_COLUMN, FILE_LIST_FILENAME_COLUMN
-- [ ] ETP-009 `SITE EVERYTHING QUERY` and its reply format (VERIFY: not documented; needs a capture against real Everything)
+- [ ] ETP-003 FTP commands, exactly the set in `etp_server.c`: USER, PASS, SYST (`215 UNIX emulated by Everything`), FEAT, HELP, PWD, XPWD, CWD, CDUP, TYPE, MODE, STRU, PASV, EPSV, PORT, EPRT, LIST, MLSD, MLST, RETR, REST, SIZE, MDTM, OPTS, NOOP, QUIT, SITE, EVERYTHING. No NLST, no STOR (read-only)
+- [ ] ETP-004 `FEAT` reply lists `MDTM`, `REST STREAM`, `SIZE`, `MLST type*;size*;modify*;`, `MLSD`, `UTF8`, `EVERYTHING`. `HELP` lists the site command `EVERYTHING`. Every command except USER/PASS answers `530 Not logged on.` before login
+- [ ] ETP-005 Everything options (each `200 <Name> set to (<v>).`): SEARCH, CASE, WHOLE_WORD, PATH, DIACRITICS, PREFIX, SUFFIX, IGNORE_PUNCTUATION, IGNORE_WHITESPACE, REGEX, HIDE_EMPTY_SEARCH_RESULTS. Accepted both as `SITE EVERYTHING <cmd>` and as a bare `EVERYTHING <cmd>`; command names are case-insensitive
+- [ ] ETP-006 FILTER_SEARCH plus FILTER_CASE, FILTER_DIACRITICS, FILTER_PREFIX, FILTER_SUFFIX, FILTER_IGNORE_PUNCTUATION, FILTER_IGNORE_WHITESPACE, FILTER_PATH, FILTER_REGEX, FILTER_WHOLE_WORD (secondary search). Note: the original FILTER_SUFFIX reply text says "Filter ignore punctuation"; clients only read the code, Glass Finder sends the correct text
+- [ ] ETP-007 SORT names (case-insensitive): `name_`, `path_`, `size_`, `inverse_size_`, `extension_`, `date_created_`, `date_modified_`, `attributes_`, `file_list_filename_`, `date_recently_changed_` each with `ascending`/`descending`; unknown name gives `500 Unknown sort type.` Also OFFSET and COUNT
+- [ ] ETP-008 Columns: SIZE_COLUMN, ATTRIBUTES_COLUMN, DATE_MODIFIED_COLUMN, DATE_CREATED_COLUMN, PATH_COLUMN, FILE_LIST_FILENAME_COLUMN, DATE_RECENTLY_CHANGED_COLUMN
+- [ ] ETP-009 QUERY reply: `200-Query results`, ` RESULT_COUNT <n>`, then per result the enabled lines in this order ` PATH`, ` ATTRIBUTES`, ` SIZE` (folders report 18446744073709551615 unless folder sizes are indexed), ` DATE_MODIFIED`, ` DATE_CREATED`, ` FILE_LIST_FILENAME`, ` DATE_RECENTLY_CHANGED`, then ` FILE <name>` or ` FOLDER <name>`; ends with `200 End.`
+- [ ] ETP-011 Per-connection query cache: an unchanged search with a new sort only re-sorts; an unchanged search and sort resends the cached results
+- [ ] ETP-012 Server settings `allow_ftp_port`, `check_ftp_data_connection_ip` (data connection must come from the control connection's IP), `allow_disk_access`
 - [ ] ETP-010 ETP client: connect from Home index setting or `-connect`; link types `C:`, `\\Server\C`, `\\Server\C$`, `ftp://`; path rewrite patterns (`etp_client_rewrite_patterns`)
 
 ---
@@ -855,7 +866,10 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-004 | Default filter extension lists are not on the website | Taken verbatim from the 1.5.0.1424b binary (FLT-003) | resolved |
 | D-005 | Picture filter renamed Image in 1.5 | Name "Image", macro `image:`, `pic:` kept as alias | proposed |
 | D-006 | es.exe doc examples use `-sizecolor`, `-dmcolor` | Not a conflict: dashes are optional, so `-sizecolor` = `-size-color` and `-dmcolor` = `-dm-color` | resolved |
-| D-007 | HTTP JSON field names and ETP QUERY reply are undocumented | voidtools publishes the source of both servers (`Everything.HTTP.Server-1.0.5.6.src.zip`, `Everything.ETP.Server-1.0.2.5.src.zip`). Read them to settle the formats (download not yet approved) | open |
+| D-007 | HTTP JSON field names and ETP QUERY reply are undocumented | Read from voidtools' MIT-licensed server sources; formats now in HTTP-009 and ETP-009 | resolved |
+| D-016 | IPC v3 is undocumented on the website | Spec taken from the ES 1.1.1.40 source (IPC-019) | resolved |
+| D-018 | Name sort order (ordinal case-insensitive vs numeric-aware "file2 < file10") is undocumented | Measure on the reference copy with the oracle before building fast-sort ranks | VERIFY |
+| D-017 | Property list on the website is incomplete | Generate the property table from `Everything3.h` and `property_name_to_id_macro.h` (MIT, credited) | proposed |
 | D-008 | Real Everything and Glass Finder running together would both claim `EVERYTHING_TASKBAR_NOTIFICATION` | At startup, if another process owns the class, Glass Finder's IPC stays off and the UI says so. Option: always / never / auto (default auto) | proposed |
 | D-009 | Branding of OS integration (`es:` protocol, "Search Everything..." menu item) | Register `gf:` and label the item "Search with Glass Finder..."; `es:` only if the user opts in and Everything is not installed. Avoids hijacking or impersonating Everything | proposed |
 | D-010 | Everything ships no default hotkey; the brief asks for Ctrl+Alt+Space | GF default Toggle hotkey Ctrl+Alt+Space (documented deviation) | proposed |

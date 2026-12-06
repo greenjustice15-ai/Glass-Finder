@@ -1,0 +1,274 @@
+# Glass Finder: Architecture
+
+Status: draft for review, 2026-12-06. Companion documents: [PARITY.md](PARITY.md) (what must work), [PLAN.md](PLAN.md) (order and estimates).
+
+## 1. Goals that drive the design
+
+| Target (from the brief) | What it forces |
+|---|---|
+| Search-as-you-type under 20 ms on 2M files | In-memory columnar index, SIMD scans on all cores, no per-keystroke allocation of the full result set, incremental refinement |
+| Cold start to searchable under 1 s | Binary snapshot loaded with large sequential reads, then replay only the USN delta per volume |
+| 120 fps scrolling | The UI never holds the result set. It asks for row windows (`get_rows(start, count)`) and caches them |
+| Idle RAM under 150 MB | About 66 bytes per entry in RAM with default columns; optional columns cost only when enabled; see 3.4 for the WebView2 caveat |
+| Index under about 100 bytes per file on disk | Same columnar layout on disk, optional zstd per section |
+| Least privilege | Unelevated app; a tiny elevated service that only streams file metadata |
+| Everything parity | One query engine, used by the UI, the CLI, the IPC server, HTTP and ETP, so behaviour cannot drift between interfaces |
+
+## 2. Processes
+
+```mermaid
+flowchart LR
+    subgraph User session (unelevated)
+        APP["GlassFinder.exe<br/>engine + windows + tray<br/>IPC compat + HTTP/ETP + remote API"]
+        WV["WebView2<br/>React UI"]
+        CLI["gf.exe<br/>es-compatible CLI"]
+        TP["3rd-party tools<br/>(Everything SDK users)"]
+    end
+    subgraph LocalSystem
+        SVC["GlassFinderService.exe<br/>MFT + USN reader"]
+    end
+    VOL[("NTFS / ReFS volumes")]
+    FS[("FAT, exFAT, network,<br/>folder indexes")]
+
+    APP <-- "Tauri IPC (commands, events)<br/>custom URI schemes (icons, thumbnails)" --> WV
+    CLI -- "\\.\pipe\GlassFinder ..." --> APP
+    TP -- "WM_COPYDATA (IPC v1/v2)<br/>\\.\PIPE\Everything IPC ... (v3)" --> APP
+    APP <-- "\\.\pipe\GlassFinder Service<br/>(authenticated, metadata only)" --> SVC
+    SVC -- "raw volume reads,<br/>FSCTL_READ_USN_JOURNAL" --> VOL
+    APP -- "FindFirstFileExW,<br/>ReadDirectoryChangesW" --> FS
+```
+
+| Process | Privilege | Role |
+|---|---|---|
+| `GlassFinder.exe` | user | Owns the index in memory, runs every query, hosts the window(s), the tray icon, the global hotkeys, the IPC compatibility endpoints, the HTTP/ETP servers and the remote API. One process per instance name |
+| WebView2 children | user | Render the React UI. Created with the first window |
+| `GlassFinderService.exe` | LocalSystem | Opens volumes, reads the MFT and the USN journal, returns metadata records. Holds no index. Never reads file contents. About 1 to 5 MB of RAM |
+| `gf.exe` | user | es.exe-compatible command-line client. Talks to `GlassFinder.exe` over the Glass Finder pipe; falls back to the Everything-compatible IPC |
+
+Why one main process instead of a separate engine daemon: queries from the UI then cost a function call, not a pipe round trip, and the same arrangement is what Everything itself uses. The cost (a UI crash takes the engine down) is handled by fast restart from the snapshot plus USN replay.
+
+When the service is not installed, `GlassFinder.exe` indexes NTFS volumes with the folder crawler instead (slower; no admin needed), or reads the MFT itself when the user runs it elevated. This mirrors Everything's three modes: service, "run as administrator", folder indexing.
+
+## 3. Engine (`crates/engine`)
+
+The engine is a library. It has no UI code and no Tauri dependency. The query modules have no Windows dependency at all, so the parser, evaluator and their tests and fuzz targets also build on Linux CI.
+
+### 3.1 Modules
+
+| Module | Responsibility |
+|---|---|
+| `index::store` | Columnar entry store, string pool, tombstones, id allocation |
+| `index::volume` | Per-volume state: serial, file system, USN journal id and checkpoint, MFT-record-to-entry map |
+| `index::snapshot` | Save and load the on-disk snapshot (3.5) |
+| `index::tree` | Parent links, lazy children index (CSR), folder sizes, child counts, depth |
+| `ntfs` | Pure parsers: MFT FILE records (fixups, `$STANDARD_INFORMATION`, `$FILE_NAME`, `$DATA`, `$ATTRIBUTE_LIST`), USN_RECORD_V2/V3. Tested against recorded fixtures, no live volume needed |
+| `source` | `Source` trait plus implementations: `ServiceNtfs` (via the service), `DirectNtfs` (when elevated), `Crawler` (FindFirstFileExW, parallel), `FileList` (EFU) |
+| `watch` | Change application: USN batches from the service, ReadDirectoryChangesW for crawled roots, scheduled rescans |
+| `query::lex`, `query::parse` | Everything grammar to AST (precedence options, modifiers, functions, entities, macros) |
+| `query::plan` | Normalise, expand macros and filters, attach cost estimates, reorder (unless `no-reorder:`), detect refinement |
+| `query::eval` | Evaluate the plan over entry ranges in parallel; produces a `ResultSet` |
+| `query::text` | Matchers: substring, whole word, prefix, suffix, wildcard (compiled), regex, case and diacritic folding, punctuation and white-space stripping |
+| `query::func` | Function registry generated from the property catalog: name, aliases, value type, comparator, cost class |
+| `query::value` | Size, date, duration, attribute and number literal parsing, precision ranges, `unknown`, `;` lists |
+| `sort` | Fast-sort rank columns, delta merge, radix sort of result ids, secondary and tertiary keys |
+| `results` | Result sets, windowed row fetch, highlighting, live patching when the index changes |
+| `props` | Property catalog (generated from `Everything3.h`, MIT, credited), gatherers, property index (Phase 3 and 5) |
+| `efu` | EFU read and write; CSV, TXT, TSV, JSON, M3U, M3U8 export |
+| `history` | Search history and run history (CSV files compatible with Everything's) |
+
+### 3.2 Entry store
+
+Every file or folder is an entry with a `u32` id (4 billion entries; real indexes stay far below). Columns are separate vectors (struct of arrays):
+
+| Column | Type | Bytes | Always | Notes |
+|---|---|---|---|---|
+| name offset | `u32` | 4 | yes | Into the name pool. Pool holds `len: u8 or u16 varint` then UTF-8 bytes |
+| name bytes | pool | ~18 average | yes | UTF-8. NTFS names are UTF-16; converted once at index time (unpaired surrogates kept with WTF-8) |
+| parent | `u32` | 4 | yes | Entry id of the parent folder, `ROOT` for volume roots |
+| flags | `u16` | 2 | yes | folder, root, tombstone, hard-link secondary, offline, volume index bits |
+| MFT sequence | `u16` | 2 | NTFS | Validates USN file references against reused MFT records |
+| size | `u64` | 8 | default on | Files; folders when folder size is indexed |
+| date modified | `u64` FILETIME | 8 | default on | |
+| date created / accessed | `u64` | 8 each | optional | |
+| attributes | `u32` | 4 | optional | |
+| rank per fast-sort column | `u32` | 4 each | name, path; others optional | See 3.6 |
+
+Per volume, a dense `Vec<u32>` maps MFT record number to entry id (4 bytes per record). Hard links (one record, several names) chain through a small side table.
+
+With Everything's default columns (size, date modified, name and path sorts, size and date sorts) this is about 66 bytes per entry, or roughly 130 MB for 2 million files. Each optional column adds 4 or 8 bytes per entry, and the Options page shows the cost the way Everything does.
+
+Strings are UTF-8 because file names are mostly ASCII: half the memory of UTF-16 and directly usable by byte-oriented SIMD search. Case-insensitive matching does not need a second folded copy of the pool (3.3).
+
+### 3.3 Query execution
+
+Pipeline: text → tokens → AST → plan → parallel evaluation → `ResultSet` (sorted ids) → row windows.
+
+- **Parsing** follows the grammar in PARITY.md section 1, including precedence options, `?`-global modifiers, `*`-literal suffixes, entities and macros. Errors never block: Everything treats malformed syntax as literal text, and so does Glass Finder.
+- **Planning** gives every node a cost class: flag test, numeric column compare, name substring, path match, regex, property gather, content read. AND children run cheapest first, so a slow node only sees survivors. Content and hash functions always run last and in a cancellable background phase with progress.
+- **Name matching**. For an ASCII needle, a SIMD scan compares `byte | 0x20` against the needle's folded first and last bytes (packed-pair search), then confirms candidates exactly. This runs over the contiguous pool at memory bandwidth. Non-ASCII needles use Unicode simple case folding and a precomputed diacritics fold table on the candidate names only.
+- **Path matching** without a `\` in the needle uses a per-query folder flag pass in parent order ("this folder or an ancestor matched"), so files only test their own name. Needles with `\` build folder paths once per query into a scratch buffer (folders are about 12% of entries).
+- **Parallelism**. Entry ranges are split into chunks of about 64K and evaluated with rayon on all cores. Each chunk writes a bitset segment; the segments are merged without locks.
+- **Incremental refinement**. If the new query only extends the last term of the previous one in a way that can only remove matches (for example `repor` → `report`, with no negation, OR or option change), it evaluates only the previous results. The planner marks each node as monotone or not, so negations and ORs fall back to a full scan.
+- **Cancellation**. Every search gets an epoch number. A new keystroke bumps the epoch, and workers check it between chunks, so a stale query stops within about a millisecond.
+- **Live results**. When the index changes, each changed entry is tested against the active queries and patched into their result sets. The UI receives a `results_changed` event with the new counts and refetches only the visible rows.
+
+### 3.4 Memory budget and the WebView2 caveat
+
+The 150 MB idle target fits the engine process with 2 million entries and default columns (about 130 MB index plus about 15 MB of code and caches). WebView2 runs in separate processes that use roughly 80 to 120 MB while a window exists. That cannot fit inside the same 150 MB, so it is measured and reported separately. Two settings bound it:
+
+- **Keep window ready** (default on): the window is hidden, not destroyed, so the hotkey shows it in under 50 ms.
+- **Release UI memory when hidden**: destroys the WebView after N minutes hidden; the next show takes about 300 to 500 ms.
+
+### 3.5 Persistence
+
+One snapshot file per instance: `%LOCALAPPDATA%\GlassFinder\<instance>\Index.gfdb`, plus `Index.backup.gfdb`.
+
+- Header: magic, format version, writer version, flags, entry count, a table of sections (id, offset, length, xxh3-64 checksum), and one record per volume (serial number, volume GUID path, file system, USN journal id, checkpoint USN, MFT record count, last scan time).
+- Sections: one per column, the name pool, the per-volume MFT maps, the rank columns. Each can be zstd-compressed (`db_compress`), which trades CPU for disk.
+- Writing: to `Index.gfdb.tmp`, flush, then atomic rename over the old file, keeping the previous one as the backup. Saved on exit, daily, and after large changes.
+- Loading: sequential reads straight into the column vectors (about 130 MB takes under 100 ms on NVMe), checksum verify, then per volume: query the USN journal; if the journal id matches and the checkpoint is still inside the journal, replay from the checkpoint; otherwise rescan only that volume. Crawled sources are rescanned after an unclean shutdown; NTFS needs no journal of our own, because the USN journal is the journal.
+
+### 3.6 Sorting
+
+- Each fast-sort column keeps a **rank** per entry (the entry's position in that order). Sorting a result set is a radix sort of its ids by rank: linear time, about 10 ms for 2 million results and far less for typical result sizes. Switching the sort column therefore never re-compares strings.
+- Name order is decided once and recorded as D-018 in PARITY.md after comparing with the reference copy (ordinal case-insensitive vs numeric-aware).
+- Changes go to a small **delta** (new or renamed entries with a sort key, tombstones for deletions). A result sort merges base ranks with the sorted delta. When the delta passes about 1% of entries, a background task rebuilds the ranks and swaps them in.
+- Non-indexed properties sort by gathering the values for the result set first (with progress), as in Everything.
+
+### 3.7 Concurrency
+
+- One writer thread applies source and watcher changes in batches (every 50 ms or when idle). Queries take a read lock for the few milliseconds they run, so the writer simply waits between batches.
+- Long work (content search, property gathering, sorting by unindexed properties, duplicates) runs on a background pool with low thread priority and its own cancellation.
+- The UI thread never blocks on the engine: Tauri commands run on the async runtime, and heavy calls move to the rayon pool.
+
+## 4. Privileged service (`crates/service`)
+
+- `GlassFinderService.exe` runs as LocalSystem, start type automatic, installed by the installer or by `GlassFinder.exe -install-service` (admin). One service can be shared by several instances through `service_pipe_name`, like Everything.
+- **What it does**: enumerate volumes; read the MFT sequentially (raw `$MFT` data runs over a volume handle) and send compact record batches (file reference, parent, name, size, dates, attributes, security id); follow each volume's USN journal with blocking `FSCTL_READ_USN_JOURNAL` and send change batches; re-read single MFT records for changed files (`FSCTL_GET_NTFS_FILE_RECORD`) so sizes and dates stay current. ReFS uses `FSCTL_ENUM_USN_DATA` with 128-bit file ids plus per-file metadata queries.
+- **What it never does**: read file contents, write anything to a volume, run commands, or accept paths to open.
+- **Pipe**: `\\.\pipe\GlassFinder Service`, created with `FILE_FLAG_FIRST_PIPE_INSTANCE` and a DACL allowing SYSTEM, Administrators and interactive users.
+- **Mutual authentication**:
+  - The service checks the client: `GetNamedPipeClientProcessId`, then the image path, then its Authenticode signer must match the service's own signer. Unsigned development builds instead use a SHA-256 allowlist stored in an admin-only registry key that the installer writes.
+  - The client checks the service: `GetNamedPipeServerProcessId`, the image must be the installed service binary running as LocalSystem. This defeats pipe squatting.
+  - This replaces the brief's "signed IPC messages". Per-message signatures would need a shared key that any process of the same user could read; checking both process identities protects the same thing without a secret. Recorded as deviation X-4.
+- **ACL-aware results** (brief: honour ACLs): NTFS stores a security id per file. The service impersonates the client (`ImpersonateNamedPipeClient`), runs `AccessCheck` once per distinct security descriptor (there are usually only a few thousand) for list-directory rights, and drops entries below folders the user cannot list. A setting, "Show all files (like Everything)", turns filtering off. The service reads `$Secure` for the descriptors.
+- **Wire format**: frames of `u32 length, u8 kind, payload`. Control messages use `postcard` (serde). Record batches use a fixed columnar layout (arrays plus a name block) so 2 million records cross the pipe without per-record serialisation.
+
+## 5. Everything compatibility endpoints (`crates/ipc-server`)
+
+- **IPC v1/v2**: a hidden top-level window of class `EVERYTHING_TASKBAR_NOTIFICATION` on its own thread. It must be top-level, not message-only, because the SDK uses plain `FindWindow`. It handles `EVERYTHING_WM_IPC` commands and `WM_COPYDATA` queries; replies are sent with `SendMessage(WM_COPYDATA)` to the caller's reply window, laid out byte-for-byte as in `everything_ipc.h` (packed structs, QUERY2 fields in request-bit order). Posts `EVERYTHING_IPC_CREATED` at start. Uses `ChangeWindowMessageFilterEx` when the app runs elevated.
+- **IPC v3**: named pipe `\\.\PIPE\Everything IPC Session <session-id>`, created before the window like Everything 1.5, protocol per PARITY IPC-019.
+- **Coexistence (D-008)**: at startup, if another process already owns the window class or the pipe, Glass Finder leaves both alone and the status bar says so. Setting: auto (default), always, never.
+- **Glass Finder's own pipe** (`\\.\pipe\GlassFinder <session> (<instance>)`) carries the richer API used by `gf.exe`: everything in IPC v3 plus tags, content search, duplicates and JSON output.
+- **Shim `Everything64.dll`**: deferred (D-015). Tools ship voidtools' own DLL, which already speaks the IPC above.
+
+## 6. Servers (`crates/servers`)
+
+All servers share one tokio runtime inside `GlassFinder.exe`, are off by default, and bind to `127.0.0.1` by default (D-011).
+
+| Server | Stack | Notes |
+|---|---|---|
+| HTTP (Everything-compatible) | hyper + axum | Query keys, HTML defaults and JSON format exactly as in PARITY section 10. Classic HTML page kept for tests; the default page is the glass web client |
+| ETP/FTP | custom tokio state machine | Command set, reply texts and the `EVERYTHING` extension exactly as in PARITY section 11. Read-only. Data connections are checked against the control connection's IP |
+| Remote API | axum, rustls, tokio-tungstenite | REST plus WebSocket under `/api/v1`. API keys (argon2-hashed), optional user/password, per-folder allow-lists, read-only default, rate limiting (`governor`), optional mDNS (`mdns-sd`). Self-signed certificate via `rcgen` or a user certificate. Secrets live in Windows Credential Manager |
+
+Path safety for every server: a request path is resolved against the index (it must be an indexed entry inside an allowed root), never joined to the file system directly, so `..` and alternate encodings cannot escape.
+
+## 7. Extra features
+
+| Crate | Design |
+|---|---|
+| `crates/content` | tantivy index per instance. Extractors: plain text, code, Markdown, CSV, JSON, XML, HTML; docx, xlsx, pptx, odt (zip plus XML); PDF text; .eml and basic .msg; subtitles; Windows IFilters as a fallback (which is also how Everything's `content:` works). Optional OCR through `Windows.Media.Ocr`. A background worker at idle priority (`THREAD_MODE_BACKGROUND_BEGIN`) pauses on battery and while the user is active (`GetLastInputInfo`). Without the content index, `content:` falls back to reading files, exactly like Everything |
+| `crates/analyzers` | Duplicates: group by size from the index (instant), then xxh3 of the first and last 64 KB, then full BLAKE3 in parallel with memory-mapped reads; keep rules; Recycle Bin by default; undo log. Disk usage: folder sizes aggregated from the index in one pass; squarified treemap and sunburst layout computed in Rust, drawn on a canvas in the UI. Tags: SQLite (`rusqlite`, bundled) keyed by volume serial plus file id so tags survive renames and moves, with optional mirroring to an NTFS alternate data stream |
+| UI only | Command palette (Ctrl+K), action system (built-in actions plus user actions in TOML), batch rename with live preview, preview pane. User scripts run in a sandboxed JS context with no file system access except through declared actions |
+| `crates/servers` | Optional natural-language adapter: sends the sentence to a user-configured local endpoint (Ollama or llama.cpp) or an API the user supplies, and always shows the generated query for confirmation before running it |
+
+## 8. Desktop shell (`src-tauri`)
+
+- Tauri 2. Window: no native decorations, custom title bar, Mica on Windows 11 with Acrylic or solid fallback, rounded corners from DWM.
+- Windows 11 snap layouts need the maximize button to answer `WM_NCHITTEST` with `HTMAXBUTTON`. The window procedure is subclassed for that, using the button rectangle the UI reports.
+- Commands are thin wrappers over engine calls: `search`, `get_rows`, `get_status`, `open`, `context_menu`, and so on. Events: `results_changed`, `index_status`, `task_progress`.
+- Shell icons and thumbnails are served through custom URI schemes (`gficon://`, `gfthumb://`) answered asynchronously from a cache filled by `IShellItemImageFactory`, so image loading never touches the command channel and never blocks the list.
+- The native Explorer context menu (`IContextMenu`, including shell extensions) is shown with Win32 `TrackPopupMenuEx` at the cursor and merged with Glass Finder's items.
+- Tray icon, global hotkeys (`RegisterHotKey`; optional double-Ctrl through a low-level keyboard hook), single-instance forwarding of command lines, multiple windows, per-monitor DPI v2.
+
+## 9. Frontend (`ui`)
+
+- React 19, TypeScript strict, Vite, Zustand for state, Tailwind v4 with CSS variables for tokens, Motion (Framer Motion) for springs, honouring reduced motion.
+- **Results list**: a custom fixed-row-height virtualizer (row height 36 or 44, or the classic dense table). The list keeps a cache of row windows keyed by result epoch and index, requests missing windows with a short debounce, and draws placeholders meanwhile. `backdrop-filter` is used only on a few large surfaces, never per row.
+- **Design system**: tokens and components (buttons, pills, toggles, sliders, menus, dialogs, tabs, toasts, empty states) on a hidden `/#/design` route, in dark and light, with Playwright screenshot tests per component.
+- **Remote mode**: the same bundle served by the remote API, talking to `/api/v1` instead of Tauri commands through a small transport interface.
+
+## 10. Configuration and data
+
+| Data | Location | Format |
+|---|---|---|
+| Settings | `%APPDATA%\GlassFinder\GlassFinder[-<instance>].ini`, or next to the exe in portable mode | INI, with Everything's key names where a setting exists in both, so the Advanced page can mirror Everything's |
+| Index | `%LOCALAPPDATA%\GlassFinder\<instance>\Index.gfdb` | Section 3.5 |
+| Filters, bookmarks, search and run history | `%APPDATA%\GlassFinder\` | CSV, compatible with Everything's files so users can import them |
+| Tags, duplicate undo log | `%LOCALAPPDATA%\GlassFinder\<instance>\` | SQLite |
+| Content index | `%LOCALAPPDATA%\GlassFinder\<instance>\content\` | tantivy |
+| Secrets | Windows Credential Manager | |
+
+## 11. Testing
+
+| Layer | How |
+|---|---|
+| Parser and evaluator | Unit tests per grammar rule; a corpus of 500+ queries run over a deterministic synthetic tree; proptest comparing the optimised evaluator with a naive reference evaluator; fuzzing of the parser (cargo-fuzz on a Linux runner, since the query modules are platform-independent) |
+| Everything as oracle | The corpus's expected results come from the reference Everything 1.5 copy: a test tool loads the synthetic tree into a separate named Everything instance, runs every corpus query over IPC, and writes golden files that are committed. CI then needs no Everything. Any difference is either a bug or a recorded decision in PARITY.md |
+| MFT and USN parsing | Recorded fixtures (raw FILE records and USN buffers, including attribute lists, hard links, fixup errors) |
+| Live indexing | Admin-only integration tests: create and mount a VHDX, format NTFS, create, rename and delete files, assert the index follows via USN. Run locally with elevation and in an elevated CI job |
+| IPC, HTTP, ETP | Byte-level tests against the formats in PARITY; the voidtools SDK DLL from the reference copy is used as a real client in a test |
+| UI | Vitest for components and stores; Playwright against the Tauri WebView through `tauri-driver`; screenshot tests for the design system |
+| Performance | criterion benchmarks on 1M and 5M synthetic entries (build rate, bytes per entry, query latency percentiles for 10 queries, sort switch); results in `docs/BENCHMARKS.md`. CI fails on a regression over 10% measured on the same runner type |
+
+## 12. Repository layout
+
+```
+/crates
+  engine/        index store, sources, watchers, query, sort, results, EFU, history
+  protocol/      wire types shared by the service, the app and gf.exe          (added, X-1)
+  service/       GlassFinderService.exe                                         (added, X-1)
+  ipc-server/    Everything IPC v1/v2 window, IPC v3 pipe, Glass Finder pipe
+  servers/       HTTP, ETP/FTP, remote API, NL adapter
+  content/       extractors, tantivy index
+  analyzers/     duplicates, disk usage, tags
+  testkit/       synthetic trees, golden-file harness, Everything oracle client (added, X-1)
+/src-tauri       desktop shell
+/ui              React app
+/cli             gf.exe
+/docs
+/reference       local only, git-ignored: voidtools reference copy and sources
+```
+
+## 13. Main dependencies
+
+Rust: `windows` (Win32 and WinRT), `rayon`, `memchr`, `aho-corasick`, `regex` with `fancy-regex` fallback, `parking_lot`, `crossbeam-channel`, `serde` and `postcard`, `xxhash-rust`, `blake3`, `zstd`, `tantivy`, `rusqlite` (bundled), `tokio`, `axum`, `rustls`, `rcgen`, `tokio-tungstenite`, `governor`, `mdns-sd`, `argon2`, `tauri` 2; tests: `proptest`, `criterion`, `insta`.
+
+UI: `react`, `react-dom`, `zustand`, `tailwindcss` 4, `motion`, `clsx`; later `pdfjs-dist` for PDF preview and a syntax highlighter; tests: `vitest`, `@testing-library/react`, `@playwright/test`.
+
+Each dependency is pinned in the lock file; licences are checked with `cargo-deny` and listed in `THIRD_PARTY_NOTICES.md`.
+
+## 14. Deviations from the brief (for review)
+
+| ID | Brief says | Plan | Why |
+|---|---|---|---|
+| X-1 | Five crates under `/crates` | Adds `protocol`, `service`, `testkit` | The service needs its own binary; shared wire types avoid drift; the oracle harness is shared by several test suites |
+| X-2 | Idle RAM under 150 MB for the whole app | Under 150 MB for the engine process with 2M files and default columns; WebView2 measured separately and releasable (3.4) | WebView2 alone uses most of that budget |
+| X-3 | Shim `Everything64.dll` | Deferred, low priority (D-015) | Third-party tools ship voidtools' DLL, which works against Glass Finder's IPC unchanged |
+| X-4 | Signed IPC messages | Mutual process authentication on the service pipe | No shared secret to protect; see section 4 |
+| X-5 | Everything's `es:` protocol and "Search Everything" label | `gf:` protocol and "Search with Glass Finder" (D-009) | Avoids taking over or impersonating an installed Everything |
+| X-6 | Tag search as `tag:` | `gftag:` (D-014) | `tag:` is already an Everything function for Windows tags |
+| X-7 | Settings format unspecified | INI with Everything-compatible keys | Lets the Advanced page and import from Everything work |
+
+## 15. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Raw MFT parsing edge cases (attribute lists, huge fragmented MFTs, compressed or sparse files, corrupt records) | Fixture corpus, fuzzing of the record parser, `FSCTL_ENUM_USN_DATA` fallback per volume |
+| Matching Everything's exact behaviour where it is undocumented | Oracle tests against the reference copy; every intentional difference recorded in PARITY.md |
+| Name sort order | Decide with the oracle before building fast-sort ranks (D-018) |
+| WebView2 memory and first-show latency | Keep-ready window by default; measure in Phase 2 |
+| Snap layouts and Mica with a frameless WebView window | Native subclass for `WM_NCHITTEST`; solid fallback |
+| CI cost: Windows runners use private-repo minutes at twice the Linux rate | Platform-independent tests and fuzzing on Linux runners; Windows jobs only for Windows code |
+| Code signing (needed for the service's client check and for SmartScreen) | Hash allowlist for unsigned builds; signing hooks documented for when a certificate exists |
