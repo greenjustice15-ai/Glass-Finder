@@ -1,0 +1,10 @@
+[package]
+name = "gf-protocol"
+description = "Wire types shared by the Glass Finder app, its privileged service and the gf command-line client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

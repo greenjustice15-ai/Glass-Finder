@@ -1,0 +1,7 @@
+# Pinned so local builds and CI use the same compiler, rustfmt and clippy.
+# "1.100" means the newest 1.100.x patch release. Bump deliberately, together with
+# `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.100"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

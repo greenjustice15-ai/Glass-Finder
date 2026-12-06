@@ -1,0 +1,10 @@
+[package]
+name = "gf-content"
+description = "Glass Finder's content index: text extractors and a tantivy index behind content: searches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

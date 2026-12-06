@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/engine",
+    "crates/protocol",
+    "crates/service",
+    "crates/ipc-server",
+    "crates/servers",
+    "crates/content",
+    "crates/analyzers",
+    "crates/testkit",
+    "cli",
+]
+# `src-tauri` (desktop shell) and `ui` (React app) join in Phase 2.
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Every dependency is declared here once, and members inherit it with
+# `name.workspace = true`, so the whole workspace shares one version of each
+# crate. cargo-deny (`deny.toml`, `[bans.workspace-dependencies]`) enforces this.
+# Internal crates go here too, e.g. `gf-engine = { path = "crates/engine" }`.
+# Add an entry together with its first user: cargo warns about unused entries.
+# The stubs have no dependencies yet.
+[workspace.dependencies]
+
+# Members opt in with `[lints] workspace = true`. Cargo cannot merge a member's own
+# lint table with this one, so a crate that needs `unsafe` for Win32 FFI keeps
+# `workspace = true` and relaxes the lint in source, on the smallest scope that
+# works: `#[allow(unsafe_code, reason = "...")]` on its FFI module. Every unsafe
+# block then needs a `// SAFETY:` comment (`undocumented_unsafe_blocks`).
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"

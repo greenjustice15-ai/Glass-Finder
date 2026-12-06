@@ -1,0 +1,4 @@
+# rustfmt's default style, stable options only.
+edition = "2024"
+# Matches .gitattributes: the repository and every checkout use LF.
+newline_style = "Unix"

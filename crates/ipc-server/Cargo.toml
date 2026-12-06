@@ -1,0 +1,10 @@
+[package]
+name = "gf-ipc-server"
+description = "Everything-compatible IPC endpoints (v1/v2 window, v3 pipe) and Glass Finder's own pipe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

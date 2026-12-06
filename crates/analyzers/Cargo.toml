@@ -1,0 +1,10 @@
+[package]
+name = "gf-analyzers"
+description = "Glass Finder's analyses over the index: duplicate finder, disk usage and tags"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

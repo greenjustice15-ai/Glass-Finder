@@ -1,0 +1,10 @@
+[package]
+name = "gf-testkit"
+description = "Glass Finder test support: synthetic file trees, golden-file harness, Everything oracle client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

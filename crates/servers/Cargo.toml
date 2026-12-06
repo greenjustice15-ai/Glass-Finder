@@ -1,0 +1,10 @@
+[package]
+name = "gf-servers"
+description = "Glass Finder's HTTP, ETP/FTP and remote API servers, and the optional natural-language query adapter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
