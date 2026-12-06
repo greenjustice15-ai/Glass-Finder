@@ -18,10 +18,10 @@ This file is the contract for "1:1 parity". Each item gets a test ID once it is 
 
 Item IDs (`SYN-001` and so on) stay fixed once assigned, so tests and commits can cite them.
 
-## Parity target (proposed, needs your confirmation)
+## Parity target (confirmed 2026-12-06)
 
-The voidtools site now documents **Everything 1.5**. Many features there are tagged "Requires Everything 1.5".
-Proposed target: **all 1.4 behavior, plus every 1.5 feature listed here**.
+The voidtools site now documents **Everything 1.5** (current build 1.5.0.1424b, beta). Many features there are tagged "Requires Everything 1.5".
+Target: **all 1.4 behavior, plus every 1.5 feature listed here**.
 Where 1.4 and 1.5 disagree (for example Ctrl+T, `len:`, the Picture/Image filter), the 1.5 behavior wins and the 1.4 form is kept as an alias where possible. Section 15 lists each case.
 
 ## Sources (read 2026-12-06)
@@ -32,6 +32,7 @@ Where 1.4 and 1.5 disagree (for example Ctrl+T, `len:`, the Picture/Image filter
 - UI: [keyboard_shortcuts](https://www.voidtools.com/support/everything/keyboard_shortcuts/), [using_everything](https://www.voidtools.com/support/everything/using_everything/), [results](https://www.voidtools.com/support/everything/results/), [run_history](https://www.voidtools.com/support/everything/run_history/), [search_history](https://www.voidtools.com/support/everything/search_history/), [FAQ](https://www.voidtools.com/faq/)
 - Interfaces: [command_line_options](https://www.voidtools.com/support/everything/command_line_options/), [command_line_interface (es.exe)](https://www.voidtools.com/support/everything/command_line_interface/), [http](https://www.voidtools.com/support/everything/http/), [etp](https://www.voidtools.com/support/everything/etp/), [sdk](https://www.voidtools.com/support/everything/sdk/) and its function pages, [ipc](https://www.voidtools.com/support/everything/sdk/ipc/), [ipc_c_example](https://www.voidtools.com/support/everything/sdk/ipc_c_example/)
 - IPC header (MIT): [voidtools/ES src/everything_ipc.h](https://github.com/voidtools/ES)
+- Reference copy (local only, in git-ignored `reference/`): Everything 1.5.0.1424b x64 portable (SHA-256 checked against voidtools' published list) and Everything-SDK.zip. Used for the built-in Search Syntax help text, the default filter definitions and the SDK's `Everything.c` reply reader
 - Returned 404: `/support/everything/filters/`, `/support/everything/bookmarks/`
 - Not read yet (needed in Phase 3): result_omissions, recent_changes, index_journal, find_duplicates, everything_server, plugins, customizing, language_ids, the tail of the INI page, the remaining SDK function pages, the ES source for IPC v3
 
@@ -156,6 +157,9 @@ Parsing, filters and menus
 Regex flags
 - [ ] MOD-039 `dot-all:` (`dotall:`), `global:`, `multi-line:` (`multiline:`), `ungreedy:`, `no-fast-regex:`
 
+Undocumented, found in the 1.5.0.1424b parser's keyword table
+- [ ] MOD-040 `literal:`, `!literal:`, `eval:`, `column-<n>:`, entity forms `&\;:` `&\|:` `quot:` `apos:` `amp:` `lt:` `gt:` (VERIFY behaviour against the reference copy; implement only what can be observed)
+
 ### 1.6 Comparison and range syntax (P3)
 
 - [ ] CMP-001 `f:value` = equal within the value's precision (`size:1kb` = 1024 to 2047 bytes)
@@ -174,18 +178,23 @@ Regex flags
 - [ ] SIZE-002 Units `KB MB GB TB`, case-insensitive, 1 KB = 1024
 - [ ] SIZE-003 `metric:` makes units 1000-based
 - [ ] SIZE-004 Ranges `size:20mb..30mb` and `size:20mb-30mb`
-- [ ] SIZE-005 Named sizes (VERIFY exact edges against the in-app syntax help):
-  `empty` = 0 · `tiny` = more than 0 up to 10 KB · `small` = 10 KB to 100 KB · `medium` = 100 KB to 1 MB · `large` = 1 MB to 16 MB · `huge` = 16 MB to 128 MB · `gigantic` = over 128 MB · `unknown`
+- [ ] SIZE-005 Named sizes (from the built-in Search Syntax help, 1.5.0.1424b):
+  `empty` = 0 bytes · `tiny` = 0 KB < size ≤ 10 KB · `small` = 10 KB < size ≤ 100 KB · `medium` = 100 KB < size ≤ 1 MB · `large` = 1 MB < size ≤ 16 MB · `huge` = 16 MB < size ≤ 128 MB · `gigantic` = size > 128 MB · `unknown`
 - [ ] SIZE-006 INI thresholds for named sizes (`size_tiny` .. `size_huge`) (VERIFY)
 - [ ] SIZE-007 `size-on-disk:` uses the same units, rounded to cluster size
-- [ ] SIZE-008 GF: accept `KiB MiB GiB TiB` as 1024-based too (superset, harmless)
+- [ ] SIZE-008 IEC prefixes `ki mi gi ti pi ei` (`KiB` ...): present in the parser's unit table, so accepted, 1024-based (VERIFY exact spellings)
 
 ### 1.8 Date and duration syntax (P3)
 
 - [ ] DATE-001 Constants: `today`, `yesterday`, `mtd`, `ytd`, `qtd`, `unknown`
 - [ ] DATE-002 Month names, full and 3-letter (`january`, `jan` ...)
 - [ ] DATE-003 Weekday names, full and 3-letter (`monday`, `mon` ...)
-- [ ] DATE-004 1.4 relative keywords (VERIFY): `tomorrow`; `<last|past|prev|current|this|coming|next><year|month|week>` (`thisweek`, `lastmonth`); `<last|past|prev|coming|next><N><years|months|weeks|days|hours|minutes|mins|seconds|secs>` (`last2weeks`)
+- [ ] DATE-004 Relative keywords, exactly as in the built-in Search Syntax help (1.5.0.1424b):
+  - `<last|current|this|coming|next><year|month|week>` (`thisweek`, `lastmonth`)
+  - `<last|coming|next><x><years|months|weeks|days|hours|minutes|mins|seconds|secs>` (`last2weeks`, `next3days`)
+  - `past[x]<year[s]|month[s]|week[s]|day[s]|hour[s]|minute[s]|min[s]|second[s]|sec[s]>` (`pastweek`, `past3days`)
+  - `<prev|previous>[x]<year[s]|month[s]|week[s]>` (`prevmonth`, `previous2weeks`)
+  - Also in the parser's token table, not in the help: `tomorrow`, `now`, `qtd`, hyphenated prefixes `last-`, `past-`, `prev-`, `previous-`, `next-`, `coming-`, `this-`, `current-`, `in-the-last-`, unit spellings `hrs`, `yrs`, ordinal suffixes `st nd rd th` (VERIFY each against the reference copy)
 - [ ] DATE-005 Relative `N<unit>`: years, months, weeks, days, hours, minutes, seconds, meaning "within the last N" (`dm:7days`)
 - [ ] DATE-006 `MM/YYYY` and `YYYY/MM`
 - [ ] DATE-007 `DD/MM/YYYY`, `YYYY/MM/DD`, `MM/DD/YYYY`, ordered by the user's locale
@@ -199,7 +208,8 @@ Regex flags
 - [ ] DATE-015 Date-part values: `day:25`, `day-of-week:monday`, `hour:>12`, `month:december`, `time:10am..2pm`, `time:17:30..18:30`, `year:2000..2010`
 - [ ] DATE-016 Durations: unit form `[nh][nm][ns]` (`hours|hour|h`, `minutes|minute|mins|min|m`, `seconds|second|secs|sec|s`)
 - [ ] DATE-017 Durations: clock form `[[[days:]hours:]minutes:]seconds[.ms]`
-- [ ] DATE-018 Durations: ISO 8601 (`PnYnMnDTnHnMnS`, `PnW`)
+- [ ] DATE-018 Durations: ISO 8601 (`P[n]Y[n]M[n]DT[n]H[n]M[n]S`, `P[n]W`, `PYYYYMMDDThhmmss`, `P[YYYY]-[MM]-[DD]T[hh]:[mm]:[ss]`); unit form also accepts `d|day|days`
+- [ ] DATE-019 Duration constants (for `length:` and other durations): `very-short` (under 1 minute), `short` (1 to 5 minutes), `medium` (5 to 30 minutes), `long` (30 to 60 minutes), `very-long` (over 60 minutes), `unknown`
 
 ### 1.9 Attributes (P3)
 
@@ -245,7 +255,7 @@ Functions marked † need the property system (Windows Property System, then bui
 - [ ] FN-034 `parent:` (exact absolute parent path)
 - [ ] FN-035 `parent-name:`
 - [ ] FN-036 `ancestor:` (absolute path, any depth), `ancestor-name:`
-- [ ] FN-037 `root:` (VERIFY 1.4 versus 1.5 meaning)
+- [ ] FN-037 `root:` = items with no parent folder (built-in help)
 - [ ] FN-038 `child:`, `child-file:`, `child-folder:` (direct children match)
 - [ ] FN-039 `descendant:`, `descendant-file:`, `descendant-folder:` (any depth)
 - [ ] FN-040 `sibling:`, `sibling-file:`, `sibling-folder:` (supports `$stem:` and wildcards)
@@ -269,7 +279,7 @@ Functions marked † need the property system (Windows Property System, then bui
 
 **Content and hashes** (slow; always evaluated last)
 - [ ] FN-070 `content:` (plain text plus IFilters)
-- [ ] FN-071 1.4 encoding-forced variants `ansicontent:`, `utf8content:`, `utf16content:`, `utf16becontent:` (VERIFY)
+- [ ] FN-071 Encoding-forced variants `ansicontent:`, `utf8content:`, `utf16content:`, `utf16becontent:` (all four names are still in the 1.5.0.1424b keyword table)
 - [ ] FN-072 `content-type:` (from the extension), `file-signature:` (from the file header)
 - [ ] FN-073 `character-encoding:` (ANSI, UTF-8, UTF-16 (BE), UTF-16 (LE))
 - [ ] FN-074 `crc32:` (`crc:`), `crc64:`, `md5:`, `sha1:`, `sha256:` (also SHA384 and SHA512 from `.metadata.efu`)
@@ -280,7 +290,7 @@ Functions marked † need the property system (Windows Property System, then bui
 - [ ] FN-081 `dupe-count:`, `dupe-min:`, `dupe-max:`
 - [ ] FN-082 `dupe-from:` (folder, including subfolders; wildcards)
 - [ ] FN-083 `distinct:` (`distinct:path;ext`), `distinct-sort:`, `unique:`
-- [ ] FN-084 1.4 forms `sizedupe:`, `namepartdupe:`, `dmdupe:`, `dcdupe:`, `dadupe:`, `attribdupe:` as aliases (VERIFY exact 1.4 list)
+- [ ] FN-084 1.4 forms as aliases: `sizedupe:`, `dmdupe:`, `attribdupe:` (still in the 1.5 keyword table); `dcdupe:`, `dadupe:` (VERIFY); `namepartdupe:` (absent from 1.5, keep for 1.4 parity)
 
 **Regex captures and substitution**
 - [ ] FN-090 `regular-expression-match0:` to `9:` (`regmatch0:` to `regmatch9:`)
@@ -338,7 +348,14 @@ Functions marked † need the property system (Windows Property System, then bui
 
 - [ ] FLT-001 Default filters: Everything, Audio, Compressed, Document, Executable, Folder, Image (1.4 name: Picture), Video
 - [ ] FLT-002 Default macros: `audio:`, `zip:`, `doc:`, `exe:`, `image:` (1.4 `pic:`, kept as an alias), `video:`. Folder filter = `folder:`
-- [ ] FLT-003 Default extension lists for each filter (VERIFY: copy them exactly from Everything 1.5's default `Filters.csv`; they are not on the website)
+- [ ] FLT-003 Default filter search text, exactly as built into 1.5.0.1424b:
+  - Audio: `ext:aac;ac3;adt;adts;aif;aifc;aiff;amr;ape;au;cda;dts;ec3;fla;flac;lpcm;m1a;m2a;m3u;m3u8;m4a;m4b;m4p;mid;midi;mka;mp2;mp3;mpa;mpc;oga;ogg;opus;ra;rmi;snd;wav;wax;weba;wma`
+  - Compressed: `ext:7z;ace;arj;bz2;cab;gz;gzip;jar;r00;r01;r02;r03;r04;r05;r06;r07;r08;r09;r10;r11;r12;r13;r14;r15;r16;r17;r18;r19;r20;r21;r22;r23;r24;r25;r26;r27;r28;r29;rar;tar;tgz;z;zip`
+  - Document: `ext:asm;c;cc;chm;cpp;cs;css;csv;cxx;doc;docm;docx;dot;dotm;dotx;efu;epub;h;hpp;htm;html;hxx;ini;java;js;json;lua;md;mht;mhtml;mobi;odp;ods;odt;ofd;pdf;php;pl;potm;potx;ppam;pps;ppsm;ppsx;ppt;pptm;pptx;ps1xml;pssc;pub;py;rtf;sldm;sldx;sql;tsv;txt;vb;vsd;wpd;wps;wri;xlam;xls;xlsb;xlsm;xlsx;xltm;xltx;xml;xsl`
+  - Executable: `ext:bat;cmd;exe;msi;msp;msu;ps1;scr;vbs`
+  - Image: `ext:ani;apng;avif;avifs;bmp;bpg;cur;dds;gif;heic;heics;heif;heifs;hif;ico;jfi;jfif;jif;jpe;jpeg;jpg;jxl;jxr;pcx;png;psb;psd;svg;tga;tif;tiff;wdp;webp;wmf`
+  - Video: `ext:3g2;3gp;3gp2;3gpp;amv;asf;asx;avi;bdmv;bik;d2v;divx;drc;dsa;dsm;dss;dsv;evo;f4v;flc;fli;flic;flv;hdmov;ifo;ivf;m1v;m2p;m2t;m2ts;m2v;m4v;mkv;mod;mov;mp2v;mp4;mp4v;mpe;mpeg;mpg;mpls;mpv2;mpv4;mts;ogm;ogv;ogx;pss;pva;qt;ram;ratdvd;rm;rmm;rmvb;roq;rpm;smil;smk;swf;tod;tp;tpr;ts;tts;uvu;vob;vp6;webm;wm;wmp;wmv;wmx;wvx`
+  - Folder: `folder:`. Everything: no filter
 - [ ] FLT-004 Filter fields: name, search text, macro, keyboard shortcut, match case, whole word, path, diacritics, regex (plus prefix, suffix, punctuation and white-space **1.5**) (VERIFY, the filters page is 404)
 - [ ] FLT-005 Organize Filters dialog (Ctrl+Shift+F): add, edit, remove, reorder, restore defaults
 - [ ] FLT-006 Filter is applied without changing the search box text. It combines with the search by OR unless `and-filter:` is used
@@ -754,7 +771,7 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 - [ ] IPC-006 Search-window commands 500 to 523 on a window of class `EVERYTHING` (match flags, filters, preview, status bar, details, thumbnail size, sort, on top, filter, sidebar widths) (needs D-008 decision as well)
 - [ ] IPC-007 `WM_COPYDATA` 0: UTF-8 command line (`EVERYTHING_IPC_COMMAND_LINE { DWORD show_command; BYTE text[] }`)
 - [ ] IPC-008 `WM_COPYDATA` 1 / 2: legacy query A / W (`EVERYTHING_IPC_QUERY`: reply_hwnd, reply_copydata_message, search_flags, offset, max_results, search_string), reply `EVERYTHING_IPC_LIST` (totfolders, totfiles, totitems, numfolders, numfiles, numitems, offset, items of {flags, filename_offset, path_offset}); packed to 1 byte
-- [ ] IPC-009 `WM_COPYDATA` 17 / 18: QUERY2 A / W (adds request_flags, sort_type), reply `EVERYTHING_IPC_LIST2` (totitems, numitems, offset, request_flags, sort_type, items of {flags, data_offset}) with per-item data in request-flag order (VERIFY exact order against the SDK's reader, see D-012)
+- [ ] IPC-009 `WM_COPYDATA` 17 / 18: QUERY2 A / W (adds request_flags, sort_type), reply `EVERYTHING_IPC_LIST2` (totitems, numitems, offset, request_flags, sort_type, items of {flags, data_offset}) with per-item data in ascending request-bit order: name, path, full path, extension, size, date created, date modified, date accessed, attributes, file list filename, run count, date run, date recently changed, highlighted name, highlighted path, highlighted full path (confirmed in the SDK's `Everything.c`, see D-012)
 - [ ] IPC-010 QUERY2 field encodings: text = DWORD length + null-terminated text; size = 8 bytes; dates = FILETIME; attributes and run count = DWORD; highlighted text uses `*` markup
 - [ ] IPC-011 Search flags: MATCHCASE 0x1, MATCHWHOLEWORD 0x2, MATCHPATH 0x4, REGEX 0x8, MATCHDIACRITICS 0x10, MATCHPREFIX 0x20, MATCHSUFFIX 0x40, IGNOREPUNCTUATION 0x80, IGNOREWHITESPACE 0x100
 - [ ] IPC-012 Item flags: FOLDER 0x1, DRIVE/ROOT 0x2. `EVERYTHING_IPC_ALLRESULTS` = 0xFFFFFFFF
@@ -833,18 +850,18 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | ID | Topic | Decision | Status |
 |---|---|---|---|
 | D-001 | Ctrl+T: Keyboard page says "toggle always on top", Using Everything says "New Tab" (1.5) | Ctrl+T = New Tab (1.5 target). Always on top has no default key; bindable | proposed |
-| D-002 | `len:` is a function (filename length) in 1.4 and a modifier in 1.5 | `len:` followed by a number or comparison = name length (1.4); `len:` followed by another function = 1.5 modifier | proposed |
-| D-003 | Named size edges (inclusive/exclusive) | Use SIZE-005 edges, upper edge inclusive; confirm against the in-app syntax help | VERIFY |
-| D-004 | Default filter extension lists are not on the website | Copy from Everything 1.5's default `Filters.csv` (needs a copy of Everything; see question to user) | open |
+| D-002 | `len:` is a function (filename length) in 1.4 and a modifier in 1.5 | No real conflict: the built-in help defines the modifier as "match the length of the filename or property", so `len:5` is still filename length and `len:title:5` is property length | resolved |
+| D-003 | Named size edges (inclusive/exclusive) | Lower edge exclusive, upper edge inclusive, per the built-in help (SIZE-005) | resolved |
+| D-004 | Default filter extension lists are not on the website | Taken verbatim from the 1.5.0.1424b binary (FLT-003) | resolved |
 | D-005 | Picture filter renamed Image in 1.5 | Name "Image", macro `image:`, `pic:` kept as alias | proposed |
 | D-006 | es.exe doc examples use `-sizecolor`, `-dmcolor` | Not a conflict: dashes are optional, so `-sizecolor` = `-size-color` and `-dmcolor` = `-dm-color` | resolved |
-| D-007 | HTTP JSON field names and ETP QUERY reply are undocumented | Capture from real Everything before claiming parity; until then mark `[~]` | open |
+| D-007 | HTTP JSON field names and ETP QUERY reply are undocumented | voidtools publishes the source of both servers (`Everything.HTTP.Server-1.0.5.6.src.zip`, `Everything.ETP.Server-1.0.2.5.src.zip`). Read them to settle the formats (download not yet approved) | open |
 | D-008 | Real Everything and Glass Finder running together would both claim `EVERYTHING_TASKBAR_NOTIFICATION` | At startup, if another process owns the class, Glass Finder's IPC stays off and the UI says so. Option: always / never / auto (default auto) | proposed |
 | D-009 | Branding of OS integration (`es:` protocol, "Search Everything..." menu item) | Register `gf:` and label the item "Search with Glass Finder..."; `es:` only if the user opts in and Everything is not installed. Avoids hijacking or impersonating Everything | proposed |
 | D-010 | Everything ships no default hotkey; the brief asks for Ctrl+Alt+Space | GF default Toggle hotkey Ctrl+Alt+Space (documented deviation) | proposed |
 | D-011 | Everything's HTTP/ETP bind to all interfaces when the field is empty; the brief says localhost by default | Default bind 127.0.0.1; an empty field still means all interfaces, as in Everything | proposed |
-| D-012 | QUERY2 per-item data order: header comments list SIZE before EXTENSION, bit order has EXTENSION first | Settle by reading the SDK's reader code (`Everything.c` in the SDK zip) before coding | VERIFY |
-| D-013 | Date keywords like `last2weeks`, `thisweek`: in the 1.4 syntax help, not on current pages | Implement them (harmless superset of 1.5); confirm the exact list against 1.4 help | VERIFY |
+| D-012 | QUERY2 per-item data order: header comments list SIZE before EXTENSION, bit order has EXTENSION first | Bit order. The SDK's `_Everything_GetRequestData` walks the fields in ascending bit order (EXTENSION 0x8 before SIZE 0x10) | resolved |
+| D-013 | Date keywords like `last2weeks`, `thisweek` are not on the website | They are in the built-in help of 1.5.0.1424b; implement that exact grammar (DATE-004) | resolved |
 | D-014 | `tag:` is an Everything alias of `tags:` (Windows property); the brief wants `tag:` for Glass Finder tags | Glass Finder tags use `gftag:` (alias `#tag` in the palette); `tag:` keeps Everything's meaning | proposed |
 | D-015 | Shim `Everything64.dll` | Low priority: clients bundle the real DLL. Build only if a target tool needs it | proposed |
 
