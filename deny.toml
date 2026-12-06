@@ -1,0 +1,54 @@
+# cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
+#
+# CI runs all four checks (advisories, bans, licenses, sources) through
+# EmbarkStudios/cargo-deny-action. Locally: `cargo deny check`.
+
+[graph]
+# `targets` is left empty on purpose: the dependencies of every platform are
+# checked, so Windows-only dependencies are covered although the job runs on Linux.
+all-features = true
+
+[advisories]
+# RustSec advisory database. Vulnerabilities always fail the check; unmaintained
+# and unsound advisories fail when they hit a direct dependency (the defaults).
+# Every entry added to `ignore` needs an advisory id and a reason.
+ignore = []
+
+[licenses]
+# Licences accepted for dependencies. A crate offering a choice ("MIT OR
+# Apache-2.0") passes when one of its options is listed here.
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+# This list is a policy, not an inventory: do not warn about licences that no
+# dependency uses yet.
+unused-allowed-license = "allow"
+
+[licenses.private]
+# Workspace crates are `publish = false` and carry no licence field yet.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Lets workspace members depend on each other by path without a version.
+allow-wildcard-paths = true
+
+[bans.workspace-dependencies]
+# A dependency used by more than one member must come from [workspace.dependencies].
+duplicates = "deny"
+include-path-dependencies = true
+unused = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
