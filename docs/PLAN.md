@@ -16,7 +16,7 @@ Estimates are **focused engineer-days**: the effort one experienced engineer wou
 | 6 | Hardening, installer, docs | 12 to 18 days | medium |
 | **Total** | | **113 to 169 days** | |
 
-Phase 3 is the largest because parity covers 558 checklist items across search, UI, options, CLI, IPC and servers.
+Phase 3 is the largest because parity covers about 560 checklist items across search, UI, options, CLI, IPC and servers.
 
 ## Phase 1: Core engine (no UI)
 
