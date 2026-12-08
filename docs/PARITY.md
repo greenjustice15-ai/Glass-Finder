@@ -452,12 +452,12 @@ Functions marked † need the property system (Windows Property System, then bui
 
 ### 2.4 File lists (P3)
 
-- [ ] EFU-001 EFU read: UTF-8 (BOM optional), CSV, header line required, `Filename` column required
-- [ ] EFU-002 Optional columns: `Size`, `Date Modified`, `Date Created`, `Attributes` (plus property columns in 1.5)
-- [ ] EFU-003 Filenames: absolute; relative to the EFU folder; `.` and `..`; a leading `\` = root of the list; a trailing `\` or `/` = folder; URLs allowed
-- [ ] EFU-004 Dates as FILETIME or ISO 8601. Attributes in decimal or `0x` hex
-- [ ] EFU-005 CSV quoting: values with `,` or `"` are quoted; `""` inside quotes. A repeated column or filename: the last one wins
-- [ ] EFU-006 EFU write (export): same format, round-trips
+- [x] EFU-001 EFU read: UTF-8 (BOM optional), CSV, header line required, `Filename` column required. M1.2: `gf_engine::efu::read_efu`; tests `efu::tests::header_is_required`, `optional_unknown_and_repeated_columns`, `efu::csv::tests::*`
+- [~] EFU-002 Optional columns: `Size`, `Date Modified`, `Date Created`, `Attributes` (plus property columns in 1.5). M1.2: the four columns (and `Date Accessed`) are read; other columns are ignored and listed in the report. Property columns wait for the property system (P5). Tests `voidtools_example`, `optional_unknown_and_repeated_columns`
+- [~] EFU-003 Filenames: absolute; relative to the EFU folder; `.` and `..`; a leading `\` = root of the list; a trailing `\` or `/` = folder; URLs allowed. M1.2: absolute (drive and UNC), relative to a given base folder, `.` and `..`, leading `\` (D-022), trailing separator, plus the directory attribute; missing parents become reconstructed folders. Not done: URLs (split on `/` like paths, no URL root). Tests `relative_dot_and_root_relative_names`, `folders_by_trailing_separator_or_attribute`, `read::tests::path_forms`
+- [x] EFU-004 Dates as FILETIME or ISO 8601. Attributes in decimal or `0x` hex. M1.2; ISO 8601 without an offset is UTC (D-020). Tests `efu::date::tests::*`, `read::tests::attribute_and_number_cells`
+- [x] EFU-005 CSV quoting: values with `,` or `"` are quoted; `""` inside quotes. A repeated column or filename: the last one wins. M1.2; filenames compared case-insensitively (D-022). Tests `quoting_commas_and_non_ascii`, `duplicates_last_wins_case_insensitively`, `optional_unknown_and_repeated_columns`
+- [x] EFU-006 EFU write (export): same format, round-trips. M1.2: `gf_engine::efu::write_efu`, es.exe's format (D-021). Tests `writes_es_export_format`, `reconstructed_folders_are_not_written_and_round_trip`, `synth_roundtrip::round_trip_50k` (and `round_trip_1m`, ignored: byte-identical output and identical store for the 1M synthetic tree)
 - [ ] EFU-007 Other inputs: TXT (one path per line), CSV, Everything `.db` / `.backup.db` (not planned for `.db`; see N/A-07)
 - [ ] EFU-008 Open file list (Ctrl+O, double-click an `.efu`), Close file list (or double-click its name in the status bar), status bar shows the list name
 - [ ] EFU-009 Options > File Lists: include lists in the index; monitor changes (default on)
@@ -878,6 +878,10 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-013 | Date keywords like `last2weeks`, `thisweek` are not on the website | They are in the built-in help of 1.5.0.1424b; implement that exact grammar (DATE-004) | resolved |
 | D-014 | `tag:` is an Everything alias of `tags:` (Windows property); the brief wants `tag:` for Glass Finder tags | Glass Finder tags use `gftag:` (alias `#tag` in the palette); `tag:` keeps Everything's meaning | proposed |
 | D-015 | Shim `Everything64.dll` | Low priority: clients bundle the real DLL. Build only if a target tool needs it | proposed |
+| D-019 | How unknown file sizes (an EFU without a `Size` column, a file whose size could not be read) affect folder sizes. The docs only say sizes can be unknown (`size:unknown`); IPC and ETP report unknown as 0xFFFFFFFFFFFFFFFF | Unknown file sizes count as 0, so a folder size is always the sum of the known sizes below it and is never unknown. Sizes an EFU gives on folder rows are ignored: folder sizes are always computed from the files. Check both against the reference copy in M3.2 (load an EFU without sizes and with folder sizes, compare `size:` results) | VERIFY |
+| D-020 | Time zone of ISO 8601 dates in EFU files without an offset (the File Lists page does not say) | Read as UTC; `Z` and `+hh:mm`, `-hhmm` offsets are honoured. Check against the reference copy in M3.2 | VERIFY |
+| D-021 | Exact bytes of an EFU export (the File Lists page shows only an example) | Follow voidtools' `es.exe -export-efu` (ES 1.1.1.40 source): UTF-8 without BOM, CRLF, header of the indexed standard columns with `Attributes` always present, full paths always double-quoted, folders with a trailing `\`, raw FILETIMEs, decimal attributes, empty cells for unknown values. Folder sizes are written empty (Everything's default: folder sizes not indexed). Reconstructed folders are not written | proposed |
+| D-022 | EFU filename starting with one `\`: "relative to the root of the EFU file list", which the page does not define | The root of the EFU file's own location (`\a.txt` in `D:\Lists\x.efu` is `D:\a.txt`), the way Windows resolves `\a.txt` against a current folder. Paths are matched case-insensitively (simple lowercase), so `C:\Dir` and `c:\DIR` are one folder. Check both in M3.2 | VERIFY |
 
 ## 16. Not implemented (N/A)
 
