@@ -11,9 +11,10 @@ members = [
     "crates/testkit",
     "crates/build",
     "crates/winapp",
+    "src-tauri",
     "cli",
 ]
-# `src-tauri` (desktop shell) and `ui` (React app) join in Phase 2.
+# `ui` (the React app) is an npm project, not a Cargo member.
 
 [workspace.package]
 version = "0.1.0"
@@ -30,12 +31,19 @@ publish = false
 [workspace.dependencies]
 embed-resource = "3.0.12"
 gf-build = { path = "crates/build" }
+gf-engine = { path = "crates/engine" }
 gf-testkit = { path = "crates/testkit" }
 gf-winapp = { path = "crates/winapp" }
 memchr = "2.8"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 rayon = "1.12"
 regex = "1.13"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = { version = "2.13", features = ["tray-icon"] }
+tauri-build = { version = "2.8", features = [] }
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-single-instance = "2.5"
 unicode-normalization = "0.1.26"
 windows-sys = "0.61"
 

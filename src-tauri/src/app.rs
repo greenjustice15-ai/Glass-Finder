@@ -1,0 +1,305 @@
+//! The Tauri shell (Windows only): the main window, the commands and events
+//! the React UI uses, the tray icon, the global hotkey and single-instance
+//! forwarding (ARCHITECTURE section 8).
+//!
+//! Commands: `search`, `get_rows`, `get_status`, `open_result`, `full_path`,
+//! `rebuild_index`, `ui_ready`, `hide_window`, `app_info`.
+//! Events: `results_changed` (the last search ran again on a new index),
+//! `index_status` (indexing progress), `focus_search` (the window was shown by
+//! the hotkey, the tray or a second start).
+
+use crate::core::{Core, IndexStatus, Notice, RowsReply, SearchReply, SearchRequest};
+use gf_engine::source::crawler::CrawlRoot;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+/// The global hotkey that shows and hides the window (PARITY D-010).
+pub const HOTKEY: &str = "ctrl+alt+space";
+/// Command-line switch of the "start with Windows" entry: start in the tray.
+pub const STARTUP_SWITCH: &str = "--startup";
+const MAIN: &str = "main";
+
+struct AppState {
+    core: Arc<Core>,
+    start_hidden: bool,
+    shown_once: AtomicBool,
+    hotkey_registered: AtomicBool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppInfo {
+    version: &'static str,
+    hotkey: &'static str,
+    hotkey_registered: bool,
+}
+
+#[tauri::command]
+async fn search(state: State<'_, AppState>, request: SearchRequest) -> Result<SearchReply, String> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || core.search(&request))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_rows(
+    state: State<'_, AppState>,
+    view_id: u64,
+    start: u64,
+    count: u64,
+) -> Result<RowsReply, String> {
+    Ok(state.core.rows(view_id, start, count))
+}
+
+#[tauri::command]
+async fn get_status(state: State<'_, AppState>) -> Result<IndexStatus, String> {
+    Ok(state.core.status())
+}
+
+#[tauri::command]
+async fn full_path(state: State<'_, AppState>, view_id: u64, row: u64) -> Result<String, String> {
+    state
+        .core
+        .full_path(view_id, row)
+        .ok_or_else(|| "the results changed; try again".into())
+}
+
+#[tauri::command]
+async fn open_result(
+    state: State<'_, AppState>,
+    view_id: u64,
+    row: u64,
+    reveal: bool,
+) -> Result<(), String> {
+    let path = state
+        .core
+        .full_path(view_id, row)
+        .ok_or_else(|| "the results changed; try again".to_string())?;
+    if reveal {
+        gf_winapp::reveal_in_explorer(&path);
+    } else {
+        gf_winapp::shell_open(&path);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn rebuild_index(app: AppHandle) -> Result<(), String> {
+    start_indexing(&app, false);
+    Ok(())
+}
+
+#[tauri::command]
+async fn ui_ready(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if !state.start_hidden && !state.shown_once.swap(true, Ordering::Relaxed) {
+        show_main(&app);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_window(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        w.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
+    Ok(AppInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        hotkey: "Ctrl+Alt+Space",
+        hotkey_registered: state.hotkey_registered.load(Ordering::Relaxed),
+    })
+}
+
+/// Shows, restores and focuses the main window, and asks the UI to focus the
+/// search box.
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        let _ = app.emit("focus_search", ());
+    }
+}
+
+/// Hides the window when it is in front, shows it otherwise.
+fn toggle_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let in_front = w.is_visible().unwrap_or(false)
+            && !w.is_minimized().unwrap_or(false)
+            && w.is_focused().unwrap_or(false);
+        if in_front {
+            let _ = w.hide();
+        } else {
+            show_main(app);
+        }
+    }
+}
+
+fn start_indexing(app: &AppHandle, partials: bool) {
+    let state = app.state::<AppState>();
+    let roots: Vec<CrawlRoot> = gf_winapp::fixed_drives()
+        .into_iter()
+        .map(CrawlRoot::drive)
+        .collect();
+    let handle = app.clone();
+    state
+        .core
+        .start_indexing(roots, partials, move |notice| match notice {
+            Notice::ResultsChanged(reply) => {
+                let _ = handle.emit("results_changed", reply);
+            }
+            Notice::Status(status) => {
+                let _ = handle.emit("index_status", status);
+            }
+        });
+}
+
+/// `%LOCALAPPDATA%\GlassFinder\WebView2`: the WebView's own data folder, next
+/// to where the index will live (ARCHITECTURE 10).
+fn webview_data_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join("GlassFinder").join("WebView2"))
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show Glass Finder", true, None::<&str>)?;
+    let rebuild = MenuItem::with_id(app, "rebuild", "Rebuild index", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&show, &rebuild, &separator, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Glass Finder")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main(app),
+            "rebuild" => start_indexing(app, false),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+/// Starts the app; returns when it exits.
+///
+/// # Panics
+///
+/// When Tauri cannot start (no WebView2 runtime, for example).
+pub fn run() {
+    let start_hidden = std::env::args().any(|a| a == STARTUP_SWITCH);
+    tauri::Builder::default()
+        // First, so a second start only forwards to the running instance.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main(app);
+        }))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        toggle_main(app);
+                    }
+                })
+                .build(),
+        )
+        .manage(AppState {
+            core: Arc::new(Core::new()),
+            start_hidden,
+            shown_once: AtomicBool::new(false),
+            hotkey_registered: AtomicBool::new(false),
+        })
+        .invoke_handler(tauri::generate_handler![
+            search,
+            get_rows,
+            get_status,
+            full_path,
+            open_result,
+            rebuild_index,
+            ui_ready,
+            hide_window,
+            app_info
+        ])
+        .setup(|app| {
+            let mut builder =
+                WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+                    .title("Glass Finder")
+                    .inner_size(1100.0, 680.0)
+                    .min_inner_size(560.0, 300.0)
+                    .center()
+                    .visible(false);
+            if let Some(dir) = webview_data_dir() {
+                builder = builder.data_directory(dir);
+            }
+            let window = builder.build()?;
+            let w = window.clone();
+            window.on_window_event(move |event| {
+                // Closing hides to the tray; Exit in the tray menu quits.
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            });
+
+            build_tray(app)?;
+
+            // Another program may own the hotkey; the app still runs.
+            let registered = app.global_shortcut().register(HOTKEY).is_ok();
+            app.state::<AppState>()
+                .hotkey_registered
+                .store(registered, Ordering::Relaxed);
+
+            start_indexing(app.handle(), true);
+
+            // Progress for the status bar while a crawl runs.
+            let handle = app.handle().clone();
+            std::thread::Builder::new()
+                .name("gf-status".into())
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(Duration::from_millis(250));
+                        let core = handle.state::<AppState>().core.clone();
+                        if core.is_indexing() {
+                            let _ = handle.emit("index_status", core.status());
+                        }
+                    }
+                })?;
+
+            // If the UI never reports ready, show the window anyway.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                let state = handle.state::<AppState>();
+                if !state.start_hidden && !state.shown_once.swap(true, Ordering::Relaxed) {
+                    show_main(&handle);
+                }
+            });
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("start Glass Finder");
+}

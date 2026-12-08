@@ -1,0 +1,40 @@
+[package]
+name = "glass-finder"
+description = "GlassFinder.exe: the Glass Finder desktop app (Tauri 2 shell hosting the engine and the React UI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "glass_finder"
+path = "src/lib.rs"
+
+[[bin]]
+name = "GlassFinder"
+path = "src/main.rs"
+
+[features]
+# Embeds the built UI (`ui/dist`) and serves it from the app itself. Release
+# builds for installation enable it (scripts/install.ps1, the installer).
+# Without it the window loads the Vite dev server at http://localhost:1420.
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+gf-engine.workspace = true
+gf-winapp.workspace = true
+serde.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tauri.workspace = true
+tauri-plugin-global-shortcut.workspace = true
+tauri-plugin-single-instance.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[lints]
+workspace = true

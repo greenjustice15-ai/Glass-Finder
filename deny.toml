@@ -31,6 +31,13 @@ allow = [
 # dependency uses yet.
 unused-allowed-license = "allow"
 
+# Per-crate exceptions, each with a reason.
+[[licenses.exceptions]]
+# Build dependency of Tauri's Linux (GTK/WebKitGTK) stack through cfg-expr and
+# system-deps (Phase 2). The LLVM exception only adds permissions to Apache-2.0.
+name = "target-lexicon"
+allow = ["Apache-2.0 WITH LLVM-exception"]
+
 [licenses.private]
 # Workspace crates are `publish = false` and carry no licence field yet.
 ignore = true
