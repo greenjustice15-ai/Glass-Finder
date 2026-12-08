@@ -1,4 +1,4 @@
-# Continuous integration for the Rust workspace.
+# Continuous integration for the Rust workspace and the UI.
 #
 #   linux    rustfmt, clippy and tests on Ubuntu. Every crate builds on Linux too
 #            (Windows-only code sits behind cfg(windows)), so this cheap job
@@ -6,6 +6,7 @@
 #   windows  clippy and tests on Windows, including the cfg(windows) code. It
 #            starts only after the Linux job passes, because private
 #            repositories pay double for Windows minutes.
+#   ui       the React UI (ui/): TypeScript check, vitest and the Vite build.
 #   deny     cargo-deny: security advisories, licences, banned and duplicate
 #            crates, and crate sources (see deny.toml).
 #
@@ -87,6 +88,29 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
         run: cargo test --workspace --locked
+
+  ui:
+    name: UI (typecheck, test, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+      - name: typecheck
+        run: npm run typecheck
+      - name: test
+        run: npm test
+      - name: build
+        run: npm run build
 
   deny:
     name: cargo-deny
