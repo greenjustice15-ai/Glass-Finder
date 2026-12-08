@@ -191,6 +191,8 @@ fn edit() -> impl Strategy<Value = Edit> {
 }
 
 const NEW_NAMES: &[&str] = &[
+    r"src\main",
+    r"a\b.txt",
     "report final.txt",
     "Café",
     "src",

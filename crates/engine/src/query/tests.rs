@@ -666,7 +666,7 @@ fn large_chunks_and_long_names() {
         let fast = q.search(&store, &CancelToken::never()).expect("complete");
         assert_eq!(fast.to_ids(), naive::evaluate(&store, text, &o), "{text}");
     }
-    for s in [ScanStrategy::PackedPair, ScanStrategy::FoldThenMemmem] {
+    for s in [ScanStrategy::FoldThenMemmem, ScanStrategy::PackedPair] {
         set_scan_strategy(s);
         let q = Query::parse("report", &o);
         let n = q
@@ -675,4 +675,45 @@ fn large_chunks_and_long_names() {
             .len();
         assert_eq!(n, naive::evaluate(&store, "report", &o).len());
     }
+}
+
+/// Names may hold `\` through the API (never from NTFS); path terms then take
+/// the general step, which must agree with the naive evaluator.
+#[test]
+fn names_containing_backslash() {
+    let mut store = Store::default();
+    let n = |s: &'static str| Name::new(s).expect("valid name");
+    let m = &Meta::UNKNOWN;
+    let root = store.insert_root(n("E:"), m).expect("root");
+    let x = store.insert(root, n(r"x\src"), Kind::Folder, m).expect("x");
+    store.insert(x, n("main.c"), Kind::File, m).expect("main");
+    store.insert(x, n("other.c"), Kind::File, m).expect("other");
+    store
+        .insert(root, n(r"src\main.txt"), Kind::File, m)
+        .expect("file");
+    let src = store.insert(root, n("src"), Kind::Folder, m).expect("src");
+    store
+        .insert(src, n(r"main\deep"), Kind::File, m)
+        .expect("deep");
+    store
+        .insert(src, n("mainly.rs"), Kind::File, m)
+        .expect("mainly");
+    let o = SearchOptions::default();
+    for text in [
+        r"\src\main",
+        r"src\main",
+        r"\src\",
+        r"x\src\m",
+        r"e:\x\src\main.c",
+        r"main\deep",
+        r"\deep",
+        r"c\main",
+    ] {
+        let q = Query::parse(text, &o);
+        let fast = q.search(&store, &CancelToken::never()).expect("complete");
+        let want = naive::evaluate(&store, text, &o);
+        assert_eq!(fast.to_ids(), want, "{text}");
+    }
+    // E:\x\src\main.c, E:\src\main.txt, E:\src\main\deep, E:\src\mainly.rs
+    assert_eq!(run_with(&store, r"\src\main", &o).len(), 4);
 }

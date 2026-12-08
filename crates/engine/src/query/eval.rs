@@ -47,11 +47,11 @@ pub enum ScanStrategy {
     /// Lower-case the pool slice into a per-thread buffer, then `memmem`.
     FoldThenMemmem = 0,
     /// Compare `byte | 0x20` of the literal's first and last bytes in blocks
-    /// of 32 positions (packed pair), then confirm.
+    /// of 32 positions (packed pair), then confirm. The default.
     PackedPair = 1,
 }
 
-static STRATEGY: AtomicU8 = AtomicU8::new(ScanStrategy::FoldThenMemmem as u8);
+static STRATEGY: AtomicU8 = AtomicU8::new(ScanStrategy::PackedPair as u8);
 
 /// Chooses the case-insensitive scan (for measurements).
 #[doc(hidden)]
@@ -60,10 +60,10 @@ pub fn set_scan_strategy(s: ScanStrategy) {
 }
 
 fn strategy() -> ScanStrategy {
-    if STRATEGY.load(Ordering::Relaxed) == ScanStrategy::PackedPair as u8 {
-        ScanStrategy::PackedPair
-    } else {
+    if STRATEGY.load(Ordering::Relaxed) == ScanStrategy::FoldThenMemmem as u8 {
         ScanStrategy::FoldThenMemmem
+    } else {
+        ScanStrategy::PackedPair
     }
 }
 
@@ -76,6 +76,8 @@ enum Prepared {
     PathSeq {
         term: std::sync::Arc<SeqTerm>,
         state: Vec<u8>,
+        /// Some name may contain `\` (the pool holds that byte somewhere).
+        backslash_names: bool,
     },
 }
 
@@ -212,9 +214,17 @@ fn prepare(store: &Store, p: &Prep, cancel: &CancelToken) -> Result<Prepared, Ca
                     term.step(ps, preds[f])
                 };
             })?;
+            // Names with `\` need the general step; NTFS never has them, so
+            // one SIMD pass over the pool usually lets files skip the check.
+            // (A header byte equal to `\` only costs the fast path.)
+            let backslash_names = store
+                .name_pool()
+                .par_chunks(1 << 20)
+                .any(|c| memchr::memchr(b'\\', c).is_some());
             Ok(Prepared::PathSeq {
                 term: term.clone(),
                 state,
+                backslash_names,
             })
         }
     }
@@ -229,11 +239,22 @@ fn for_each_folder(
     let fl = store.flags_column();
     let live_folder = |i: usize| fl[i] & (flags::FOLDER | flags::TOMBSTONE) == flags::FOLDER;
     if store.parent_order_intact() {
-        for (i, _) in fl.iter().enumerate().filter(|&(i, _)| live_folder(i)) {
-            if i % CHUNK == 0 && cancel.is_cancelled() {
+        for (ci, block) in fl.chunks(CHUNK).enumerate() {
+            if cancel.is_cancelled() {
                 return Err(Cancelled);
             }
-            f(i);
+            for (bi, b) in block.chunks(64).enumerate() {
+                let mut bits = 0u64;
+                for (j, &x) in b.iter().enumerate() {
+                    bits |= u64::from(x & (flags::FOLDER | flags::TOMBSTONE) == flags::FOLDER) << j;
+                }
+                let base = ci * CHUNK + bi * 64;
+                while bits != 0 {
+                    let j = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    f(base + j);
+                }
+            }
         }
         return Ok(());
     }
@@ -329,10 +350,15 @@ impl Ctx<'_> {
                 })
             }
             PNode::PathSeq(i) => {
-                let Prepared::PathSeq { term, state } = &self.prepared[*i] else {
+                let Prepared::PathSeq {
+                    term,
+                    state,
+                    backslash_names,
+                } = &self.prepared[*i]
+                else {
                     unreachable!("plan index points at a path sequence pass")
                 };
-                self.eval_path_seq(term, state, dom)
+                self.eval_path_seq(term, state, *backslash_names, dom)
             }
             PNode::PathGeneric(t) => self.per_entry(dom, |id| {
                 with_path(self.store, id, |p| {
@@ -389,7 +415,13 @@ impl Ctx<'_> {
         out
     }
 
-    fn eval_path_seq(&self, term: &SeqTerm, state: &[u8], dom: &[u64]) -> Vec<u64> {
+    fn eval_path_seq(
+        &self,
+        term: &SeqTerm,
+        state: &[u8],
+        backslash_names: bool,
+        dom: &[u64],
+    ) -> Vec<u64> {
         let fl = self.store.flags_column();
         let parents = self.store.parents();
         let last = term.k() - 1;
@@ -402,8 +434,11 @@ impl Ctx<'_> {
             if ps & FULL != 0 {
                 return true;
             }
+            if !backslash_names && ps >> last & 1 == 0 {
+                return false;
+            }
             let name = self.name(id);
-            if memchr::memchr(b'\\', name).is_some() {
+            if backslash_names && memchr::memchr(b'\\', name).is_some() {
                 return with_folded(name, term.folding, |w| term.step_general(ps, w) & FULL != 0);
             }
             ps >> last & 1 != 0
