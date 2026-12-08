@@ -6,7 +6,7 @@
 
 Instant file search for Windows: type a few letters and every matching file on your drives shows up while you type. Glass Finder speaks the search syntax of [voidtools Everything](https://www.voidtools.com/) and will answer its command-line, IPC and HTTP interfaces, so existing tools keep working, with a modern glass-style interface on top.
 
-> **Status: early development.** The search window works: it indexes your local drives and finds files while you type (see [What works today](#what-works-today)). The index service, a saved index, live updates and the glass design arrive with later milestones. Glass Finder is an independent project and is not affiliated with voidtools.
+> **Status: early development.** The search window works: it indexes your local drives and finds files while you type (see [What works today](#what-works-today)). It saves its index and starts from it in under a second. The index service, live updates and the glass design arrive with later milestones. Glass Finder is an independent project and is not affiliated with voidtools.
 
 <!--
   Screenshots: replace the remaining placeholder images in docs/images/ with
@@ -90,7 +90,7 @@ Start it from the Start menu. It indexes your local fixed drives (about 10 s for
 
 Closing the window keeps Glass Finder running in the notification area, ready for the hotkey. Its menu there has **Show**, **Rebuild index** and **Exit**. Starting it a second time brings the running window to the front.
 
-Today the index is built in memory at every start and does not follow changes made afterwards: use **Rebuild index** to pick them up. The index service (fast NTFS reading, live updates) and a saved index come with Phase 1's remaining milestones.
+Glass Finder saves its index (in `%LOCALAPPDATA%\GlassFinder\Default`) after every indexing run. The next start shows the saved index at once and reads the drives again in the background; the status bar says so until the fresh index replaces it. Between runs the index does not follow changes yet: use **Rebuild index** to pick them up. The index service (fast NTFS reading, live updates) comes with Phase 1's remaining milestones.
 
 ## What works today
 
@@ -147,7 +147,7 @@ The full list, with what is done and what is planned: [docs/PARITY.md](docs/PARI
 
 | Phase | What it brings | State |
 |---|---|---|
-| 1 Core engine | Index, search, sorting, NTFS reading, service, saved index | In progress: workspace, entry store, query core, folder crawler and basic sorting done |
+| 1 Core engine | Index, search, sorting, NTFS reading, service, saved index | In progress: workspace, entry store, query core, folder crawler, basic sorting and the saved index done |
 | 2 Desktop app | Tauri window with a plain results list | Mostly done (brought forward): search window, results list, tray, hotkey, installer; shell icons and a few measurements open |
 | 3 Everything parity | Full syntax, functions, filters, options, `es.exe`-compatible CLI, IPC, HTTP and ETP servers | Planned |
 | 4 Glass UI | Design system, dark and light themes | Planned |

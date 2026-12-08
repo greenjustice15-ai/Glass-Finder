@@ -156,6 +156,17 @@ One snapshot file per instance: `%LOCALAPPDATA%\GlassFinder\<instance>\Index.gfd
 - Writing: to `Index.gfdb.tmp`, flush, then atomic rename over the old file, keeping the previous one as the backup. Saved on exit, daily, and after large changes.
 - Loading: sequential reads straight into the column vectors (about 130 MB takes under 100 ms on NVMe), checksum verify, then per volume: query the USN journal; if the journal id matches and the checkpoint is still inside the journal, replay from the checkpoint; otherwise rescan only that volume. Crawled sources are rescanned after an unclean shutdown; NTFS needs no journal of our own, because the USN journal is the journal.
 
+#### Decisions made in M1.7 (first part)
+
+Code: `gf_engine::index::snapshot`; the app uses it in `src-tauri/src/core.rs`. Measured on C: with 1.3 million entries (PROGRESS.md, M1.7): 90 MB file, loaded in 80 ms, saved in 110–170 ms.
+
+- **Format version 1** as above, without compression (the `flags` bit is reserved) and without MFT maps and rank columns, which do not exist yet. The sections are the store's columns and the interim sort data (`results::SortIndex`: name order, name ranks, path order), so a loaded index sorts without the 0.4 s rebuild. Unknown section ids are skipped, so later columns need no new version.
+- **Derived data is recomputed**, not saved: live count, roots, parent-order breaks; the children index stays unbuilt (lazy). The load checks every checksum and every column against the others (lengths, name slots inside the pool, parent ids, sort ids and ranks in range), so a damaged file is an error, never a store that panics later.
+- **Reading** goes section by section into the column vectors through one reused buffer (the name pool straight into its own vector), in safe code: no memory mapping or byte casts. Peak extra memory is the largest column (about 10 MB at 1.3M entries).
+- **Only crawled roots so far.** Without the NTFS source and the service (M1.5, M1.6) there is no USN checkpoint to replay, so the app shows the saved index at once and then crawls every root again in the background, replacing the index when the crawl ends and saving the result (stale-while-revalidate). The volume records carry the root name, path and scan time; their USN fields stay 0 until M1.6.
+- **When it is saved:** after every finished crawl (start, Rebuild index). Saving on exit and daily follows with live updates, when the index changes between crawls. Saves are serialised; the previous file becomes `Index.backup.gfdb`, which the load falls back to.
+- **Where:** `%LOCALAPPDATA%\GlassFinder\Default\Index.gfdb` (instance `Default`); the setup and `install.ps1 -Uninstall` delete that folder.
+
 ### 3.6 Sorting
 
 - Each fast-sort column keeps a **rank** per entry (the entry's position in that order). Sorting a result set is a radix sort of its ids by rank: linear time, about 10 ms for 2 million results and far less for typical result sizes. Switching the sort column therefore never re-compares strings.
@@ -222,7 +233,7 @@ Path safety for every server: a request path is resolved against the index (it m
 
 #### Decisions made in Phase 2
 
-Code: `src-tauri` (package `glass-finder`, binary `GlassFinder`). Phase 2 came before M1.4 to M1.8, so the app indexes with the folder crawler (`gf_engine::source::crawler`) at every start and sorts with the interim `gf_engine::results` (name and path orders, no rank delta).
+Code: `src-tauri` (package `glass-finder`, binary `GlassFinder`). Phase 2 came before M1.4 to M1.8, so the app indexes with the folder crawler (`gf_engine::source::crawler`) at every start (since M1.7 behind the saved index, 3.5) and sorts with the interim `gf_engine::results` (name and path orders, no rank delta).
 
 - **Core and shell are separate.** `core.rs` holds the index, searches, views and indexing and has no Tauri dependency, so it builds and is tested on Linux; `app.rs` (Windows only) is the thin Tauri layer. Tauri and its plugins are `cfg(windows)` dependencies.
 - **Immutable index, swapped whole.** Without live updates (M1.6) the store never changes in place: indexing builds a new `Store` plus `SortIndex` and swaps an `Arc`. Searches in flight finish on the old one. During the first crawl, partial stores (from a clone of the builder) are swapped in at growing intervals, so search works within a second of starting.

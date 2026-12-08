@@ -84,6 +84,7 @@ cargo run --release -p gf-engine --example crawl_measure -- C:\
 - Duplicate versions are warnings. crates.io is the only allowed source.
 - Current entries (M1.3): runtime dependencies of `gf-engine`: `memchr` 2.8 (SIMD byte and substring search), `rayon` 1.12 (parallel evaluation), `regex` 1.13 (`regex:` terms), `unicode-normalization` 0.1.26 (canonical decompositions for diacritic folding). Dev-dependencies (M1.2): `gf-testkit` (path) and `proptest` 1.12 with `default-features = false, features = ["std"]` (no fork or timeout support, so no `tempfile`/`rusty-fork`). Both are dev-dependencies of `gf-engine`.
 - Phase 2 entries: `gf-engine` (path; used by `glass-finder`), `serde` 1.0.229 with `derive` (command and event types), `serde_json` 1.0.157 (the benchmark report; a dev-dependency for tests), and, Windows-only in `glass-finder`, `tauri` 2.13 with `tray-icon`, `tauri-plugin-global-shortcut` 2.4 and `tauri-plugin-single-instance` 2.5; `tauri-build` 2.8 as its build dependency. Tauri 3 exists only as alphas. `gf-winapp` gained `windows-sys` features for drives, COM, the shell and process memory.
+- M1.7 entry: `twox-hash` 2.1.5 (MIT) with `default-features = false, features = ["std", "xxhash3_64"]` for the snapshot checksums (XXH3-64, as ARCHITECTURE 3.5 names). `xxhash-rust` was not taken because its licence (BSL-1.0) is not on the allow list.
 - `deny.toml` has one licence exception: `target-lexicon` (`Apache-2.0 WITH LLVM-exception`), a build dependency of Tauri's Linux GTK stack through `cfg-expr` and `system-deps`. cargo-deny checks every platform's dependencies, so it appears although Windows builds never compile it. With Tauri, `cargo deny` also reports duplicate versions (`windows-sys`, `syn`, `thiserror`, `hashbrown` and others) as warnings.
 - UI packages (`ui/package.json`, exact versions in `package-lock.json`): `react` and `react-dom` 19.3, `zustand` 5.1, `@tauri-apps/api` 2.13; dev: `typescript` 7.0, `vite` 8.4, `@vitejs/plugin-react` 6.3, `tailwindcss` and `@tailwindcss/vite` 4.3, `vitest` 5.1, `@tauri-apps/cli` 2.13 (used for `tauri icon`).
 - `[profile.dev.package.gf-testkit]` sets `opt-level = 3`: the generator runs in the default test run (1M entries for the pinned hash, under a second this way).
@@ -120,7 +121,7 @@ cargo run --release -p gf-engine --example crawl_measure -- C:\
 | M1.4 Sorting and results | Partly done in Phase 2: sorts by name, path, size, date modified and `get_rows`; rank columns with a delta, secondary keys and highlighting open | 2026-12-08 | `71ef83f` |
 | M1.5 NTFS and crawler sources | Partly done in Phase 2: parallel folder crawler; MFT and USN parsers and `DirectNtfs` open | 2026-12-08 | `3df7518` |
 | M1.6 Service | Not started | | |
-| M1.7 Persistence | Not started | | |
+| M1.7 Persistence | Partly done: snapshot save and load with checksums and backup, used by the app (load at start, crawl in the background, save after every crawl); USN checkpoints and replay wait for the service (M1.6) | 2026-12-08 | `5b50d6a`, `8b31bf4` |
 | M1.8 Benchmarks | Not started | | |
 
 ### M1.1 Workspace and CI
@@ -256,6 +257,42 @@ cargo run --release -p gf-engine --example crawl_measure -- C:\
 - Decisions marked VERIFY in PARITY (D-023 to D-025, D-027 to D-029, D-034, D-036) need checking against the reference copy with the oracle in M3.2.
 - Partial PARITY items: SYN-001, SYN-005, SYN-015 (functions are M3.1), PATH-002 (interpretation, D-029), MOD-021 (basic wildcard set), MOD-036 (`no-reorder:`), RX-001 (no look-around fallback), RX-003 (no global regex toggle).
 
+### M1.7 Persistence (first part)
+
+Done after Phase 2 (2026-12-08), for crawled roots: the app no longer starts from nothing. Design decisions: ARCHITECTURE 3.5, "Decisions made in M1.7".
+
+**Built**
+
+- `gf_engine::index::snapshot`: `save` (temporary file, flush, rename; the previous file becomes `Index.backup.gfdb`) and `load` / `load_or_backup`, format version 1 with a checksummed header, per-volume records and one XXH3-64-checked section per column plus the sort data. `Store::from_parts` and `SortIndex::from_parts` (crate-internal) check that the loaded parts fit together.
+- App (`src-tauri/src/core.rs`): `Core::with_snapshot`, `restore` and `save`. The first indexing run loads `%LOCALAPPDATA%\GlassFinder\Default\Index.gfdb` (or the backup), installs it and announces it, then crawls without partial stores and replaces it; every finished crawl is saved. The status carries `snapshotSavedMs` and `snapshotLoadMs`, and the status bar shows "… from the saved index · updating C: …" until the crawl ends.
+- The setup's uninstaller and `install.ps1 -Uninstall` delete the `Default` folder.
+- `crawl_measure` saves and loads the crawled index three times and prints the times.
+
+**Tests**: 6 in `index::snapshot` (round trip of every column with renames, tombstones, a broken parent order, two roots and long non-ASCII names; default and empty stores; sort data of another store is not saved; damaged magic, version, header, sections and truncation; backup rotation and fallback; parts that do not fit) and 1 in the app core (first start saves, the next start restores and searches at once, a crawl replaces it, damaged files are refused).
+
+**Measured** (`crawl_measure`, release, C: with 1 308 965 entries, NVMe, warm cache, three rounds)
+
+| | Result |
+|---|---|
+| Snapshot file | 90.2 MB (store 74.5 MB and sort data 18.9 MB in memory) |
+| Save, including the flush to disk | 110–168 ms |
+| Load, including all checks | 79–80 ms |
+
+**In the app** (release `GlassFinder.exe`, C: with 1.31 million entries, 2026-12-08)
+
+| | Result |
+|---|---|
+| First start without a saved index | crawled and saved; `Index.gfdb` (90.4 MB) on disk 11 s after the start |
+| Next start | window visible after 1.5 s; at 2.4 s the status bar showed "1,312,917 files and folders from the saved index · updating C: … 1,036,866 found (2.3 s)", all entries listed and searchable |
+| Crawl replacing it | 5.9–6.2 s later the fresh index (1,312,919 entries) replaced it and was saved again |
+| `snapshotLoadMs` in the benchmark run | 42 ms (file in the Windows cache) |
+| Memory while the saved index is shown and the crawl runs | 202 MB working set (two indexes and the crawl's builder), back to 127–132 MB afterwards |
+| Built-in benchmark afterwards | keystroke to painted rows p50 20.3 ms, p95 38.6 ms (100 keys), same range as Phase 2 |
+
+- The benchmark's scroll frames this time were 17.6 ms p50 (Phase 2: 16.7 ms), every frame just over 16 ms, which looks like the display ran below 60 Hz or the unfocused window was throttled during this run; nothing in this change touches rendering. Not investigated further.
+
+**Not verified here**: a start right after a reboot (file not in the Windows cache), the GitHub Actions run, and the tests on Linux (only clippy for the Linux target ran locally).
+
 ## Phase 2: Tauri shell and plain results list
 
 Brought forward ahead of M1.4 to M1.8 at the user's request (2026-12-08), together with the parts of M1.4 and M1.5 it needs: the folder crawler as the data source and sorting with row windows.
@@ -329,6 +366,6 @@ Brought forward ahead of M1.4 to M1.8 at the user's request (2026-12-08), togeth
 
 **Notes**
 
-- The index is not saved and does not follow changes after the crawl (M1.6, M1.7): every start crawls again (about 8–10 s warm, 40 s or more after a reboot, searchable while it runs), and **Rebuild index** picks up changes.
+- The index does not follow changes after the crawl (M1.6): every start crawls again (about 8–10 s warm, 40 s or more after a reboot), and **Rebuild index** picks up changes. Since M1.7 the start shows the saved index while that crawl runs.
 - Escape hides the window when the search box is empty (and clears it otherwise).
 - The crawler uses 2 × CPUs threads; on this NVMe disk 12 threads were slightly faster warm, while the cold case benefits from more outstanding I/O. Not tuned further.
