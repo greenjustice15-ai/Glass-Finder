@@ -1,0 +1,13 @@
+[package]
+name = "gf-build"
+description = "Build-script helpers: icon, version information and manifest for Glass Finder's Windows executables"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+embed-resource.workspace = true
+
+[lints]
+workspace = true

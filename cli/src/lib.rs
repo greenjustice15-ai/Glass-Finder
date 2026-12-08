@@ -15,11 +15,22 @@ use std::process::ExitCode;
 /// Runs `gf.exe`.
 ///
 /// Stub until milestone M3.8: says that the client is not implemented yet and
-/// fails.
+/// fails. Started by a double-click in Explorer, it explains itself in a
+/// message box instead of a console window that closes at once.
 pub fn run() -> ExitCode {
+    if gf_winapp::explain_if_started_from_explorer(DOUBLE_CLICK_MESSAGE) {
+        return ExitCode::SUCCESS;
+    }
     eprintln!(
         "gf {}: not implemented yet (milestone M3.8)",
         env!("CARGO_PKG_VERSION")
     );
     ExitCode::FAILURE
 }
+
+/// Shown when `gf.exe` is double-clicked.
+const DOUBLE_CLICK_MESSAGE: &str = "gf.exe is Glass Finder's command-line client. \
+It runs in a terminal (PowerShell or Command Prompt) and has no window of its own.\n\n\
+Glass Finder is in early development: the search window, the background service and \
+searching from the command line are not ready yet. They will be installed by the same \
+setup once they are.";

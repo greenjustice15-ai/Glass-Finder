@@ -19,11 +19,22 @@ use std::process::ExitCode;
 /// Runs `GlassFinderService.exe`.
 ///
 /// Stub until milestone M1.6: says that the service is not implemented yet and
-/// fails.
+/// fails. Started by a double-click in Explorer, it explains itself in a
+/// message box instead of a console window that closes at once.
 pub fn run() -> ExitCode {
+    if gf_winapp::explain_if_started_from_explorer(DOUBLE_CLICK_MESSAGE) {
+        return ExitCode::SUCCESS;
+    }
     eprintln!(
         "GlassFinderService {}: not implemented yet (milestone M1.6)",
         env!("CARGO_PKG_VERSION")
     );
     ExitCode::FAILURE
 }
+
+/// Shown when `GlassFinderService.exe` is double-clicked.
+const DOUBLE_CLICK_MESSAGE: &str = "GlassFinderService.exe is Glass Finder's background \
+service. It has no window: Glass Finder installs and starts it, and it reads the file \
+system so searches stay up to date.\n\n\
+Glass Finder is in early development: the service and the search window are not ready \
+yet.";

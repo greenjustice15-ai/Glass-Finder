@@ -10,5 +10,11 @@ publish.workspace = true
 name = "gf"
 path = "src/main.rs"
 
+[dependencies]
+gf-winapp.workspace = true
+
+[build-dependencies]
+gf-build.workspace = true
+
 [lints]
 workspace = true
