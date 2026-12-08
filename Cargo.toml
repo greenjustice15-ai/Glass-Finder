@@ -27,7 +27,11 @@ publish = false
 # Test-only crates (proptest, gf-testkit) are dev-dependencies of their users.
 [workspace.dependencies]
 gf-testkit = { path = "crates/testkit" }
+memchr = "2.8"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+rayon = "1.12"
+regex = "1.13"
+unicode-normalization = "0.1.26"
 
 # Members opt in with `[lints] workspace = true`. Cargo cannot merge a member's own
 # lint table with this one, so a crate that needs `unsafe` for Win32 FFI keeps

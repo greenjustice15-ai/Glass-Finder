@@ -1,0 +1,178 @@
+//! The query pipeline (`docs/ARCHITECTURE.md`, section 3.3): search text →
+//! syntax tree → resolved tree → plan → parallel evaluation → [`ResultSet`].
+//!
+//! - [`lex`], [`parse`]: Everything's grammar (PARITY section 1); never fails.
+//! - `plan`: compiled matchers, cost order, per-query path passes, refinement.
+//! - `eval`: parallel chunked evaluation with cancellation.
+//! - [`text`]: folding and pattern matching.
+//! - [`naive`]: a straightforward reference evaluator for tests.
+//!
+//! ```
+//! use gf_engine::index::store::{Kind, Meta, Name, Store};
+//! use gf_engine::query::{CancelToken, Query, SearchOptions};
+//!
+//! let mut store = Store::default();
+//! let c = store.insert_root(Name::new("C:").unwrap(), &Meta::UNKNOWN).unwrap();
+//! store.insert(c, Name::new("Report.pdf").unwrap(), Kind::File, &Meta::UNKNOWN).unwrap();
+//! let q = Query::parse("report", &SearchOptions::default());
+//! let results = q.search(&store, &CancelToken::never()).unwrap();
+//! assert_eq!(results.len(), 1);
+//! ```
+
+mod eval;
+pub mod lex;
+pub mod naive;
+mod options;
+pub mod parse;
+mod plan;
+mod result;
+pub mod text;
+
+pub use eval::CHUNK;
+#[doc(hidden)]
+pub use eval::{ScanStrategy, set_scan_strategy};
+pub use options::{Precedence, SearchOptions};
+pub use result::{CancelToken, Cancelled, ResultSet, SearchEpoch};
+
+use crate::index::store::Store;
+use parse::{Ast, Node};
+use std::sync::Arc;
+
+/// A parsed and planned query. Cheap to share across threads.
+#[derive(Clone, Debug)]
+pub struct Query {
+    text: String,
+    options: SearchOptions,
+    ast: Ast,
+    node: Node,
+    plan: plan::Plan,
+}
+
+impl Query {
+    /// Parses, resolves and plans search text. Never fails: malformed syntax
+    /// is literal text.
+    pub fn parse(text: &str, options: &SearchOptions) -> Self {
+        let ast = parse::parse(text, options);
+        let node = parse::resolve(&ast, options);
+        let plan = plan::build(&node);
+        Self {
+            text: text.to_owned(),
+            options: *options,
+            ast,
+            node,
+            plan,
+        }
+    }
+
+    /// The search text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The options it was parsed with.
+    pub fn options(&self) -> &SearchOptions {
+        &self.options
+    }
+
+    /// The syntax tree.
+    pub fn ast(&self) -> &Ast {
+        &self.ast
+    }
+
+    /// The resolved tree (every term with its final settings).
+    pub fn node(&self) -> &Node {
+        &self.node
+    }
+
+    /// True if every match of this query is also a match of `previous`, so
+    /// it may be evaluated over `previous`'s results (`repor` → `report`,
+    /// `foo` → `foo bar`). Conservative.
+    pub fn narrows(&self, previous: &Query) -> bool {
+        plan::narrows(&self.node, &previous.node)
+    }
+
+    /// Evaluates the query over the whole store.
+    pub fn search(&self, store: &Store, cancel: &CancelToken) -> Result<ResultSet, Cancelled> {
+        eval::run(store, &self.plan, None, cancel)
+    }
+
+    /// Evaluates the query over `previous` only. The caller must know that
+    /// this query [narrows](Query::narrows) the one that produced
+    /// `previous`; if `previous` was computed on other store content, this
+    /// falls back to a full search.
+    pub fn search_within(
+        &self,
+        store: &Store,
+        previous: &ResultSet,
+        cancel: &CancelToken,
+    ) -> Result<ResultSet, Cancelled> {
+        let within = previous.is_current(store).then_some(previous);
+        eval::run(store, &self.plan, within, cancel)
+    }
+}
+
+/// What [`Searcher::search`] returns.
+#[derive(Clone, Debug)]
+pub enum SearchOutcome {
+    /// The search finished.
+    Complete {
+        /// The results.
+        results: Arc<ResultSet>,
+        /// Evaluated over the previous search's results.
+        refined: bool,
+    },
+    /// A newer search started first; there are no results.
+    Cancelled,
+}
+
+impl SearchOutcome {
+    /// The results, if complete.
+    pub fn results(&self) -> Option<&Arc<ResultSet>> {
+        match self {
+            Self::Complete { results, .. } => Some(results),
+            Self::Cancelled => None,
+        }
+    }
+}
+
+/// Search-as-you-type state: remembers the last complete search so the next
+/// one can refine it (ARCHITECTURE 3.3, "Incremental refinement").
+#[derive(Debug, Default)]
+pub struct Searcher {
+    last: Option<(Query, Arc<ResultSet>)>,
+}
+
+impl Searcher {
+    /// A searcher with no history.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Runs `query`. When the last complete search ran on the same store
+    /// content and `query` narrows it, only its results are evaluated.
+    pub fn search(&mut self, store: &Store, query: Query, cancel: &CancelToken) -> SearchOutcome {
+        let previous = self
+            .last
+            .as_ref()
+            .filter(|(q, r)| r.is_current(store) && query.narrows(q))
+            .map(|(_, r)| r.clone());
+        let refined = previous.is_some();
+        let run = eval::run(store, &query.plan, previous.as_deref(), cancel);
+        match run {
+            Ok(r) => {
+                let results = Arc::new(r);
+                self.last = Some((query, results.clone()));
+                SearchOutcome::Complete { results, refined }
+            }
+            Err(Cancelled) => SearchOutcome::Cancelled,
+        }
+    }
+
+    /// Forgets the last search.
+    pub fn clear(&mut self) {
+        self.last = None;
+    }
+}
+
+#[cfg(test)]
+mod tests;

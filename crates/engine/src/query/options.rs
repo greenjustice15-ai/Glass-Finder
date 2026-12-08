@@ -1,0 +1,61 @@
+//! Search options passed with every query (PARITY section 1.4).
+
+/// How space (AND) and `|` (OR) bind when both appear without `< >`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Precedence {
+    /// `a b | c` = `a AND (b OR c)`: Everything's default (SYN-007, INI
+    /// `operator_precedence=0`).
+    #[default]
+    OrFirst,
+    /// `a b | c` = `(a AND b) OR c` (SYN-008, INI `operator_precedence=1`).
+    AndFirst,
+}
+
+/// The search options of one query. They are the window's toggles (Match
+/// Case, Match Path ...) and the Options > Search settings; modifiers in the
+/// search text override them per term (`case:`, `path:` ...).
+///
+/// [`Default`] gives Everything's defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SearchOptions {
+    /// Match case (Ctrl+I, OPT-001). Default off.
+    pub match_case: bool,
+    /// Match whole words (Ctrl+B, OPT-002). Default off.
+    pub match_whole_word: bool,
+    /// Match every term against the full path, not just the name (Ctrl+U,
+    /// OPT-003). Default off. Terms containing `\` always match the full path.
+    pub match_path: bool,
+    /// Match diacritics (Ctrl+M, OPT-004). Default off: `cafe` finds `café`.
+    pub match_diacritics: bool,
+    /// `*` and `?` are wildcards (INI `wildcards`, OPT-010). Default on.
+    pub wildcards: bool,
+    /// A wildcard term must match the whole name ("Match whole filename when
+    /// using wildcards", WC-004). Default on. Off: it matches anywhere (WC-005).
+    pub match_whole_filename_with_wildcards: bool,
+    /// Operator precedence (SYN-007, SYN-008). Default OR first.
+    pub precedence: Precedence,
+    /// The words `AND`, `OR` and `NOT` (upper case, unquoted) act as operators
+    /// ("Allow literal operators", SYN-010; INI `allow_literal_operators`).
+    /// Default off.
+    pub allow_literal_operators: bool,
+}
+
+impl SearchOptions {
+    /// Everything's defaults.
+    pub const DEFAULT: Self = Self {
+        match_case: false,
+        match_whole_word: false,
+        match_path: false,
+        match_diacritics: false,
+        wildcards: true,
+        match_whole_filename_with_wildcards: true,
+        precedence: Precedence::OrFirst,
+        allow_literal_operators: false,
+    };
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}

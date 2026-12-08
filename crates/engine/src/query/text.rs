@@ -1,0 +1,574 @@
+//! Text matching: case and diacritic folding, and compiled patterns
+//! (substring, whole word, anchored, wildcards).
+//!
+//! # Folding
+//!
+//! Matching compares folded text with a folded pattern. Folding works one
+//! character at a time ([`fold_char`]):
+//!
+//! - **Diacritics** (when not matched): the character's canonical
+//!   decomposition without its combining marks (`é` → `e`, `Å` → `A`);
+//!   combining marks are dropped; characters without a decomposition (`ø`,
+//!   `ß`, `æ`) stay; Hangul syllables stay (their decomposition is jamo, not
+//!   marks).
+//! - **Case** (when not matched): the simple lower-case mapping, when it is a
+//!   single character. A non-ASCII character never folds to an ASCII one
+//!   (the Kelvin sign `K` stays itself), so an ASCII pattern can only match
+//!   ASCII characters and the name scan may look for it in raw bytes.
+//!   Diacritic folding comes first, so with both folds on `K` (Kelvin) →
+//!   `K` → `k`.
+//!
+//! Names are WTF-8; an unpaired surrogate reads as U+FFFD. Folded text is
+//! UTF-8, so patterns compare bytes.
+//!
+//! These decisions are recorded in PARITY section 15 (D-023, D-024).
+
+use std::sync::OnceLock;
+use unicode_normalization::char::{decompose_canonical, is_combining_mark};
+
+/// What a fold ignores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Folding {
+    /// Case is significant.
+    pub match_case: bool,
+    /// Diacritics are significant.
+    pub match_diacritics: bool,
+}
+
+impl Folding {
+    /// No folding at all.
+    pub const EXACT: Self = Self {
+        match_case: true,
+        match_diacritics: true,
+    };
+}
+
+/// Folds one character; `None` when it folds away (a combining mark with
+/// diacritics ignored).
+pub fn fold_char(c: char, f: Folding) -> Option<char> {
+    if c.is_ascii() {
+        return Some(if f.match_case {
+            c
+        } else {
+            c.to_ascii_lowercase()
+        });
+    }
+    let c = if f.match_diacritics {
+        c
+    } else {
+        strip_diacritics(c)?
+    };
+    if f.match_case || c.is_ascii() {
+        return Some(if f.match_case {
+            c
+        } else {
+            c.to_ascii_lowercase()
+        });
+    }
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(l), None) if !l.is_ascii() => Some(l),
+        _ => Some(c),
+    }
+}
+
+/// Removes diacritics from one non-ASCII character (see the module docs).
+fn strip_diacritics(c: char) -> Option<char> {
+    let cp = c as u32;
+    if cp < 0x1_0000 {
+        let v = bmp_table()[cp as usize];
+        return if v == DROP { None } else { char::from_u32(v) };
+    }
+    compute_strip(c)
+}
+
+const DROP: u32 = u32::MAX;
+
+fn bmp_table() -> &'static [u32] {
+    static TABLE: OnceLock<Box<[u32]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        (0..0x1_0000u32)
+            .map(|cp| match char::from_u32(cp) {
+                None => cp, // surrogate code points never reach the table
+                Some(c) if c.is_ascii() => cp,
+                Some(c) => compute_strip(c).map_or(DROP, u32::from),
+            })
+            .collect()
+    })
+}
+
+fn compute_strip(c: char) -> Option<char> {
+    if is_combining_mark(c) {
+        return None;
+    }
+    if ('\u{AC00}'..='\u{D7A3}').contains(&c) {
+        return Some(c);
+    }
+    let mut base = None;
+    let mut others = 0;
+    decompose_canonical(c, |d| {
+        if !is_combining_mark(d) {
+            if base.is_none() {
+                base = Some(d);
+            } else {
+                others += 1;
+            }
+        }
+    });
+    match base {
+        Some(b) if others == 0 => Some(b),
+        _ => Some(c),
+    }
+}
+
+/// Folds a string.
+pub fn fold_str(s: &str, f: Folding) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if let Some(c) = fold_char(c, f) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Folds WTF-8 bytes (a name or a path) into `out` as UTF-8; unpaired
+/// surrogates and other malformed sequences become U+FFFD.
+pub fn fold_bytes_into(bytes: &[u8], f: Folding, out: &mut Vec<u8>) {
+    if bytes.is_ascii() {
+        if f.match_case {
+            out.extend_from_slice(bytes);
+        } else {
+            out.extend(bytes.iter().map(u8::to_ascii_lowercase));
+        }
+        return;
+    }
+    let mut buf = [0u8; 4];
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (valid, bad) = match std::str::from_utf8(rest) {
+            Ok(s) => (s, 0),
+            Err(e) => {
+                let v = e.valid_up_to();
+                let tail = &rest[v..];
+                // A WTF-8 surrogate (ED A0..BF xx) is one character, like
+                // `Name::to_string_lossy` shows it.
+                let len = if tail.len() >= 3
+                    && tail[0] == 0xED
+                    && (0xA0..=0xBF).contains(&tail[1])
+                    && tail[2] & 0xC0 == 0x80
+                {
+                    3
+                } else {
+                    e.error_len().unwrap_or(tail.len())
+                };
+                // `valid_up_to` bytes are UTF-8.
+                (std::str::from_utf8(&rest[..v]).unwrap_or_default(), len)
+            }
+        };
+        for c in valid.chars() {
+            if let Some(c) = fold_char(c, f) {
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+        if bad == 0 {
+            break;
+        }
+        out.extend_from_slice("\u{FFFD}".as_bytes());
+        rest = &rest[valid.len() + bad..];
+    }
+}
+
+/// Folds WTF-8 bytes into a `String` (see [`fold_bytes_into`]).
+pub fn fold_bytes(bytes: &[u8], f: Folding) -> String {
+    let mut out = Vec::with_capacity(bytes.len());
+    fold_bytes_into(bytes, f, &mut out);
+    // `fold_bytes_into` writes UTF-8 only.
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// A word character for whole-word matching: a letter or digit (D-025).
+pub fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric()
+}
+
+// ----- patterns --------------------------------------------------------------
+
+/// One element of a compiled pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Token {
+    /// Folded literal text (UTF-8).
+    Lit(Vec<u8>),
+    /// `?`: one character, not `\`.
+    One,
+    /// `*`: any characters except `\`.
+    Star,
+    /// `**`: any characters.
+    DoubleStar,
+}
+
+/// A compiled text pattern: folded literals and wildcards, with anchors and
+/// the whole-word rule. A plain substring term is one literal and no anchors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pattern {
+    tokens: Vec<Token>,
+    anchor_start: bool,
+    anchor_end: bool,
+    whole_words: bool,
+    folding: Folding,
+}
+
+impl Pattern {
+    /// Compiles `text`. With `wildcards`, `*`, `**` and `?` are wildcards;
+    /// otherwise every character is literal.
+    pub fn new(
+        text: &str,
+        folding: Folding,
+        wildcards: bool,
+        anchor_start: bool,
+        anchor_end: bool,
+        whole_words: bool,
+    ) -> Self {
+        let mut tokens = Vec::new();
+        let mut lit = String::new();
+        let mut chars = text.chars().peekable();
+        let flush = |lit: &mut String, tokens: &mut Vec<Token>| {
+            if !lit.is_empty() {
+                tokens.push(Token::Lit(std::mem::take(lit).into_bytes()));
+            }
+        };
+        while let Some(c) = chars.next() {
+            match c {
+                '*' if wildcards => {
+                    flush(&mut lit, &mut tokens);
+                    let mut double = false;
+                    while chars.peek() == Some(&'*') {
+                        chars.next();
+                        double = true;
+                    }
+                    let t = if double {
+                        Token::DoubleStar
+                    } else {
+                        Token::Star
+                    };
+                    match tokens.last_mut() {
+                        Some(last @ (Token::Star | Token::DoubleStar)) => {
+                            if t == Token::DoubleStar {
+                                *last = Token::DoubleStar;
+                            }
+                        }
+                        _ => tokens.push(t),
+                    }
+                }
+                '?' if wildcards => {
+                    flush(&mut lit, &mut tokens);
+                    tokens.push(Token::One);
+                }
+                _ => {
+                    if let Some(f) = fold_char(c, folding) {
+                        lit.push(f);
+                    }
+                }
+            }
+        }
+        flush(&mut lit, &mut tokens);
+        Self {
+            tokens,
+            anchor_start,
+            anchor_end,
+            whole_words,
+            folding,
+        }
+    }
+
+    /// The tokens.
+    pub fn tokens(&self) -> &[Token] {
+        &self.tokens
+    }
+
+    /// Anchored at the end.
+    pub fn anchor_end(&self) -> bool {
+        self.anchor_end
+    }
+
+    /// Whole-word rule.
+    pub fn whole_words(&self) -> bool {
+        self.whole_words
+    }
+
+    /// The folding the pattern was compiled with.
+    pub fn folding(&self) -> Folding {
+        self.folding
+    }
+
+    /// The literal, if the pattern is a plain substring (one literal, no
+    /// anchors, no whole-word rule).
+    pub fn plain_literal(&self) -> Option<&[u8]> {
+        match self.tokens.as_slice() {
+            [Token::Lit(l)] if !self.anchor_start && !self.anchor_end && !self.whole_words => {
+                Some(l)
+            }
+            _ => None,
+        }
+    }
+
+    /// The literal a scan should look for: every match contains it. The
+    /// longest ASCII literal if there is one, else the longest literal.
+    pub fn scan_literal(&self) -> Option<&[u8]> {
+        let lits = self.tokens.iter().filter_map(|t| match t {
+            Token::Lit(l) => Some(l.as_slice()),
+            _ => None,
+        });
+        let ascii = lits
+            .clone()
+            .filter(|l| l.is_ascii())
+            .max_by_key(|l| l.len());
+        ascii.or_else(|| lits.max_by_key(|l| l.len()))
+    }
+
+    /// True if the folded text matches.
+    pub fn is_match(&self, hay: &[u8]) -> bool {
+        let (a0, a1, ww) = (self.anchor_start, self.anchor_end, self.whole_words);
+        let no_sep = || memchr::memchr(b'\\', hay).is_none();
+        match self.tokens.as_slice() {
+            [Token::Lit(l)] => return lit_match(hay, l, a0, a1, ww),
+            [Token::Star, Token::Lit(l)] if a0 && a1 && !ww && no_sep() => {
+                return hay.ends_with(l);
+            }
+            [Token::Lit(l), Token::Star] if a0 && a1 && !ww && no_sep() => {
+                return hay.starts_with(l);
+            }
+            [Token::Star, Token::Lit(l), Token::Star] if a0 && a1 && !ww && no_sep() => {
+                return memchr::memmem::find(hay, l).is_some();
+            }
+            _ => {}
+        }
+        self.dp_match(hay)
+    }
+
+    /// General matcher: dynamic programming over (token, byte position),
+    /// right to left, two rows. O(tokens × bytes).
+    fn dp_match(&self, hay: &[u8]) -> bool {
+        let n = hay.len();
+        let mut next = vec![false; n + 1];
+        let mut row = vec![false; n + 1];
+        for (j, slot) in next.iter_mut().enumerate() {
+            *slot = (!self.anchor_end || j == n) && (!self.whole_words || boundary_after(hay, j));
+        }
+        for tok in self.tokens.iter().rev() {
+            for j in (0..=n).rev() {
+                row[j] = match tok {
+                    Token::Lit(l) => hay[j..].starts_with(l) && next[j + l.len()],
+                    Token::One => j < n && hay[j] != b'\\' && next[(j + char_len(hay[j])).min(n)],
+                    Token::Star => {
+                        next[j] || (j < n && hay[j] != b'\\' && row[(j + char_len(hay[j])).min(n)])
+                    }
+                    Token::DoubleStar => next[j] || (j < n && row[(j + char_len(hay[j])).min(n)]),
+                };
+            }
+            std::mem::swap(&mut row, &mut next);
+        }
+        // `next` now holds the first token's row.
+        (0..=n).any(|s| {
+            is_char_start(hay, s)
+                && (!self.anchor_start || s == 0)
+                && (!self.whole_words || boundary_before(hay, s))
+                && next[s]
+        })
+    }
+}
+
+/// A single literal with anchors and the whole-word rule.
+fn lit_match(hay: &[u8], l: &[u8], a0: bool, a1: bool, ww: bool) -> bool {
+    let n = hay.len();
+    match (a0, a1) {
+        (true, true) => hay == l,
+        (true, false) => hay.starts_with(l) && (!ww || boundary_after(hay, l.len())),
+        (false, true) => hay.ends_with(l) && (!ww || boundary_before(hay, n - l.len())),
+        (false, false) => {
+            if !ww {
+                return memchr::memmem::find(hay, l).is_some();
+            }
+            if l.is_empty() {
+                return (0..=n).any(|i| is_boundary_at(hay, i, i));
+            }
+            memchr::memmem::find_iter(hay, l)
+                .any(|p| boundary_before(hay, p) && boundary_after(hay, p + l.len()))
+        }
+    }
+}
+
+fn is_boundary_at(hay: &[u8], start: usize, end: usize) -> bool {
+    is_char_start(hay, start) && boundary_before(hay, start) && boundary_after(hay, end)
+}
+
+/// Length of the UTF-8 sequence starting with `b` (1 for continuation bytes).
+fn char_len(b: u8) -> usize {
+    match b {
+        0xF0..=0xFF => 4,
+        0xE0..=0xEF => 3,
+        0xC0..=0xDF => 2,
+        _ => 1,
+    }
+}
+
+fn is_char_start(hay: &[u8], i: usize) -> bool {
+    i >= hay.len() || (hay[i] & 0xC0) != 0x80
+}
+
+/// The character ending at byte `i`, if any.
+fn char_before(hay: &[u8], i: usize) -> Option<char> {
+    if i == 0 {
+        return None;
+    }
+    let mut s = i - 1;
+    while s > 0 && (hay[s] & 0xC0) == 0x80 && i - s < 4 {
+        s -= 1;
+    }
+    std::str::from_utf8(&hay[s..i]).ok()?.chars().next()
+}
+
+/// The character starting at byte `i`, if any.
+fn char_at(hay: &[u8], i: usize) -> Option<char> {
+    if i >= hay.len() {
+        return None;
+    }
+    let end = (i + char_len(hay[i])).min(hay.len());
+    std::str::from_utf8(&hay[i..end]).ok()?.chars().next()
+}
+
+/// A match may start or end at `i` under the whole-word rule: no word runs
+/// across `i` (a word character on both sides). A match edge that is itself
+/// a separator (`\me`, ` data`) therefore needs nothing from its neighbour.
+pub(crate) fn word_edge_ok(hay: &[u8], i: usize) -> bool {
+    !(char_before(hay, i).is_some_and(is_word_char) && char_at(hay, i).is_some_and(is_word_char))
+}
+
+fn boundary_before(hay: &[u8], i: usize) -> bool {
+    word_edge_ok(hay, i)
+}
+
+fn boundary_after(hay: &[u8], i: usize) -> bool {
+    word_edge_ok(hay, i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CI: Folding = Folding {
+        match_case: false,
+        match_diacritics: false,
+    };
+    const CASE: Folding = Folding {
+        match_case: true,
+        match_diacritics: false,
+    };
+    const DIAC: Folding = Folding {
+        match_case: false,
+        match_diacritics: true,
+    };
+
+    fn pat(text: &str, f: Folding, wild: bool, a0: bool, a1: bool, ww: bool) -> Pattern {
+        Pattern::new(text, f, wild, a0, a1, ww)
+    }
+
+    fn m(p: &Pattern, hay: &str) -> bool {
+        p.is_match(fold_bytes(hay.as_bytes(), p.folding()).as_bytes())
+    }
+
+    #[test]
+    fn folding() {
+        assert_eq!(fold_str("Café", CI), "cafe");
+        assert_eq!(fold_str("Café", CASE), "Cafe");
+        assert_eq!(fold_str("Café", DIAC), "café");
+        assert_eq!(fold_str("cafe\u{301}", CI), "cafe");
+        assert_eq!(fold_str("cafe\u{301}", DIAC), "cafe\u{301}");
+        assert_eq!(fold_str("Ærø Straße", CI), "ærø straße");
+        assert_eq!(fold_str("ÅNGSTRÖM", CI), "angstrom");
+        // The Kelvin sign folds to `k` only through its decomposition.
+        assert_eq!(fold_str("\u{212A}", DIAC), "\u{212A}");
+        assert_eq!(fold_str("\u{212A}", CI), "k");
+        assert_eq!(fold_str("İstanbul", DIAC), "İstanbul");
+        assert_eq!(fold_str("İstanbul", CI), "istanbul");
+        assert_eq!(fold_str("한국어", CI), "한국어");
+        assert_eq!(fold_str("ΑΡΧΕΊΟ", CI), "αρχειο");
+        assert_eq!(fold_bytes(b"a\xED\xA0\x80b", CI), "a\u{FFFD}b");
+        assert_eq!(fold_str("Ǖ", CI), "u");
+    }
+
+    #[test]
+    fn substrings_and_anchors() {
+        let p = pat("rep", CI, false, false, false, false);
+        assert_eq!(p.plain_literal(), Some(&b"rep"[..]));
+        assert!(m(&p, "Report.pdf"));
+        assert!(!m(&p, "rap"));
+        let p = pat("rep", CI, false, true, false, false);
+        assert!(m(&p, "report") && !m(&p, "a report"));
+        let p = pat("pdf", CI, false, false, true, false);
+        assert!(m(&p, "a.PDF") && !m(&p, "pdf.txt"));
+        let p = pat("report.pdf", CI, false, true, true, false);
+        assert!(m(&p, "Report.PDF") && !m(&p, "report.pdf.bak"));
+        let p = pat("cafe", CI, false, false, false, false);
+        assert!(m(&p, "Le Café") && m(&p, "cafe\u{301}"));
+        let p = pat("cafe", DIAC, false, false, false, false);
+        assert!(!m(&p, "Le Café"));
+    }
+
+    #[test]
+    fn whole_words() {
+        // OPT-002 / MOD-011
+        let p = pat("data", CI, false, false, false, true);
+        assert!(m(&p, "data.txt"));
+        assert!(m(&p, "my data"));
+        assert!(m(&p, "my_data"));
+        assert!(!m(&p, "database"));
+        assert!(!m(&p, "metadata"));
+        assert!(m(&p, "metadata data"));
+        let p = pat("é", DIAC, false, false, false, true);
+        assert!(m(&p, "a é b") && !m(&p, "aé"));
+    }
+
+    #[test]
+    fn wildcards() {
+        // WC-001 .. WC-004
+        let p = pat("*.mp3", CI, true, true, true, false);
+        assert!(m(&p, "Song.MP3"));
+        assert!(!m(&p, "song.mp3.bak"));
+        let p = pat("foo*", CI, true, true, true, false);
+        assert!(m(&p, "foobar") && !m(&p, "afoo"));
+        let p = pat("*foo*", CI, true, true, true, false);
+        assert!(m(&p, "afoob"));
+        let p = pat("a?c", CI, true, true, true, false);
+        assert!(m(&p, "abc") && m(&p, "aéc") && !m(&p, "ac") && !m(&p, "abbc"));
+        // `*` does not cross `\`, `**` does.
+        let p = pat("c:\\*.exe", CI, true, true, true, false);
+        assert!(m(&p, "C:\\a.exe") && !m(&p, "C:\\w\\a.exe"));
+        let p = pat("c:\\**.exe", CI, true, true, true, false);
+        assert!(m(&p, "C:\\w\\a.exe"));
+        let p = pat("a?b", CI, true, true, true, false);
+        assert!(!m(&p, "a\\b"));
+        // WC-005: anywhere when not anchored.
+        let p = pat("b*d", CI, true, false, false, false);
+        assert!(m(&p, "abcde"));
+        let p = pat("*", CI, true, true, true, false);
+        assert!(m(&p, "anything") && m(&p, ""));
+        let p = pat("**x", CI, true, true, true, false);
+        assert!(m(&p, "a\\bx"));
+        let p = pat("rep*", CI, true, false, false, true);
+        assert!(m(&p, "the report") && !m(&p, "prep"));
+        assert_eq!(
+            pat("a**b*c", CI, true, true, true, false).scan_literal(),
+            Some(&b"c"[..])
+        );
+        assert_eq!(
+            pat("*é*xy*", DIAC, true, true, true, false).scan_literal(),
+            Some(&b"xy"[..])
+        );
+        assert_eq!(
+            pat("*é*", DIAC, true, true, true, false).scan_literal(),
+            Some("é".as_bytes())
+        );
+        assert_eq!(pat("?*?", CI, true, true, true, false).scan_literal(), None);
+    }
+}
