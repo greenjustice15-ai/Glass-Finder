@@ -43,64 +43,64 @@ Where 1.4 and 1.5 disagree (for example Ctrl+T, `len:`, the Picture/Image filter
 
 ### 1.1 Grammar and operators (P3)
 
-- [ ] SYN-001 Term form `[!][modifier:]...[function:]text`
-- [ ] SYN-002 Space = AND
-- [ ] SYN-003 `|` = OR. Spaces around `|` are ignored
-- [ ] SYN-004 `!` = NOT, applies to the next term or group
-- [ ] SYN-005 `< >` grouping. Also a sub-expression inside a function value (`content:<abc 123>`)
-- [ ] SYN-006 `" "` makes text literal (spaces, operators, wildcards)
-- [ ] SYN-007 Default precedence: OR binds tighter than AND (`a b | c` = `a AND (b OR c)`)
-- [ ] SYN-008 Option: AND binds tighter than OR (Options > Search; INI `operator_precedence` 0 = OR first, 1 = AND first)
+- [~] SYN-001 Term form `[!][modifier:]...[function:]text`. M1.3: `[!][modifier:]text` with any number of modifiers; functions come with M3.1 (an unknown `name:` is literal text until then). Tests `query::parse::tests::*`, `tests/query_model.rs`
+- [x] SYN-002 Space = AND. M1.3. Tests `query::parse::tests::syn_002_space_is_and`, `query::tests::syn_002_and`
+- [x] SYN-003 `|` = OR. Spaces around `|` are ignored. M1.3. Tests `query::parse::tests::syn_003_bar_is_or_and_spaces_around_it_are_ignored`, `query::tests::syn_003_or`
+- [x] SYN-004 `!` = NOT, applies to the next term or group. M1.3; `!!x` = `x`, a dangling `!` is ignored (D-033). Tests `query::parse::tests::syn_004_not`, `query::tests::syn_004_not`
+- [~] SYN-005 `< >` grouping. Also a sub-expression inside a function value (`content:<abc 123>`). M1.3: groups done (a missing `>` closes at the end, D-033); function values wait for M3.1. Tests `query::parse::tests::syn_005_groups`, `query::tests::syn_005_groups`
+- [x] SYN-006 `" "` makes text literal (spaces, operators, wildcards). M1.3: quotes escape spaces and operators but not wildcards, per the built-in help (D-027). Tests `query::parse::tests::syn_006_quotes`, `query::tests::syn_006_quotes`
+- [x] SYN-007 Default precedence: OR binds tighter than AND (`a b | c` = `a AND (b OR c)`). M1.3. Tests `query::parse::tests::syn_007_008_precedence`, `query::tests::syn_007_008_precedence`
+- [x] SYN-008 Option: AND binds tighter than OR (Options > Search; INI `operator_precedence` 0 = OR first, 1 = AND first). M1.3: `SearchOptions::precedence`. Same tests as SYN-007
 - [ ] SYN-009 Per-query `?and-precedence:` and `?or-precedence:` **1.5**
-- [ ] SYN-010 "Allow literal operators": `AND`, `OR`, `NOT` words act as operators. Quotes escape them
+- [x] SYN-010 "Allow literal operators": `AND`, `OR`, `NOT` words act as operators. Quotes escape them. M1.3: uppercase whole words only (D-034). Tests `query::parse::tests::syn_010_literal_operators`, `query::tests::syn_010_literal_operators`
 - [ ] SYN-011 Terms are reordered so the cheapest run first. `no-reorder:` turns this off **1.5**
-- [ ] SYN-012 `no-!:` treats `!` as a literal character **1.5**
+- [x] SYN-012 `no-!:` treats `!` as a literal character **1.5**. M1.3: per term, per group and as `?no-!:`. Tests `query::parse::tests::syn_012_no_excl`, `query::tests::syn_012_no_excl`
 - [ ] SYN-013 "Replace forward slashes with backslashes" option (default VERIFY)
 - [ ] SYN-014 Entities `&sp: &vert: &excl: &lt: &gt: &quot: &#n: &#xn: &quest: &ast:` **1.5**
-- [ ] SYN-015 Function and modifier names are case-insensitive, and their dashes are optional (`date-modified:` = `datemodified:`)
-- [ ] SYN-016 `*` after a modifier or function name makes the rest of the query literal (`regex*:`, `wildcards*:`) **1.5**
+- [~] SYN-015 Function and modifier names are case-insensitive, and their dashes are optional (`date-modified:` = `datemodified:`). M1.3: modifier names (case-insensitive, dashes optional); function names come with M3.1. Tests `query::lex::tests::names_ignore_case_and_dashes`, `query::parse::tests::syn_015_019_modifier_names`
+- [x] SYN-016 `*` after a modifier or function name makes the rest of the query literal (`regex*:`, `wildcards*:`) **1.5**. M1.3: works after any modifier. Tests `query::parse::tests::syn_016_star_makes_the_rest_literal`, `query::tests::syn_016_star_literal`
 - [ ] SYN-017 `::` prefix forces the built-in meaning when a user macro has the same name **1.5**
-- [ ] SYN-018 `?` prefix makes a modifier apply to the rest of the query **1.5**
-- [ ] SYN-019 `no-` prefix disables a modifier (`no-case:`). 1.4 spellings without the dash also work (`nocase:`)
-- [ ] SYN-020 Modifiers apply to `< >` groups as well as single terms
-- [ ] SYN-021 Empty search shows every indexed item (unless "Hide results when search is empty" is on)
+- [x] SYN-018 `?` prefix makes a modifier apply to the rest of the query **1.5**. M1.3: applies to the whole query, terms before it included (D-028). Tests `query::parse::tests::syn_018_global_modifiers`, `query::tests::syn_018_global_modifiers`
+- [x] SYN-019 `no-` prefix disables a modifier (`no-case:`). 1.4 spellings without the dash also work (`nocase:`). M1.3; `no` works on every modifier (D-036). Tests `query::parse::tests::syn_015_019_modifier_names`, `query::tests::syn_015_019_modifier_spelling`
+- [x] SYN-020 Modifiers apply to `< >` groups as well as single terms. M1.3: text modifiers are inherited, `file:`/`folder:` filter the group (D-031). Tests `query::parse::tests::syn_020_modifiers_on_groups`, `query::tests::syn_020_modifiers_on_groups`
+- [x] SYN-021 Empty search shows every indexed item (unless "Hide results when search is empty" is on). M1.3 (engine side; the hide option is UI). Test `query::tests::syn_021_empty_search_shows_everything`
 
 ### 1.2 Wildcards (P3)
 
-- [ ] WC-001 `*` matches zero or more characters, but not `\`
-- [ ] WC-002 `**` matches zero or more characters, including `\` **1.5**
-- [ ] WC-003 `?` matches exactly one character, but not `\`
-- [ ] WC-004 A wildcard term must match the whole filename: `foo*` = starts with foo, `*foo*` = contains foo ("Match whole filename when using wildcards", default on)
-- [ ] WC-005 With that option off, wildcard terms match anywhere in the name
+- [x] WC-001 `*` matches zero or more characters, but not `\`. M1.3. Tests `query::text::tests::wildcards`, `query::tests::wildcards`
+- [x] WC-002 `**` matches zero or more characters, including `\` **1.5**. M1.3. Same tests
+- [x] WC-003 `?` matches exactly one character, but not `\`. M1.3. Same tests
+- [x] WC-004 A wildcard term must match the whole filename: `foo*` = starts with foo, `*foo*` = contains foo ("Match whole filename when using wildcards", default on). M1.3: anchors both ends of the name, or of the full path for a path term (D-037). Same tests
+- [x] WC-005 With that option off, wildcard terms match anywhere in the name. M1.3: `SearchOptions::match_whole_filename_with_wildcards`. Test `query::tests::wildcards`
 - [ ] WC-006 `wildcards:` extended set: `#` digit, `[abc]`, `[!abc]`, `\` C-style escapes **1.5**
-- [ ] WC-007 `no-wildcards:` makes `*` and `?` literal. INI `wildcards` (default 1)
+- [x] WC-007 `no-wildcards:` makes `*` and `?` literal. INI `wildcards` (default 1). M1.3: `SearchOptions::wildcards` and `no-wildcards:`. Test `query::tests::wildcards`
 - [ ] WC-008 `star-all:` (`starall:`) lets `*` also match `\` and `/` **1.5**
 
 ### 1.3 Path matching (P3)
 
-- [ ] PATH-001 A term containing `\` is matched against the full path (`\downloads`)
-- [ ] PATH-002 Trailing `\` = folders only, exact folder (`C:\windows\media\`)
-- [ ] PATH-003 Without a trailing `\`, a path term also matches longer names (`C:\windows\media` matches `C:\Windows\Media2`)
-- [ ] PATH-004 Match Path toggle (Ctrl+U), and `path:` / `\:` / `no-path:` per term
-- [ ] PATH-005 A drive term `d:` limits results to that drive. `d:|e:` and `!e:` work too
+- [x] PATH-001 A term containing `\` is matched against the full path (`\downloads`). M1.3. Test `query::tests::path_terms`
+- [~] PATH-002 Trailing `\` = folders only, exact folder (`C:\windows\media\`). M1.3: implemented as a substring of the full path, so the trailing `\` gives what is inside the folder (`C:\windows\media\` matches `C:\Windows\Media\chord.wav`, not the folder itself), as the PATH-003 wording implies (D-029, VERIFY). Test `query::tests::path_terms`
+- [x] PATH-003 Without a trailing `\`, a path term also matches longer names (`C:\windows\media` matches `C:\Windows\Media2`). M1.3. Test `query::tests::path_terms`
+- [x] PATH-004 Match Path toggle (Ctrl+U), and `path:` / `\:` / `no-path:` per term. M1.3 (engine side: `SearchOptions::match_path`, the modifiers; the key binding comes with the UI). Tests `query::tests::path_terms`, `query::parse::tests::resolve_paths_and_drives`
+- [x] PATH-005 A drive term `d:` limits results to that drive. `d:|e:` and `!e:` work too. M1.3: `X:` alone is the root named `X:` and everything below it (D-030). Test `query::tests::path_terms`
 - [ ] PATH-006 UNC paths (`\\server\share\`)
-- [ ] PATH-007 Quoted paths with spaces (`"c:\program files\"`)
+- [x] PATH-007 Quoted paths with spaces (`"c:\program files\"`). M1.3. Test `query::tests::path_terms`
 - [ ] PATH-008 Filename parts that can be targeted: full path, name, path, stem, extension
 
 ### 1.4 Matching options: toggles, modifiers and defaults (P3)
 
 Each option exists as a menu toggle, a status bar indicator, a Home default, a filter or bookmark setting, an IPC flag and a modifier.
 
-- [ ] OPT-001 Match case: Ctrl+I, `case:` / `no-case:`. Default off
-- [ ] OPT-002 Match whole word: Ctrl+B, `whole-words:` / `ww:` / `no-whole-words:` (1.4: `wholeword:`, `nowholeword:`, `noww:`)
-- [ ] OPT-003 Match path: Ctrl+U
-- [ ] OPT-004 Match diacritics: Ctrl+M, `diacritics:` / `diac:` / `no-diacritics:`
+- [x] OPT-001 Match case: Ctrl+I, `case:` / `no-case:`. Default off. M1.3 (engine side: `SearchOptions::match_case`; the key binding comes with the UI). Case folding: D-023. Test `query::tests::match_options_and_modifiers`
+- [x] OPT-002 Match whole word: Ctrl+B, `whole-words:` / `ww:` / `no-whole-words:` (1.4: `wholeword:`, `nowholeword:`, `noww:`). M1.3 (engine side: `SearchOptions::match_whole_word`). Word rule: D-025. Tests `query::text::tests::whole_words`, `query::tests::match_options_and_modifiers`
+- [x] OPT-003 Match path: Ctrl+U. M1.3 (engine side: `SearchOptions::match_path`). Test `query::tests::path_terms`
+- [x] OPT-004 Match diacritics: Ctrl+M, `diacritics:` / `diac:` / `no-diacritics:`. M1.3 (engine side: `SearchOptions::match_diacritics`). Folding: D-024. Tests `query::text::tests::folding`, `query::tests::match_options_and_modifiers`
 - [ ] OPT-005 Match prefix (start of words): `prefix:` / `no-prefix:` **1.5**
 - [ ] OPT-006 Match suffix (end of words): `suffix:` / `no-suffix:` **1.5**
 - [ ] OPT-007 Ignore punctuation: `ignore-punctuation:` / `nopunc:` **1.5**
 - [ ] OPT-008 Ignore white-space: `ignore-whitespace:` / `nows:` **1.5**
 - [ ] OPT-009 Regex (global toggle): Ctrl+R. When on, all normal syntax is off and the whole search is one regex
-- [ ] OPT-010 Wildcards on or off (INI `wildcards`)
+- [x] OPT-010 Wildcards on or off (INI `wildcards`). M1.3: `SearchOptions::wildcards`. Test `query::tests::wildcards`
 - [ ] OPT-011 Pinyin (INI `pinyin`, default 0)
 
 ### 1.5 Search modifiers (P3)
@@ -108,19 +108,19 @@ Each option exists as a menu toggle, a status bar indicator, a Home default, a f
 Syntax: `modifier:[function:]text`.
 
 Text and name matching
-- [ ] MOD-001 `case:` / `no-case:`
-- [ ] MOD-002 `diacritics:` (`diac:`) / `no-diacritics:`
+- [x] MOD-001 `case:` / `no-case:`. M1.3. Test `query::tests::match_options_and_modifiers`
+- [x] MOD-002 `diacritics:` (`diac:`) / `no-diacritics:`. M1.3. Test `query::tests::match_options_and_modifiers`
 - [ ] MOD-003 `ignore-punctuation:` (`nopunc:`) / `no-ignore-punctuation:` **1.5**
 - [ ] MOD-004 `ignore-whitespace:` (`nows:`) / `no-ignore-whitespace:` **1.5**
-- [ ] MOD-005 `file:` (files only). 1.4 aliases `files:`, `nofileonly:`
-- [ ] MOD-006 `folder:` (folders only). 1.4 aliases `folders:`, `nofolderonly:`
-- [ ] MOD-007 `path:` (`\:`) / `no-path:` (1.4 `nopath:`)
+- [x] MOD-005 `file:` (files only). 1.4 aliases `files:`, `nofileonly:`. M1.3: `file:`, `files:`, `fileonly:`; `nofileonly:` disables it (D-036). Tests `query::parse::tests::resolve_kind_filters`, `query::tests::match_options_and_modifiers`
+- [x] MOD-006 `folder:` (folders only). 1.4 aliases `folders:`, `nofolderonly:`. M1.3: `folder:`, `folders:`, `folderonly:`; `nofolderonly:` disables it (D-036). Same tests
+- [x] MOD-007 `path:` (`\:`) / `no-path:` (1.4 `nopath:`). M1.3: an explicit `path:`/`no-path:` wins over the `\` rule (D-032). Tests `query::tests::path_terms`, `query::parse::tests::resolve_paths_and_drives`
 - [ ] MOD-008 `prefix:` / `no-prefix:` **1.5**
 - [ ] MOD-009 `suffix:` / `no-suffix:` **1.5**
-- [ ] MOD-010 `whole:` (`wfn:`, `whole-filename:`, `entire:`) / `no-whole:` (1.4 `wholefilename:`, `nowfn:`, `nowholefilename:`)
-- [ ] MOD-011 `whole-words:` (`ww:`) / `no-whole-words:`
-- [ ] MOD-012 `start-with:` (`^:`, 1.4 `startwith:`)
-- [ ] MOD-013 `end-with:` (`$:`, 1.4 `endwith:`)
+- [x] MOD-010 `whole:` (`wfn:`, `whole-filename:`, `entire:`) / `no-whole:` (1.4 `wholefilename:`, `nowfn:`, `nowholefilename:`). M1.3. Tests `query::parse::tests::resolve_anchors_and_wildcards`, `query::tests::match_options_and_modifiers`
+- [x] MOD-011 `whole-words:` (`ww:`) / `no-whole-words:`. M1.3 (D-025). Tests `query::text::tests::whole_words`, `query::tests::match_options_and_modifiers`
+- [x] MOD-012 `start-with:` (`^:`, 1.4 `startwith:`). M1.3. Tests `query::text::tests::substrings_and_anchors`, `query::tests::match_options_and_modifiers`
+- [x] MOD-013 `end-with:` (`$:`, 1.4 `endwith:`). M1.3. Same tests
 - [ ] MOD-014 `multi-string:` / `no-multi-string:` (how multi-value properties are matched)
 - [ ] MOD-015 `all-strings:` (every value of a multi-value property must match)
 
@@ -130,9 +130,9 @@ Content matching
 - [ ] MOD-018 `hex:` (two-digit hex pairs become bytes)
 
 Search mode
-- [ ] MOD-019 `regex:` / `no-regex:`. Per term, normal syntax stays on elsewhere. `regex:` consumes `|`
+- [x] MOD-019 `regex:` / `no-regex:`. Per term, normal syntax stays on elsewhere. `regex:` consumes `|`. M1.3: `|` and `<` belong to the pattern; it ends at white space or a group-closing `>` (D-033); an invalid pattern is literal text (D-026). Tests `query::parse::tests::mod_019_regex_consumes_bar`, `query::tests::match_options_and_modifiers`
 - [ ] MOD-020 `len:` (match by UTF-16 length). See decision D-002 for the 1.4 `len:` function
-- [ ] MOD-021 `wildcards:` / `no-wildcards:`
+- [~] MOD-021 `wildcards:` / `no-wildcards:`. M1.3: `wildcards:` / `no-wildcards:` switch `*`, `?` and `**` per term; the extended set (WC-006) waits for M3.1. Test `query::tests::wildcards`
 - [ ] MOD-022 `pinyin:` (`py:`), `pinyin-jian:` (`pyj:`), `pinyin-quan:` (`pyq:`)
 - [ ] MOD-023 `soundex:` (SQL soundex, prefix, A to Z only)
 - [ ] MOD-024 `to-string:`, `to-integer:`, `to-number:` (`#:`)
@@ -151,7 +151,7 @@ Result management
 
 Parsing, filters and menus
 - [ ] MOD-035 `and-precedence:`, `or-precedence:` **1.5**
-- [ ] MOD-036 `no-!:`, `no-reorder:` **1.5**
+- [~] MOD-036 `no-!:`, `no-reorder:` **1.5**. M1.3: `no-!:` done (SYN-012); `no-reorder:` not yet (the planner always orders by cost)
 - [ ] MOD-037 `and-filter:`, `or-filter:` (how a filter combines with the search; default OR) **1.5**
 - [ ] MOD-038 `menu-break:`, `menu-separator:` (layout of filter and bookmark menus) **1.5**
 
@@ -370,11 +370,11 @@ Functions marked † need the property system (Windows Property System, then bui
 
 ### 1.12 Regex (P3)
 
-- [ ] RX-001 Perl-compatible syntax (implementation: `regex` crate, falling back to `fancy-regex` for look-around and back-references; differences recorded here as found)
+- [~] RX-001 Perl-compatible syntax (implementation: `regex` crate, falling back to `fancy-regex` for look-around and back-references; differences recorded here as found). M1.3: `regex` crate only (no look-around or back-references yet); an invalid pattern is literal text (D-026)
 - [ ] RX-002 Global toggle: whole search is one regex, normal syntax off
-- [ ] RX-003 `regex:` per term; `regex*:` makes the rest literal; patterns with spaces need quotes
-- [ ] RX-004 Matches the name by default, the full path when Match Path is on or the pattern contains `\\` (VERIFY)
-- [ ] RX-005 `case:` applies (`case:regex:content:^FOO`)
+- [~] RX-003 `regex:` per term; `regex*:` makes the rest literal; patterns with spaces need quotes. M1.3: `regex:` per term and `regex*:` done; the global toggle (RX-002) is not
+- [x] RX-004 Matches the name by default, the full path when Match Path is on or the pattern contains `\\` (VERIFY). M1.3: rule as written (D-032). Test `query::tests::path_terms`
+- [x] RX-005 `case:` applies (`case:regex:content:^FOO`). M1.3 for names and paths (`case:regex:^Song`); `content:` comes later. Test `query::tests::match_options_and_modifiers`
 - [ ] RX-006 `regex:content:` matches file contents
 - [ ] RX-007 Flags `dot-all:`, `global:`, `multi-line:`, `ungreedy:`, `no-fast-regex:`
 - [ ] RX-008 Captures feed `regmatch0..9` columns and `$0:..$9:` substitution
@@ -882,6 +882,21 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-020 | Time zone of ISO 8601 dates in EFU files without an offset (the File Lists page does not say) | Read as UTC; `Z` and `+hh:mm`, `-hhmm` offsets are honoured. Check against the reference copy in M3.2 | VERIFY |
 | D-021 | Exact bytes of an EFU export (the File Lists page shows only an example) | Follow voidtools' `es.exe -export-efu` (ES 1.1.1.40 source): UTF-8 without BOM, CRLF, header of the indexed standard columns with `Attributes` always present, full paths always double-quoted, folders with a trailing `\`, raw FILETIMEs, decimal attributes, empty cells for unknown values. Folder sizes are written empty (Everything's default: folder sizes not indexed). Reconstructed folders are not written | proposed |
 | D-022 | EFU filename starting with one `\`: "relative to the root of the EFU file list", which the page does not define | The root of the EFU file's own location (`\a.txt` in `D:\Lists\x.efu` is `D:\a.txt`), the way Windows resolves `\a.txt` against a current folder. Paths are matched case-insensitively (simple lowercase), so `C:\Dir` and `c:\DIR` are one folder. Check both in M3.2 | VERIFY |
+| D-023 | Case-insensitive matching outside ASCII (the docs say only "match case") | Per character: the simple lower-case mapping when it is one character; a non-ASCII character never folds to an ASCII one (the Kelvin sign stays itself unless diacritic folding first turns it into `K`). Unpaired surrogates read as U+FFFD. Lets the name scan look for ASCII patterns in raw bytes. Check Turkish dotted I, Kelvin, `ß` and full-width letters against the reference copy in M3.2 | VERIFY |
+| D-024 | What "ignore diacritics" removes | A character's canonical decomposition without its combining marks (`é` → `e`, `Å` → `A`); combining marks are dropped; characters without a decomposition (`ø`, `ß`, `æ`, `ł`) stay; Hangul stays. Check `ø`/`o`, `æ`/`ae`, `ß`/`ss` in M3.2 | VERIFY |
+| D-025 | Word boundaries for whole-word matching | Word characters are Unicode letters and digits; everything else (space, punctuation, `_`) separates words. A match must not cut a word: no word character on both sides of either edge (so `ww:data` matches `my_data.csv`, and `ww:\me` matches `C:\Users\Me`) | VERIFY |
+| D-026 | An invalid `regex:` pattern (`regex:x(`) | The term becomes literal text with the same settings, like other malformed syntax; it never fails | proposed |
+| D-027 | Do quotes make wildcards literal? This list (SYN-006) says so, the built-in help says `" "` only "escapes operator characters" | Follow the help: quotes escape spaces and operators, `*` and `?` stay wildcards. `no-wildcards:` (and the 1.5 entities later) make them literal | VERIFY |
+| D-028 | Scope of a `?modifier:` global: SYN-018 says "the rest of the query", the help says "globally" | Text settings (`?case:` ...) and filters (`?file:`) apply to the whole query, terms before them included. Lexing switches (`?regex:`, `?no-!:`) can only act from their position on. A standalone `?case:` is not a term: `a \| ?case: b` = `a \| b` | VERIFY |
+| D-029 | PATH-002 says a trailing `\` gives the exact folder; PATH-003 implies a path term is a substring of the full path | Substring of the full path: `C:\windows\media\` gives the folder's contents (everything below it), not the folder itself. Use `whole:c:\windows\media` for the folder | VERIFY |
+| D-030 | What a drive term `d:` matches | A term that is exactly one letter and `:` (no wildcards, not a regex, quoted or not) matches the root named `X:` (case-insensitive) and every entry below it, root included | proposed |
+| D-031 | Where `file:` and `folder:` apply | Where they are written: `file:a` filters that term, `file:<a\|b>` = files AND (a OR b), so `file:a \| b` still returns folders matching `b`. As globals they filter the whole query. Text modifiers on a group are inherited by its terms; a term's own modifiers win, then the group's, then globals, then the options | proposed |
+| D-032 | When a term is matched against the full path | An explicit `path:`/`no-path:` decides; otherwise Match Path or a `\` in the text (for a regex, the escaped `\\`, per RX-004) turns it on. `no-path:` therefore overrides the `\` rule | proposed |
+| D-033 | Malformed syntax | Never an error. Unknown `name:` prefixes are literal text; a stray `>` outside a group is literal; a missing `>` closes the group at the end; an unterminated quote runs to the end; a dangling `\|` or `!` is ignored; `!!x` = `x`; nesting deeper than 128 makes `<` literal. A `regex:` term keeps `\|` and `<` in the pattern and ends at white space or a group-closing `>` | proposed |
+| D-034 | Literal operators (SYN-010): case and boundaries | Only uppercase `AND`, `OR`, `NOT` as whole words (white space or the end around them); `and` stays a search term. Quoted, they are text | VERIFY |
+| D-035 | Which white space separates terms | ASCII white space only; other Unicode spaces (U+3000 ...) are name characters | proposed |
+| D-036 | 1.4 `nofileonly:` / `nofolderonly:` (MOD-005, MOD-006) | `no` disables any modifier, so these switch the filter off (`fileonly:` / `folderonly:` switch it on) | VERIFY |
+| D-037 | What "match whole filename when using wildcards" anchors for a path term | The whole full path: `c:\windows\*.exe` matches files directly in `C:\Windows`, `\*\hosts` matches nothing, `**\hosts` matches any `hosts` | proposed |
 
 ## 16. Not implemented (N/A)
 

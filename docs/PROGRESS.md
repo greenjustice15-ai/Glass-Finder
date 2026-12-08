@@ -37,12 +37,13 @@ cargo deny check
 - `rust-toolchain.toml` pins Rust 1.100 (minimal profile plus rustfmt and clippy). rustup installs it on first use, or run `rustup toolchain install` inside the repository. Bump it together with `rust-version` in `Cargo.toml`.
 - `cargo deny` needs a one-time `cargo install --locked cargo-deny`.
 - In a new shell without `cargo` on `PATH`, prepend `%USERPROFILE%\.cargo\bin`.
-- The default test run stays well under a minute (M1.2: about 3 s of test time after the build). Slow checks are `#[ignore]`d or examples, run in release:
+- The default test run stays well under a minute (M1.2: about 3 s of test time after the build; M1.3: about 25 s, mostly the query tests' cross-checks against the naive evaluator in debug builds). Slow checks are `#[ignore]`d or examples, run in release:
 
 ```powershell
 cargo test -p gf-engine --release --test synth_roundtrip -- --ignored
 cargo test -p gf-testkit --release -- --ignored --nocapture synth_report
 cargo run --release -p gf-engine --example store_measure
+cargo run --release -p gf-engine --example query_measure
 ```
 
 - Tests that need `gf-testkit` live in `crates/engine/tests/` (integration tests), never in `gf-engine`'s unit tests. `gf-testkit` does not depend on `gf-engine`, so there is no dependency cycle and no second copy of the engine types.
@@ -69,7 +70,7 @@ cargo run --release -p gf-engine --example store_measure
 - Internal crates are declared there too, for example `gf-engine = { path = "crates/engine" }`, in the same change as their first user: Cargo 1.100 warns about unused entries, which is why the stubs declare none.
 - Allowed licences (`deny.toml`): MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0. A crate offering a choice (`MIT OR Apache-2.0`) passes when one option is listed. Adding a licence is a deliberate change with a reason. Workspace crates are private and exempt.
 - Duplicate versions are warnings. crates.io is the only allowed source.
-- Current entries (M1.2): `gf-testkit` (path) and `proptest` 1.12 with `default-features = false, features = ["std"]` (no fork or timeout support, so no `tempfile`/`rusty-fork`). Both are dev-dependencies of `gf-engine`. There are no runtime dependencies yet.
+- Current entries (M1.3): runtime dependencies of `gf-engine`: `memchr` 2.8 (SIMD byte and substring search), `rayon` 1.12 (parallel evaluation), `regex` 1.13 (`regex:` terms), `unicode-normalization` 0.1.26 (canonical decompositions for diacritic folding). Dev-dependencies (M1.2): `gf-testkit` (path) and `proptest` 1.12 with `default-features = false, features = ["std"]` (no fork or timeout support, so no `tempfile`/`rusty-fork`). Both are dev-dependencies of `gf-engine`.
 - `[profile.dev.package.gf-testkit]` sets `opt-level = 3`: the generator runs in the default test run (1M entries for the pinned hash, under a second this way).
 
 ### Line endings
@@ -100,7 +101,7 @@ cargo run --release -p gf-engine --example store_measure
 |---|---|---|---|
 | M1.1 Workspace and CI | Done locally; GitHub Actions result not yet checked | 2026-12-06 | `acb39f0`, `c994c4d`, `1c754fd` |
 | M1.2 Entry store | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `bbeb273`, `3772b40`, `236db99`, `0dd557f`, plus the docs commit |
-| M1.3 Query core v1 | Not started | | |
+| M1.3 Query core v1 | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `c328a2c`, `dc2d73b`, `486748d`, `ff0ed82`, plus the docs commit |
 | M1.4 Sorting and results | Not started | | |
 | M1.5 NTFS and crawler sources | Not started | | |
 | M1.6 Service | Not started | | |
@@ -184,3 +185,58 @@ cargo run --release -p gf-engine --example store_measure
 - The writer follows es.exe's export (no BOM, CRLF, always-quoted paths, raw FILETIMEs, empty folder sizes, reconstructed folders left out). The Everything GUI's own export has not been compared byte for byte (D-021, VERIFY with the oracle).
 - D-019 (unknown sizes count as 0 in folder sizes; folder-row sizes in EFU ignored), D-020 (ISO dates without an offset are UTC) and D-022 (a leading `\` resolves to the EFU location's root; paths match case-insensitively) need checking against Everything.
 - EFU-002 is partial: property columns other than size, dates and attributes are ignored. EFU-003 is partial: URL entries are not supported.
+
+### M1.3 Query core v1
+
+**Built**
+
+- `gf_engine::query`: the v1 search grammar and a parallel evaluator over the M1.2 store. `Query::parse(text, &SearchOptions)` never fails (malformed syntax and unknown `name:` prefixes are literal text); `search` returns a `ResultSet` (bitset over ids, with the store generation it was computed on) or `Cancelled`.
+- Grammar (`lex`, `parse`): AND by space, `|` OR, `!` NOT, `< >` groups, quotes, OR-first or AND-first precedence, literal `AND`/`OR`/`NOT` (option), `no-!:`, `name*:` rest-literal, `?` globals, `no` prefixes, modifier names case-insensitive with optional dashes. Modifiers: `case:`, `diacritics:`, `whole-words:`, `path:`, `whole:`, `start-with:`, `end-with:`, `regex:` (consumes `|`), `wildcards:`, `file:`, `folder:`, with their 1.4 spellings. Wildcards `*`, `?`, `**`; path terms with `\`; drive terms `d:`. The AST keeps modifiers where they were written so M3.1 can add functions and macros without reshaping it.
+- `SearchOptions` with Everything's defaults (match case, whole word, path, diacritics off; wildcards and whole-filename-with-wildcards on; OR binds tighter; literal operators off).
+- Matching (`text`): case and diacritic folding (PARITY D-023, D-024), whole words (D-025), anchors, a two-row wildcard matcher with fast paths.
+- Evaluation (`plan`, `eval`): cost-ordered AND/OR over domain bitsets, 64K-entry chunks on rayon, a SIMD name scan over the pool (packed pair, the faster of the two measured), non-ASCII candidates folded one by one, path terms by per-query folder passes in parent order (with an explicit-order fallback when it is broken), `regex` crate for `regex:`. Details: ARCHITECTURE 3.3 "Decisions made in M1.3".
+- Refinement: `Searcher` evaluates only the previous results when the store generation is unchanged and the new query can only match less (`Store::generation()` added for this). Cancellation: `SearchEpoch` / `CancelToken`, checked per chunk; never partial results.
+- Tests: unit tests per grammar rule for the parser and the evaluator (cited by PARITY id), a naive reference evaluator (`query::naive`), and `tests/query_model.rs`: random v1 queries and options over small synthetic trees with random renames, moves, deletes and inserts (including names containing `\`), optimised = naive, also after refinement; arbitrary text never makes the parser or evaluator panic. 64 cases each by default.
+- Decisions: ARCHITECTURE 3.3 "Decisions made in M1.3"; PARITY D-023 to D-037.
+
+**Commands and results** (Windows 11, Rust 1.100.1, 12 threads, warm `target`)
+
+| Command | Result | Time |
+|---|---|---|
+| `cargo fmt --all --check` | Exit 0 | 0.6 s |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0, no warnings | 0.3 s (warm) |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 | 1.4 s |
+| `cargo test --workspace` | Exit 0; 113 passed, 2 ignored (engine: 89 unit, 4 query model, store model, round trips, doc test) | 25 s (engine unit tests 13 s and query model 8 s in debug) |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` | 4.2 s |
+| `PROPTEST_CASES=3000 cargo test -p gf-engine --release --test query_model` | Passes | 28 s |
+| `cargo run --release -p gf-engine --example query_measure` | Table below | about 3 min |
+
+**Latency** (release, `query_measure`: parse, plan and search, 40 runs per query after 3 warm-up runs; default scan strategy)
+
+| Query | Text | Results at 2M | 1M p50 / p95 | 2M p50 / p95 | 5M p50 / p95 |
+|---|---|---|---|---|---|
+| Short substring | `rep` | 17 664 | 2.1 / 2.4 ms | 3.5 / 3.9 ms | 8.8 / 9.6 ms |
+| Long substring | `controller` | 16 934 | 2.1 / 2.4 ms | 3.5 / 4.0 ms | 8.5 / 15.2 ms |
+| Multi-term AND | `report final pdf` | 2 | 2.5 / 2.6 ms | 4.2 / 5.3 ms | 13.9 / 15.6 ms |
+| OR | `invoice\|budget` | 50 651 | 4.2 / 4.4 ms | 6.5 / 7.0 ms | 24.6 / 25.6 ms |
+| Negation | `photo !jpg` | 15 773 | 2.4 / 2.6 ms | 3.8 / 4.2 ms | 13.9 / 20.2 ms |
+| Wildcard | `*.mp3` | 28 650 | 2.1 / 2.4 ms | 3.5 / 4.1 ms | 12.4 / 13.7 ms |
+| Path term with `\` | `\src\main` | 73 | 3.8 / 4.6 ms | 7.9 / 9.1 ms | 24.4 / 30.7 ms |
+| `case:` | `case:Report` | 7 660 | 1.3 / 1.5 ms | 2.8 / 3.3 ms | 8.2 / 9.0 ms |
+| `file:` + term | `file:config` | 31 711 | 2.3 / 2.4 ms | 3.8 / 4.1 ms | 15.3 / 20.9 ms |
+| `regex:` | `regex:^report.*\.pdf$` | 170 | 10.0 / 12.1 ms | 19.6 / 22.9 ms | 78.9 / 88.7 ms |
+| Refinement | `repo` → `repor` | | 0.4 / 0.6 ms | 0.8 / 1.0 ms | 2.5 / 3.0 ms |
+
+- Target (under 20 ms p95 at 2M, regex excepted): met; the slowest non-regex query at 2M is the path term at 9.1 ms p95. Numbers vary by about ±30% between runs on this desktop (other load); an earlier run on a busier machine had the 2M substring queries at 5–7 ms.
+- Scan strategies at 2M (p50, same run): packed pair 3.5 ms vs fold-then-memmem 5.1 ms for `rep`, 3.5 vs 5.0 ms for `controller`, 6.5 vs 8.6 ms for the OR. Over three runs packed pair was 7–30% faster on substring queries and is the default.
+- The path term was 17 ms p50 at 2M before two changes in `ff0ed82` (folder pass over 64-entry flag masks, skipping the per-file `\` check when no name contains `\`); it now costs about twice a name substring.
+- Regex falls short (about 23 ms p95 at 2M): every live name runs through the regex engine (no literal prefilter yet; about 120 ns of CPU time per name). A required-literal prefilter from `regex-syntax` would let the name scan skip most names; left for M3.1, when regex gets its own work (RX items).
+- 5M is outside the target; the OR, the path term and regex there are 25–90 ms.
+
+**Not verified here**: the GitHub Actions run, and the tests on Linux (only clippy for the Linux target ran locally).
+
+**Notes**
+
+- Memory per query: the result bitset (1 bit per entry), plus 2 bytes per entry while a path term with `\` is evaluated and 2 bits per entry for a path flag pass. Nothing is kept between searches except the `Searcher`'s last result.
+- Decisions marked VERIFY in PARITY (D-023 to D-025, D-027 to D-029, D-034, D-036) need checking against the reference copy with the oracle in M3.2.
+- Partial PARITY items: SYN-001, SYN-005, SYN-015 (functions are M3.1), PATH-002 (interpretation, D-029), MOD-021 (basic wildcard set), MOD-036 (`no-reorder:`), RX-001 (no look-around fallback), RX-003 (no global regex toggle).
