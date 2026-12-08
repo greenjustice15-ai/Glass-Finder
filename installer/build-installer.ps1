@@ -4,8 +4,10 @@
 
 .DESCRIPTION
     1. Finds Inno Setup 6 (ISCC.exe); installs it with winget for the current
-       user when it is missing (winget shows its terms).
-    2. Builds the programs in release mode.
+       user when it is missing (winget shows its terms). Node.js (for the UI)
+       is installed the same way when npm is missing.
+    2. Builds the UI (ui\dist) and the programs in release mode: the desktop
+       app GlassFinder.exe with the UI embedded, and gf.exe.
     3. Draws the wizard images from assets\icon\glassfinder-256.png.
     4. Compiles installer\glassfinder.iss.
 
@@ -52,10 +54,26 @@ if (-not $iscc) {
 
 # ----- 2. Programs --------------------------------------------------------------
 
+if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+    Write-Host '==> Installing Node.js LTS with winget (needed to build the UI)' -ForegroundColor Cyan
+    & winget install --id OpenJS.NodeJS.LTS --exact --source winget
+    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw 'npm was not found. Install Node.js from https://nodejs.org and run this again.' }
+}
+
+Push-Location (Join-Path $root 'ui')
+try {
+    Write-Host '==> Building the UI' -ForegroundColor Cyan
+    Invoke-Native 'npm' @('ci', '--no-audit', '--no-fund')
+    Invoke-Native 'npm' @('run', 'build')
+} finally {
+    Pop-Location
+}
+
 Push-Location $root
 try {
     Write-Host '==> Building the programs (release)' -ForegroundColor Cyan
-    Invoke-Native 'cargo' @('build', '--release', '--locked', '-p', 'gf-cli')
+    Invoke-Native 'cargo' @('build', '--release', '--locked', '-p', 'gf-cli', '-p', 'glass-finder', '--features', 'glass-finder/custom-protocol')
     $metadata = & cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
 } finally {
     Pop-Location

@@ -13,15 +13,17 @@
 
     What it does:
       1. Installs what is missing to build Glass Finder: Git (only when it has
-         to download the source), Rust (rustup) and the Microsoft C++ build
-         tools. It uses winget, which shows each package's terms; the C++ build
-         tools ask for administrator rights once.
+         to download the source), Rust (rustup), Node.js (for the UI) and the
+         Microsoft C++ build tools. It uses winget, which shows each package's
+         terms; the C++ build tools ask for administrator rights once.
       2. Gets the source: the clone it runs from (left as it is), or a copy in
          %LOCALAPPDATA%\GlassFinder\src (downloaded, or updated on later runs).
-      3. Builds a release build with the Rust version pinned in
-         rust-toolchain.toml.
-      4. Copies the programs to %LOCALAPPDATA%\Programs\GlassFinder and adds
-         that folder to your user PATH.
+      3. Builds the UI (ui\dist) and a release build with the Rust version
+         pinned in rust-toolchain.toml: the desktop app GlassFinder.exe (UI
+         embedded) and the command-line client gf.exe.
+      4. Copies the programs to %LOCALAPPDATA%\Programs\GlassFinder, adds a
+         Glass Finder shortcut to your Start menu and adds that folder to your
+         user PATH. A running Glass Finder is closed first.
 
     Run it again to update. Nothing else on the system is changed.
 
@@ -30,8 +32,9 @@
     GF_NO_PATH=1, GF_UNINSTALL=1.
 
 .PARAMETER Uninstall
-    Removes the installed programs, the PATH entry and the downloaded source.
-    Git, Rust and the C++ build tools stay installed.
+    Removes the installed programs, the Start menu shortcut, the PATH entry
+    and the downloaded source.
+    Git, Rust, Node.js and the C++ build tools stay installed.
 
 .PARAMETER InstallDir
     Where the programs go. Default: %LOCALAPPDATA%\Programs\GlassFinder.
@@ -65,10 +68,12 @@ param(
     $ErrorActionPreference = 'Stop'
 
     $RepoUrl = 'https://github.com/greenjustice15-ai/Everything_2.0.git'
-    # Cargo packages to build and the programs they produce. Later milestones
-    # add the desktop app and the service here.
-    $Packages = @('gf-cli')
-    $Binaries = @('gf.exe')
+    # Cargo packages to build and the programs they produce. The service joins
+    # here in a later milestone.
+    $Packages = @('gf-cli', 'glass-finder')
+    $Features = @('glass-finder/custom-protocol')
+    $Binaries = @('GlassFinder.exe', 'gf.exe')
+    $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Glass Finder.lnk'
 
     if (-not $InstallDir) { $InstallDir = $env:GF_INSTALL_DIR }
     if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\GlassFinder' }
@@ -169,10 +174,25 @@ param(
         (Get-NormalPath $A) -eq (Get-NormalPath $B)
     }
 
+    # Closes a Glass Finder started from the install folder (it keeps running
+    # in the tray), so its file can be replaced or removed.
+    function Stop-InstalledApp {
+        $exe = Join-Path $InstallDir 'GlassFinder.exe'
+        $running = @(Get-Process -Name 'GlassFinder' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and (Test-SamePath $_.Path $exe) })
+        if ($running.Count -gt 0) {
+            Write-Step 'Closing the running Glass Finder'
+            $running | Stop-Process -Force
+            $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+        }
+    }
+
     # ----- uninstall ---------------------------------------------------------
 
     if ($Uninstall) {
         Write-Step "Removing Glass Finder from $InstallDir"
+        Stop-InstalledApp
+        if (Test-Path $Shortcut) { Remove-Item -Force $Shortcut }
         foreach ($b in $Binaries) {
             $file = Join-Path $InstallDir $b
             if (Test-Path $file) { Remove-Item -Force $file }
@@ -187,14 +207,19 @@ param(
             Write-Step 'Removing it from your user PATH'
             Set-UserPathEntry $kept
         }
+        $dataDir = Join-Path $env:LOCALAPPDATA 'GlassFinder'
+        $webView = Join-Path $dataDir 'WebView2'
+        if (Test-Path $webView) {
+            Write-Step "Removing the window's WebView data in $webView"
+            Remove-Item -Recurse -Force $webView
+        }
         if (Test-Path $ManagedSource) {
             Write-Step "Removing the downloaded source in $ManagedSource"
             Remove-Item -Recurse -Force $ManagedSource
-            $parent = Split-Path -Parent $ManagedSource
-            if (-not (Get-ChildItem -Force $parent)) { Remove-Item -Force $parent }
         }
+        if ((Test-Path $dataDir) -and -not (Get-ChildItem -Force $dataDir)) { Remove-Item -Force $dataDir }
         Write-Host ''
-        Write-Host 'Glass Finder is uninstalled. Git, Rust and the C++ build tools stay installed;'
+        Write-Host 'Glass Finder is uninstalled. Git, Rust, Node.js and the C++ build tools stay installed;'
         Write-Host 'remove them in Settings > Apps if you no longer need them.'
         return
     }
@@ -233,6 +258,12 @@ param(
             throw 'Rust was installed but rustup is not on PATH yet. Open a new terminal and run this again.'
         }
     }
+    if (-not (Test-Command 'npm')) {
+        Install-WithWinget 'OpenJS.NodeJS.LTS' 'Node.js' @()
+        if (-not (Test-Command 'npm')) {
+            throw 'Node.js was installed but npm is not on PATH yet. Open a new terminal and run this again.'
+        }
+    }
     if (-not (Get-VcTools)) {
         Install-WithWinget 'Microsoft.VisualStudio.2022.BuildTools' 'the Microsoft C++ build tools' @(
             '--override', '--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended'
@@ -253,9 +284,18 @@ param(
             # `rustup show` installs it there.
             Invoke-Native 'rustup' @('show')
         }
+        Write-Step 'Building the UI'
+        Push-Location (Join-Path $SourceDir 'ui')
+        try {
+            Invoke-Native 'npm' @('ci', '--no-audit', '--no-fund')
+            Invoke-Native 'npm' @('run', 'build')
+        } finally {
+            Pop-Location
+        }
         Write-Step 'Building Glass Finder (release; the first build takes a few minutes)'
         $cargoArgs = @('build', '--release', '--locked')
         foreach ($p in $Packages) { $cargoArgs += @('-p', $p) }
+        foreach ($f in $Features) { $cargoArgs += @('--features', $f) }
         Invoke-Native 'cargo' $cargoArgs
         $metadata = & cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
         $release = Join-Path $metadata.target_directory 'release'
@@ -267,9 +307,18 @@ param(
 
     Write-Step "Installing to $InstallDir"
     New-Item -ItemType Directory -Force $InstallDir | Out-Null
+    Stop-InstalledApp
     foreach ($b in $Binaries) {
         Copy-Item -Force (Join-Path $release $b) $InstallDir
     }
+
+    Write-Step 'Adding Glass Finder to your Start menu'
+    $shell = New-Object -ComObject WScript.Shell
+    $link = $shell.CreateShortcut($Shortcut)
+    $link.TargetPath = Join-Path $InstallDir 'GlassFinder.exe'
+    $link.WorkingDirectory = $InstallDir
+    $link.Description = 'Find files and folders by name instantly'
+    $link.Save()
 
     if (-not $NoPath) {
         $entries = Get-UserPathEntry
@@ -286,7 +335,7 @@ param(
     Write-Host '  Update:   run the same install command again.'
     Write-Host '  Remove:   set GF_UNINSTALL=1 and run it again, or pass -Uninstall to the script.'
     Write-Host ''
-    Write-Host 'Glass Finder is in early development: today this installs the command-line'
-    Write-Host 'client `gf`, which does not search yet. The desktop app and the index service'
-    Write-Host 'arrive with later milestones (docs/PLAN.md); this command will install them too.'
+    Write-Host 'Start it from the Start menu ("Glass Finder"). It indexes your local drives at'
+    Write-Host 'each start and stays in the notification area; Ctrl+Alt+Space shows the window.'
+    Write-Host 'The command-line client `gf` does not search yet (docs/PLAN.md, M3.8).'
 }
