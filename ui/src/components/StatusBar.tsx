@@ -1,0 +1,87 @@
+import { formatCount, formatMegabytes, formatSeconds } from "../format";
+import { api } from "../api";
+import { useUi } from "../store";
+
+function IndexText() {
+  const status = useUi((s) => s.status);
+  if (!status) return <span>Starting…</span>;
+  const roots = status.roots.join(" ");
+  if (status.state === "indexing") {
+    const searchable = status.indexed > 0 ? `, ${formatCount(status.indexed)} searchable` : "";
+    return (
+      <span>
+        Indexing {roots} … {formatCount(status.found)} found{searchable} ({formatSeconds(status.elapsedMs)})
+      </span>
+    );
+  }
+  if (status.state === "ready") {
+    return (
+      <span title={`${formatCount(status.errors)} folders could not be read`}>
+        {formatCount(status.indexed)} files and folders on {roots}, indexed in {formatSeconds(status.elapsedMs)}
+      </span>
+    );
+  }
+  return <span>No index yet</span>;
+}
+
+/** `p` (0..1) of the samples, nearest rank. */
+export function percentile(samples: number[], p: number): number {
+  const sorted = [...samples].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)] ?? 0;
+}
+
+/** Keystroke-to-results time of the last typed search, with the median and
+ * p95 of the recent ones (Phase 2 measurement, PROGRESS.md). */
+function latencyText(last: number, all: number[]): string {
+  const text = `typing → results ${last.toFixed(0)} ms`;
+  if (all.length < 5) return text;
+  return `${text} (p50 ${percentile(all, 0.5).toFixed(0)}, p95 ${percentile(all, 0.95).toFixed(0)}, n ${all.length})`;
+}
+
+/** Result count, index status, timings and memory. */
+export function StatusBar() {
+  const count = useUi((s) => s.count);
+  const reply = useUi((s) => s.lastReply);
+  const latency = useUi((s) => s.latencyMs);
+  const latencies = useUi((s) => s.latencies);
+  const status = useUi((s) => s.status);
+  const message = useUi((s) => s.message);
+  const info = useUi((s) => s.info);
+  const timing = reply
+    ? `search ${reply.searchMs.toFixed(1)} ms${reply.refined ? " (refined)" : ""}, sort ${reply.sortMs.toFixed(1)} ms`
+    : "";
+  const hotkey = info
+    ? info.hotkeyRegistered
+      ? `${info.hotkey} shows this window`
+      : `${info.hotkey} is used by another program`
+    : "";
+  return (
+    <div className="flex h-6 shrink-0 items-center gap-4 border-t border-neutral-300 bg-neutral-100 px-2 text-xs text-neutral-700 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300">
+      <span className="shrink-0 font-medium">
+        {formatCount(count)} {count === 1 ? "object" : "objects"}
+      </span>
+      <span className="min-w-0 flex-1 truncate">{message ?? <IndexText />}</span>
+      <span className="shrink-0 tabular-nums" title={`${timing}. ${hotkey}`}>
+        {latency !== null ? latencyText(latency, latencies) : timing}
+      </span>
+      {status && (
+        <span
+          className="shrink-0 tabular-nums"
+          title={`Index ${formatMegabytes(status.indexBytes)}, private bytes ${formatMegabytes(status.privateBytes)}`}
+        >
+          RAM {formatMegabytes(status.workingSet)}
+        </span>
+      )}
+      {status?.state === "ready" && (
+        <button
+          type="button"
+          className="shrink-0 rounded px-1 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+          title="Crawl the drives again"
+          onClick={() => void api.rebuildIndex()}
+        >
+          Rebuild
+        </button>
+      )}
+    </div>
+  );
+}
