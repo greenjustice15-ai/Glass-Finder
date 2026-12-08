@@ -166,9 +166,9 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 impl Resolver {
-    fn new() -> Self {
+    fn new(capacity: usize) -> Self {
         Self {
-            by_hash: FastMap::default(),
+            by_hash: FastMap::with_capacity_and_hasher(capacity, BuildHasherDefault::default()),
             by_name: HashMap::new(),
             first_seq: Vec::new(),
             named: Vec::new(),
@@ -329,7 +329,7 @@ pub fn read_efu(data: &[u8], options: &EfuReadOptions) -> Result<(Store, EfuRepo
     let filename_col = cols.filename.ok_or(EfuError::MissingFilenameColumn)?;
 
     let mut builder = StoreBuilder::with_capacity(options.columns, data.len() / 80);
-    let mut resolver = Resolver::new();
+    let mut resolver = Resolver::new(data.len() / 100);
     // Parent of the previous row, by its raw folder text.
     let mut cached_prefix = String::new();
     let mut cached_parent: Option<u64> = None;

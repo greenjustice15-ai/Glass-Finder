@@ -74,6 +74,7 @@ version = "0.1.0"
 name = "gf-engine"
 version = "0.1.0"
 dependencies = [
+ "gf-testkit",
  "proptest",
 ]
 

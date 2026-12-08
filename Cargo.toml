@@ -26,6 +26,7 @@ publish = false
 # Add an entry together with its first user: cargo warns about unused entries.
 # Test-only crates (proptest, gf-testkit) are dev-dependencies of their users.
 [workspace.dependencies]
+gf-testkit = { path = "crates/testkit" }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 # Members opt in with `[lints] workspace = true`. Cargo cannot merge a member's own

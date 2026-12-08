@@ -281,6 +281,7 @@ impl StoreBuilder {
             children: None,
         };
         store.recompute_folder_sizes();
+        store.shrink_to_fit();
         debug_assert!(store.iter().all(|e| {
             store
                 .parent(e)
