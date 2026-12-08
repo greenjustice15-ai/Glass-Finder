@@ -16,6 +16,7 @@
 //! and watchers) may use Windows APIs, so the query modules and their tests also
 //! build and run on the Linux CI job.
 
+pub mod efu;
 pub mod index;
 
 #[cfg(test)]
