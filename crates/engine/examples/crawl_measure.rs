@@ -6,7 +6,10 @@
 //!
 //! A drive root such as `C:\` gets the root name `C:`; other folders keep
 //! their path as the root name. `GF_CRAWL_THREADS` overrides the thread count.
+//! The index is then saved as a snapshot in the temp folder and loaded back
+//! (M1.7), three times each, and removed.
 
+use gf_engine::index::snapshot;
 use gf_engine::index::store::ColumnConfig;
 use gf_engine::results::SortIndex;
 use gf_engine::source::crawler::{CrawlOptions, CrawlProgress, CrawlRoot, crawl};
@@ -89,4 +92,27 @@ fn main() {
         sort.heap_bytes() as f64 / 1e6,
         sort.heap_bytes() as f64 / n as f64
     );
+
+    let path = std::env::temp_dir()
+        .join(format!("gf-crawl-measure-{}", std::process::id()))
+        .join(snapshot::FILE_NAME);
+    for round in 1..=3 {
+        let t = Instant::now();
+        let bytes = snapshot::save(&path, &store, Some(&sort), &[]).expect("save the snapshot");
+        let saved = t.elapsed();
+        let t = Instant::now();
+        let loaded = snapshot::load(&path).expect("load the snapshot");
+        let load = t.elapsed();
+        assert_eq!(loaded.store.len(), n);
+        assert!(loaded.sort.is_some());
+        println!(
+            "snapshot {round}: {:.1} MB, save {:.0} ms, load {:.0} ms",
+            bytes as f64 / 1e6,
+            saved.as_secs_f64() * 1e3,
+            load.as_secs_f64() * 1e3
+        );
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

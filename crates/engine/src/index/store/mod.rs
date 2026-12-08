@@ -56,10 +56,12 @@
 mod builder;
 mod columns;
 mod name;
+mod parts;
 
 pub use builder::{BuildEntry, BuildReport, StoreBuilder};
 pub use columns::{ATTRIBUTE_DIRECTORY, ColumnConfig, Meta, UNKNOWN_ATTRIBUTES, UNKNOWN_U64};
 pub use name::{MAX_NAME_BYTES, MAX_NAME_UNITS, Name, NameBuf, NameError};
+pub(crate) use parts::StoreParts;
 
 pub(crate) use columns::MetaColumns;
 use columns::{opt_vec_bytes, vec_bytes};

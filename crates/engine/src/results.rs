@@ -126,6 +126,36 @@ impl SortIndex {
         }
     }
 
+    /// The saved form (snapshot, M1.7): name order, name ranks, path order.
+    pub(crate) fn parts(&self) -> [&[u32]; 3] {
+        [&self.name_order, &self.name_rank, &self.path_order]
+    }
+
+    /// Sort data from its saved form for `store`. `None` when the parts cannot
+    /// belong to it (lengths, ids or ranks out of range), so a damaged file
+    /// never yields sort data that panics.
+    pub(crate) fn from_parts(
+        store: &Store,
+        name_order: Vec<u32>,
+        name_rank: Vec<u32>,
+        path_order: Vec<u32>,
+    ) -> Option<Self> {
+        let n = store.len();
+        let live = store.live_count();
+        let ids_ok = |v: &[u32]| v.len() == live && v.iter().all(|&id| (id as usize) < n);
+        let ranks_ok = name_rank.len() == n
+            && name_rank
+                .iter()
+                .all(|&r| r == u32::MAX || (r as usize) < live);
+        (ids_ok(&name_order) && ids_ok(&path_order) && ranks_ok).then(|| Self {
+            generation: store.generation(),
+            universe: n,
+            name_order,
+            name_rank,
+            path_order,
+        })
+    }
+
     /// True if this sort data was built for exactly this store content.
     pub fn is_current(&self, store: &Store) -> bool {
         self.generation == store.generation() && self.universe == store.len()
