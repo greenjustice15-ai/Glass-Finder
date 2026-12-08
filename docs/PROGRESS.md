@@ -289,6 +289,7 @@ Brought forward ahead of M1.4 to M1.8 at the user's request (2026-12-08), togeth
 | `npm run typecheck` / `npm test` / `npm run build` (in `ui`) | Exit 0; 14 vitest tests passed; bundle 240 kB JS (76 kB gzip), 15 kB CSS | 1.1 s / 6 s / 1.3 s |
 | `cargo build --release -p glass-finder --features custom-protocol` | `GlassFinder.exe` 12.4 MB | 2 min 4 s cold, about 40 s incremental |
 | `installer/build-installer.ps1` | `GlassFinderSetup-0.1.0.exe` built with both programs | about 1 min |
+| Test install: `GlassFinderSetup-0.1.0.exe /VERYSILENT /CURRENTUSER` (default tasks), then the Start menu shortcut | Exit 0; `GlassFinder.exe`, `gf.exe` and the uninstaller in `%LOCALAPPDATA%\Programs\Glass Finder`; shortcut `Glass Finder.lnk` in the Start menu; Run value `"…\GlassFinder.exe" --startup`; folder added to the user `PATH`. The shortcut opened the visible "Glass Finder" window (1115 × 717), 132 MB working set after indexing; a second start through the shortcut left a single running copy | setup a few seconds |
 
 **Crawl** (`crawl_measure`, release, C: only, NVMe, 2026-12-08)
 
@@ -322,8 +323,8 @@ Brought forward ahead of M1.4 to M1.8 at the user's request (2026-12-08), togeth
 
 **Not verified here**
 
-- Installing on this PC: the setup and `install.ps1` were built and parse-checked, but a test install (which would write the Run key and Start menu entries) was not run from this session; launching from the Start menu, the autostart entry and uninstalling are therefore untested.
-- The tray menu, the global hotkey, single-instance forwarding, open, open path and copy were not exercised by hand (the benchmark covers search, sorting and scrolling only).
+- The setup was installed and started from the Start menu (table above), but uninstalling it, the autostart at sign-in (the Run value is written; a sign-in was not done) and `install.ps1` end to end were not run.
+- The tray menu, the global hotkey, bringing the window forward on a second start, open, open path and copy were not exercised by hand (the benchmark covers search, sorting and scrolling only; the second start was only checked to leave one copy running).
 - The GitHub Actions run, including the new `ui` job, and the Linux tests (only clippy for the Linux target ran locally).
 
 **Notes**
