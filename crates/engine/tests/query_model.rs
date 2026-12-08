@@ -1,0 +1,331 @@
+//! Query model test: random v1 queries over small synthetic trees, with random
+//! edits that break the name and parent orders, must give the same results
+//! through the optimised evaluator as through the naive reference evaluator,
+//! also when a search refines the previous one. A second property checks that
+//! arbitrary text never makes the parser or the evaluator panic.
+
+use gf_engine::index::store::{
+    BuildEntry, ColumnConfig, EntryId, Kind, Meta, Name, Store, StoreBuilder, UNKNOWN_U64,
+};
+use gf_engine::query::{
+    CancelToken, Precedence, Query, SearchOptions, SearchOutcome, Searcher, naive,
+};
+use gf_testkit::synth::SynthSpec;
+use proptest::prelude::*;
+
+fn build(entries: usize, seed: u64) -> Store {
+    let tree = SynthSpec {
+        seed,
+        ..SynthSpec::new(entries)
+    }
+    .generate()
+    .expect("spec");
+    let mut b = StoreBuilder::with_capacity(ColumnConfig::DEFAULT, tree.len());
+    for e in tree.iter() {
+        b.add(BuildEntry {
+            key: e.key,
+            parent: e.parent,
+            name: Name::new(e.name).expect("valid"),
+            kind: if e.is_folder {
+                Kind::Folder
+            } else {
+                Kind::File
+            },
+            meta: Meta {
+                size: e.size.unwrap_or(UNKNOWN_U64),
+                date_modified: e.date_modified,
+                date_created: e.date_created,
+                date_accessed: UNKNOWN_U64,
+                attributes: e.attributes,
+            },
+            reconstructed: false,
+        })
+        .expect("fits");
+    }
+    b.build().0
+}
+
+/// Words that occur in synthetic names, plus non-ASCII and edge cases.
+const WORDS: &[&str] = &[
+    "report", "rep", "data", "test", "src", "docs", "index", "e", "a", "1", "2023", ".js", "txt",
+    "café", "cafe", "résumé", "RESUME", "naïve", "é", "日本", "ß", "Ærø", "copy", "new", "build",
+    "config", "main", "_", "-", " ", "x", "Users", "AppData", "readme",
+];
+
+const WILDCARDS: &[&str] = &[
+    "*.txt",
+    "*.js",
+    "rep*",
+    "*a?e*",
+    "?",
+    "*",
+    "**",
+    "d*a",
+    "*.?s",
+    "*test*",
+    "??*.md",
+    "**\\src\\*",
+    "c:\\**.txt",
+    "*\\docs\\*",
+    "*.*",
+];
+
+const PATHS: &[&str] = &[
+    "\\src",
+    "\\docs\\",
+    "src\\",
+    "c:",
+    "d:",
+    "\\test\\da",
+    "\\users\\",
+    "\\src\\main",
+    "c:\\program files\\",
+    "\\",
+    "\\\\",
+    "a\\b\\c\\d\\e\\f\\g\\h",
+    "\\new folder",
+];
+
+const REGEXES: &[&str] = &[
+    "^rep", "\\d+$", "a|b", "[ae]{2}", "(?i)TEST", "^.$", "x(", "\\\\src",
+];
+
+const MODIFIERS: &[&str] = &[
+    "case:",
+    "nocase:",
+    "ww:",
+    "path:",
+    "nopath:",
+    "file:",
+    "folder:",
+    "whole:",
+    "startwith:",
+    "endwith:",
+    "diacritics:",
+    "no-diacritics:",
+    "no-wildcards:",
+    "^:",
+    "$:",
+    "\\:",
+];
+
+fn pick(list: &'static [&'static str]) -> impl Strategy<Value = String> {
+    proptest::sample::select(list).prop_map(str::to_owned)
+}
+
+fn quote(s: String) -> String {
+    if s.contains([' ', '|', '<', '>', '!', '"']) || s.is_empty() {
+        format!("\"{}\"", s.replace('"', ""))
+    } else {
+        s
+    }
+}
+
+fn term() -> impl Strategy<Value = String> {
+    let text = prop_oneof![
+        4 => pick(WORDS).prop_map(quote),
+        2 => pick(WILDCARDS),
+        2 => pick(PATHS).prop_map(quote),
+        1 => pick(REGEXES).prop_map(|r| format!("regex:{}", quote(r))),
+    ];
+    (
+        proptest::collection::vec(pick(MODIFIERS), 0..2),
+        text,
+        any::<bool>(),
+    )
+        .prop_map(|(mods, text, global)| {
+            let mut s = String::new();
+            if global && !mods.is_empty() {
+                s.push('?');
+            }
+            s.push_str(&mods.concat());
+            s.push_str(&text);
+            s
+        })
+}
+
+fn query() -> impl Strategy<Value = String> {
+    term().prop_recursive(3, 12, 3, |inner| {
+        prop_oneof![
+            proptest::collection::vec(inner.clone(), 1..4).prop_map(|v| v.join(" ")),
+            proptest::collection::vec(inner.clone(), 2..4).prop_map(|v| v.join(" | ")),
+            inner.clone().prop_map(|q| format!("!{q}")),
+            (proptest::collection::vec(pick(MODIFIERS), 0..2), inner)
+                .prop_map(|(m, q)| format!("{}<{q}>", m.concat())),
+        ]
+    })
+}
+
+fn options() -> impl Strategy<Value = SearchOptions> {
+    (any::<[bool; 7]>(), any::<bool>()).prop_map(|(b, and_first)| SearchOptions {
+        match_case: b[0],
+        match_whole_word: b[1],
+        match_path: b[2],
+        match_diacritics: b[3],
+        wildcards: b[4] || b[6],
+        match_whole_filename_with_wildcards: b[5] || b[6],
+        precedence: if and_first {
+            Precedence::AndFirst
+        } else {
+            Precedence::OrFirst
+        },
+        allow_literal_operators: b[6],
+    })
+}
+
+#[derive(Clone, Debug)]
+enum Edit {
+    Rename(usize, usize),
+    Move(usize, usize),
+    Delete(usize),
+    Insert(usize, usize),
+}
+
+fn edit() -> impl Strategy<Value = Edit> {
+    prop_oneof![
+        (any::<usize>(), any::<usize>()).prop_map(|(a, b)| Edit::Rename(a, b)),
+        (any::<usize>(), any::<usize>()).prop_map(|(a, b)| Edit::Move(a, b)),
+        any::<usize>().prop_map(Edit::Delete),
+        (any::<usize>(), any::<usize>()).prop_map(|(a, b)| Edit::Insert(a, b)),
+    ]
+}
+
+const NEW_NAMES: &[&str] = &[
+    "report final.txt",
+    "Café",
+    "src",
+    "docs",
+    "data_2023.csv",
+    "x",
+    "Résumé.pdf",
+    "日本.txt",
+    "test",
+    "index.js",
+];
+
+fn apply(store: &mut Store, e: &Edit) {
+    let live: Vec<EntryId> = store.iter().collect();
+    let folders: Vec<EntryId> = live
+        .iter()
+        .copied()
+        .filter(|&i| store.is_folder(i))
+        .collect();
+    if live.is_empty() || folders.is_empty() {
+        return;
+    }
+    let name = |i: usize| Name::new(NEW_NAMES[i % NEW_NAMES.len()]).expect("name");
+    // Refused edits (cycles, roots, non-empty folders) change nothing.
+    let _ = match *e {
+        Edit::Rename(a, n) => store.rename(live[a % live.len()], name(n)),
+        Edit::Move(a, f) => store.move_entry(live[a % live.len()], folders[f % folders.len()]),
+        Edit::Delete(a) => store.delete(live[a % live.len()]),
+        Edit::Insert(f, n) => store
+            .insert(
+                folders[f % folders.len()],
+                name(n),
+                if n % 3 == 0 { Kind::Folder } else { Kind::File },
+                &Meta::UNKNOWN,
+            )
+            .map(|_| ()),
+    };
+}
+
+/// Arbitrary Unicode, operator soup, and modifier chains.
+fn any_text() -> impl Strategy<Value = String> {
+    let soup = proptest::collection::vec(
+        proptest::sample::select(
+            &[
+                ' ', 'a', 'Z', '0', '<', '>', '|', '!', '"', '*', '?', ':', '\\', '^', '$', '#',
+                '.', '-', 'é', '\u{301}',
+            ][..],
+        ),
+        0..40,
+    )
+    .prop_map(|v| v.into_iter().collect::<String>());
+    prop_oneof![
+        any::<String>(),
+        soup,
+        proptest::collection::vec(pick(MODIFIERS), 0..6).prop_map(|m| m.concat()),
+    ]
+}
+
+fn check(store: &Store, text: &str, o: &SearchOptions) -> Result<(), TestCaseError> {
+    let fast = Query::parse(text, o)
+        .search(store, &CancelToken::never())
+        .expect("not cancelled");
+    let slow = naive::evaluate(store, text, o);
+    prop_assert_eq!(fast.to_ids(), slow, "query {:?} options {:?}", text, o);
+    Ok(())
+}
+
+proptest! {
+    // 64 cases by default; `PROPTEST_CASES` overrides (for longer local runs).
+    #![proptest_config(ProptestConfig::with_cases(
+        std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(64)
+    ))]
+
+    #[test]
+    fn optimised_equals_naive(
+        entries in 50usize..600,
+        seed in any::<u64>(),
+        edits in proptest::collection::vec(edit(), 0..12),
+        queries in proptest::collection::vec(query(), 1..6),
+        o in options(),
+    ) {
+        let mut store = build(entries, seed);
+        for e in &edits {
+            apply(&mut store, e);
+        }
+        for q in &queries {
+            check(&store, q, &o)?;
+        }
+    }
+
+    #[test]
+    fn refinement_equals_naive(
+        entries in 50usize..600,
+        seed in any::<u64>(),
+        edits in proptest::collection::vec(edit(), 0..6),
+        base in query(),
+        extra in prop_oneof![pick(WORDS).prop_map(|w| format!(" {}", quote(w))), "[a-z]{1,2}", Just(String::new())],
+        o in options(),
+    ) {
+        let mut store = build(entries, seed);
+        for e in &edits {
+            apply(&mut store, e);
+        }
+        let mut s = Searcher::new();
+        let tok = CancelToken::never();
+        let first = s.search(&store, Query::parse(&base, &o), &tok);
+        let first_refined = matches!(first, SearchOutcome::Complete { refined: true, .. });
+        prop_assert!(!first_refined, "a first search cannot refine");
+        let next = format!("{base}{extra}");
+        let second = s.search(&store, Query::parse(&next, &o), &tok);
+        let SearchOutcome::Complete { results, .. } = second else {
+            return Err(TestCaseError::fail("cancelled"));
+        };
+        prop_assert_eq!(results.to_ids(), naive::evaluate(&store, &next, &o), "{:?} -> {:?}", base, next);
+    }
+
+    #[test]
+    fn parser_and_evaluator_never_panic(
+        text in any_text(),
+        o in options(),
+    ) {
+        let store = build(60, 7);
+        let q = Query::parse(&text, &o);
+        let r = q.search(&store, &CancelToken::never()).expect("not cancelled");
+        prop_assert!(r.len() <= store.live_count());
+    }
+}
+
+#[test]
+fn refinement_actually_refines() {
+    let store = build(2000, SynthSpec::DEFAULT_SEED);
+    let o = SearchOptions::default();
+    let mut s = Searcher::new();
+    let tok = CancelToken::never();
+    s.search(&store, Query::parse("rep", &o), &tok);
+    let r = s.search(&store, Query::parse("repo", &o), &tok);
+    assert!(matches!(r, SearchOutcome::Complete { refined: true, .. }));
+}
