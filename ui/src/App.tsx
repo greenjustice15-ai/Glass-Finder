@@ -6,6 +6,9 @@ import { SearchBar } from "./components/SearchBar";
 import { StatusBar } from "./components/StatusBar";
 import { actions, applyReply, type OptionKey, useUi } from "./store";
 import { pageRows } from "./virtual";
+import { runBenchmark } from "./benchmark";
+
+let benchmarkStarted = false;
 
 const TOGGLES: Record<string, OptionKey> = {
   i: "matchCase",
@@ -81,7 +84,13 @@ export function App() {
       void api.getStatus().then(actions.setStatus, () => {});
     }, 2000);
     void api.getStatus().then(actions.setStatus, () => {});
-    void api.appInfo().then(actions.setInfo, () => {});
+    void api.appInfo().then((info) => {
+      actions.setInfo(info);
+      if (info.benchmark && !benchmarkStarted) {
+        benchmarkStarted = true;
+        void runBenchmark().catch((e: unknown) => useUi.setState({ message: `Benchmark failed: ${String(e)}` }));
+      }
+    }, () => {});
     actions.search();
     void api.uiReady();
     return () => {

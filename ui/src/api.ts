@@ -60,6 +60,8 @@ export interface AppInfo {
   version: string;
   hotkey: string;
   hotkeyRegistered: boolean;
+  /** The window runs the built-in benchmark. */
+  benchmark: boolean;
 }
 
 export const api = {
@@ -74,6 +76,7 @@ export const api = {
   uiReady: () => invoke<void>("ui_ready"),
   hideWindow: () => invoke<void>("hide_window"),
   appInfo: () => invoke<AppInfo>("app_info"),
+  benchmarkDone: (report: unknown) => invoke<void>("benchmark_done", { report }),
 };
 
 export const events = {

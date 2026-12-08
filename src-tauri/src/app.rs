@@ -3,11 +3,12 @@
 //! forwarding (ARCHITECTURE section 8).
 //!
 //! Commands: `search`, `get_rows`, `get_status`, `open_result`, `full_path`,
-//! `rebuild_index`, `ui_ready`, `hide_window`, `app_info`.
+//! `rebuild_index`, `ui_ready`, `hide_window`, `app_info`, `benchmark_done`.
 //! Events: `results_changed` (the last search ran again on a new index),
 //! `index_status` (indexing progress), `focus_search` (the window was shown by
 //! the hotkey, the tray or a second start).
 
+use crate::cli::{Benchmark, Launch};
 use crate::core::{Core, IndexStatus, Notice, RowsReply, SearchReply, SearchRequest};
 use gf_engine::source::crawler::CrawlRoot;
 use serde::Serialize;
@@ -22,13 +23,12 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 /// The global hotkey that shows and hides the window (PARITY D-010).
 pub const HOTKEY: &str = "ctrl+alt+space";
-/// Command-line switch of the "start with Windows" entry: start in the tray.
-pub const STARTUP_SWITCH: &str = "--startup";
 const MAIN: &str = "main";
 
 struct AppState {
     core: Arc<Core>,
     start_hidden: bool,
+    benchmark: Option<Benchmark>,
     shown_once: AtomicBool,
     hotkey_registered: AtomicBool,
 }
@@ -39,6 +39,8 @@ struct AppInfo {
     version: &'static str,
     hotkey: &'static str,
     hotkey_registered: bool,
+    /// The window runs the built-in benchmark (`--benchmark=<file>`).
+    benchmark: bool,
 }
 
 #[tauri::command]
@@ -100,7 +102,11 @@ async fn rebuild_index(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn ui_ready(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if !state.start_hidden && !state.shown_once.swap(true, Ordering::Relaxed) {
-        show_main(&app);
+        if state.benchmark.is_some() {
+            show_without_focus(&app);
+        } else {
+            show_main(&app);
+        }
     }
     Ok(())
 }
@@ -119,7 +125,40 @@ async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
         version: env!("CARGO_PKG_VERSION"),
         hotkey: "Ctrl+Alt+Space",
         hotkey_registered: state.hotkey_registered.load(Ordering::Relaxed),
+        benchmark: state.benchmark.is_some(),
     })
+}
+
+/// Writes the benchmark report: the UI's measurements plus the index
+/// status and this process's memory, then exits after the linger time.
+#[tauri::command]
+async fn benchmark_done(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    report: serde_json::Value,
+) -> Result<(), String> {
+    let Some(bench) = state.benchmark.clone() else {
+        return Err("not a benchmark run".into());
+    };
+    let full = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "ui": report,
+        "status": state.core.status(),
+    });
+    let text = serde_json::to_string_pretty(&full).map_err(|e| e.to_string())?;
+    std::fs::write(&bench.out, text).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(bench.linger_secs));
+        app.exit(0);
+    });
+    Ok(())
+}
+
+/// Shows the window on top without taking the keyboard focus (benchmark).
+fn show_without_focus(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.show();
+    }
 }
 
 /// Shows, restores and focuses the main window, and asks the UI to focus the
@@ -212,7 +251,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 ///
 /// When Tauri cannot start (no WebView2 runtime, for example).
 pub fn run() {
-    let start_hidden = std::env::args().any(|a| a == STARTUP_SWITCH);
+    let launch = Launch::parse(std::env::args());
+    let benchmark = launch.benchmark.is_some();
     tauri::Builder::default()
         // First, so a second start only forwards to the running instance.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -229,7 +269,8 @@ pub fn run() {
         )
         .manage(AppState {
             core: Arc::new(Core::new()),
-            start_hidden,
+            start_hidden: launch.start_hidden,
+            benchmark: launch.benchmark,
             shown_once: AtomicBool::new(false),
             hotkey_registered: AtomicBool::new(false),
         })
@@ -242,16 +283,19 @@ pub fn run() {
             rebuild_index,
             ui_ready,
             hide_window,
-            app_info
+            app_info,
+            benchmark_done
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let mut builder =
                 WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
                     .title("Glass Finder")
                     .inner_size(1100.0, 680.0)
                     .min_inner_size(560.0, 300.0)
                     .center()
-                    .visible(false);
+                    .visible(false)
+                    .focused(!benchmark)
+                    .always_on_top(benchmark);
             if let Some(dir) = webview_data_dir() {
                 builder = builder.data_directory(dir);
             }
@@ -295,7 +339,11 @@ pub fn run() {
                 std::thread::sleep(Duration::from_secs(3));
                 let state = handle.state::<AppState>();
                 if !state.start_hidden && !state.shown_once.swap(true, Ordering::Relaxed) {
-                    show_main(&handle);
+                    if state.benchmark.is_some() {
+                        show_without_focus(&handle);
+                    } else {
+                        show_main(&handle);
+                    }
                 }
             });
             Ok(())

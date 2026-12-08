@@ -200,7 +200,7 @@ export function ResultsList() {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-white dark:bg-neutral-900" role="grid" aria-rowcount={count}>
       <Header />
-      <div ref={scroller} onScroll={onScroll} className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+      <div ref={scroller} onScroll={onScroll} data-results-scroller className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         <div style={{ height: range.scrollHeight }} className="relative">
           <div className="sticky top-0 overflow-hidden" style={{ height: viewport }}>
             {rows}
