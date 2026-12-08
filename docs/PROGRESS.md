@@ -36,6 +36,7 @@ cargo deny check
 
 - `rust-toolchain.toml` pins Rust 1.100 (minimal profile plus rustfmt and clippy). rustup installs it on first use, or run `rustup toolchain install` inside the repository. Bump it together with `rust-version` in `Cargo.toml`.
 - `cargo deny` needs a one-time `cargo install --locked cargo-deny`.
+- `scripts/install.ps1` builds and installs Glass Finder with one command (README, "Install"): prerequisites through winget, source in `%LOCALAPPDATA%GlassFindersrc` or the clone it runs from, programs in `%LOCALAPPDATA%ProgramsGlassFinder` on the user PATH; `-Uninstall` restores the PATH exactly. Tested 2026-12-08 under Windows PowerShell 5.1 and PowerShell 7 (clone and `irm | iex` forms, install, update, uninstall); the winget installs of missing prerequisites were not exercised (all were present).
 - In a new shell without `cargo` on `PATH`, prepend `%USERPROFILE%\.cargo\bin`.
 - The default test run stays well under a minute (M1.2: about 3 s of test time after the build; M1.3: about 25 s, mostly the query tests' cross-checks against the naive evaluator in debug builds). Slow checks are `#[ignore]`d or examples, run in release:
 
