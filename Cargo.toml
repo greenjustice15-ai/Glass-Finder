@@ -24,8 +24,9 @@ publish = false
 # crate. cargo-deny (`deny.toml`, `[bans.workspace-dependencies]`) enforces this.
 # Internal crates go here too, e.g. `gf-engine = { path = "crates/engine" }`.
 # Add an entry together with its first user: cargo warns about unused entries.
-# The stubs have no dependencies yet.
+# Test-only crates (proptest, gf-testkit) are dev-dependencies of their users.
 [workspace.dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 # Members opt in with `[lints] workspace = true`. Cargo cannot merge a member's own
 # lint table with this one, so a crate that needs `unsafe` for Win32 FFI keeps

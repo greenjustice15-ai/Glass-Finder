@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3a0a8c36fd91499fab0e145f1395706227c6b4a6888f69b125b2b9b0e2f3ec5e # shrinks to ops = [InsertRoot("A"), InsertRoot("A"), Insert { parent: 10273343497372100578, name: "a", folder: false, size: 1 }, InsertRoot("A"), InsertRoot("A"), InsertRoot("A"), DeleteSubtree(13873112354087051381)]

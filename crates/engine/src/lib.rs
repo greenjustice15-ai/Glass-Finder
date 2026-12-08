@@ -16,6 +16,8 @@
 //! and watchers) may use Windows APIs, so the query modules and their tests also
 //! build and run on the Linux CI job.
 
+pub mod index;
+
 #[cfg(test)]
 mod tests {
     /// The crate builds and its test harness runs.
