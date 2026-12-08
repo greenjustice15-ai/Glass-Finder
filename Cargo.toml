@@ -38,3 +38,8 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+
+# The synthetic tree generator runs in the default test run (1M entries for the
+# pinned hash), so it is optimised even in dev and test builds.
+[profile.dev.package.gf-testkit]
+opt-level = 3
