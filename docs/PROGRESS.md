@@ -18,6 +18,8 @@ How the Rust workspace is set up (M1.1). Later milestones keep this section curr
 | `crates/content` | `gf-content` | lib | Text extractors and the tantivy content index |
 | `crates/analyzers` | `gf-analyzers` | lib | Duplicates, disk usage, tags |
 | `crates/testkit` | `gf-testkit` | lib | Synthetic trees, golden files, Everything oracle client (tests only) |
+| `crates/build` | `gf-build` | lib | Build-script helper: icon, version information and manifest for the Windows executables |
+| `crates/winapp` | `gf-winapp` | lib | Windows desktop helpers shared by the executables (message box when started from Explorer) |
 | `cli` | `gf-cli` | lib, bin `gf` | es.exe-compatible command-line client |
 
 - Packages are named `gf-<crate>`, so library paths are `gf_engine`, `gf_protocol` and so on.
@@ -37,6 +39,8 @@ cargo deny check
 - `rust-toolchain.toml` pins Rust 1.100 (minimal profile plus rustfmt and clippy). rustup installs it on first use, or run `rustup toolchain install` inside the repository. Bump it together with `rust-version` in `Cargo.toml`.
 - `cargo deny` needs a one-time `cargo install --locked cargo-deny`.
 - `scripts/install.ps1` builds and installs Glass Finder with one command (README, "Install"): prerequisites through winget, source in `%LOCALAPPDATA%\GlassFinder\src` or the clone it runs from, programs in `%LOCALAPPDATA%\Programs\GlassFinder` on the user PATH; `-Uninstall` restores the PATH exactly. Tested 2026-12-08 under Windows PowerShell 5.1 and PowerShell 7 (clone and `irm | iex` forms, install, update, uninstall); the winget installs of missing prerequisites were not exercised (all were present).
+- `installer/build-installer.ps1` builds the setup wizard `target\installer\GlassFinderSetup-<version>.exe` with Inno Setup 6.7 (installed per user through winget when missing): welcome page, per-user or all-users install, folder choice, optional PATH entry, uninstaller under Settings > Apps, English and German, light and dark mode. Interim until the signed MSI/NSIS packages of M6.2. Tested 2026-12-08: the wizard pages, and a silent install and uninstall (`/VERYSILENT /CURRENTUSER /TASKS=addtopath`) that left the user PATH byte-identical.
+- The executables carry the Glass Finder icon, version information and a manifest (`gf-build` in each `build.rs`; needs the Windows SDK's `rc.exe`, part of the C++ build tools). Started by a double-click in Explorer, `gf.exe` and `GlassFinderService.exe` show a message box that explains what they are (`gf-winapp`) instead of a console window that closes at once. The icon's source is `assets/icon/glassfinder.svg`; `assets/icon/build-icon.ps1` renders the `.ico` and `.png` with headless Edge.
 - In a new shell without `cargo` on `PATH`, prepend `%USERPROFILE%\.cargo\bin`.
 - The default test run stays well under a minute (M1.2: about 3 s of test time after the build; M1.3: about 25 s, mostly the query tests' cross-checks against the naive evaluator in debug builds). Slow checks are `#[ignore]`d or examples, run in release:
 

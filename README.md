@@ -1,8 +1,12 @@
+<p align="center">
+  <img src="assets/icon/glassfinder-256.png" alt="Glass Finder icon" width="96">
+</p>
+
 # Glass Finder
 
 Instant file search for Windows: type a few letters and every matching file on your drives shows up while you type. Glass Finder speaks the search syntax of [voidtools Everything](https://www.voidtools.com/) and will answer its command-line, IPC and HTTP interfaces, so existing tools keep working, with a modern glass-style interface on top.
 
-> **Status: early development.** The search engine core is working and measured (see [What works today](#what-works-today)); the desktop app, the index service and the installer arrive with later milestones. Glass Finder is an independent project and is not affiliated with voidtools.
+> **Status: early development.** The search engine core is working and measured (see [What works today](#what-works-today)); the desktop app (search window) and the index service arrive with later milestones. Glass Finder is an independent project and is not affiliated with voidtools.
 
 <!--
   Screenshots: replace the placeholder images in docs/images/ with real
@@ -15,6 +19,11 @@ Instant file search for Windows: type a few letters and every matching file on y
 <p align="center">
   <img src="docs/images/screenshot-search-syntax.svg" alt="Search syntax and results (placeholder)" width="395">
   <img src="docs/images/screenshot-glass-ui.svg" alt="Glass UI in dark and light (placeholder)" width="395">
+</p>
+
+<p align="center">
+  <img src="docs/images/screenshot-setup.png" alt="Glass Finder setup wizard, welcome page" width="600"><br>
+  <sub>The setup wizard (real screenshot, dark mode)</sub>
 </p>
 
 ## Install
@@ -49,7 +58,19 @@ Open a new terminal afterwards so the `PATH` change applies.
 
   From a clone: `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall`. Git, Rust and the build tools stay installed.
 
-Today this installs only the command-line client `gf`, which does not search yet. The same command will install the desktop app and the service once they exist. A signed installer (MSI, NSIS) and a portable zip are planned for Phase 6.
+### Setup wizard
+
+There is also a classic Windows setup, `GlassFinderSetup-<version>.exe`: welcome page, install for you only or for all users, folder choice, an optional `PATH` entry, and an uninstaller under Settings > Apps. It speaks English and German and follows Windows' light or dark mode. Build it from a clone (it installs [Inno Setup](https://jrsoftware.org/isinfo.php) for you if it is missing):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
+```
+
+The setup is written to `target\installer\`. Silent install: `GlassFinderSetup-0.1.0.exe /VERYSILENT /CURRENTUSER /TASKS=addtopath`.
+
+Double-clicking `gf.exe` shows a short explanation instead of a console window, because it is a command-line program.
+
+Both ways install only the command-line client `gf` today, which does not search yet. They will install the desktop app and the service once these exist. A signed installer (MSI, NSIS) and a portable zip are planned for Phase 6.
 
 ## What works today
 

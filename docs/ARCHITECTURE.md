@@ -262,9 +262,14 @@ Path safety for every server: a request path is resolved against the index (it m
   content/       extractors, tantivy index
   analyzers/     duplicates, disk usage, tags
   testkit/       synthetic trees, golden-file harness, Everything oracle client (added, X-1)
+  build/         build-script helper: icon, version info, manifest for the .exe files
+  winapp/        Windows desktop helpers shared by the executables
 /src-tauri       desktop shell
 /ui              React app
 /cli             gf.exe
+/assets/icon     glassfinder.svg (source), .ico and .png built by build-icon.ps1
+/installer       Inno Setup script and build-installer.ps1 (interim setup until M6.2)
+/scripts         install.ps1 (one-command build-from-source install)
 /docs
 /reference       local only, git-ignored: voidtools reference copy and sources
 ```
