@@ -21,10 +21,12 @@ How the Rust workspace is set up (M1.1). Later milestones keep this section curr
 | `crates/build` | `gf-build` | lib | Build-script helper: icon, version information and manifest for the Windows executables |
 | `crates/winapp` | `gf-winapp` | lib | Windows desktop helpers shared by the executables (message box when started from Explorer) |
 | `cli` | `gf-cli` | lib, bin `gf` | es.exe-compatible command-line client |
+| `src-tauri` | `glass-finder` | lib, bin `GlassFinder` | The desktop app: Tauri 2 shell hosting the engine (Phase 2) |
+| `ui` | npm `glass-finder-ui` | Vite app | The React UI shown by the desktop app (not a Cargo member) |
 
 - Packages are named `gf-<crate>`, so library paths are `gf_engine`, `gf_protocol` and so on.
 - The two binaries are thin `main.rs` files over their library. Logic stays testable in the library, and `pub` library items never trip dead-code warnings on Linux (see the platform policy below).
-- `src-tauri` and `ui` join the workspace in Phase 2.
+- `src-tauri` joined the workspace in Phase 2. Tauri and its plugins are `cfg(windows)` dependencies, so on Linux the crate builds only its platform-independent `core` (and a `main` that exits with an error); `tauri-build` runs only for Windows targets.
 - Each crate's responsibility is written out in its crate-level doc comment.
 
 ### Commands
@@ -40,6 +42,7 @@ cargo deny check
 - `cargo deny` needs a one-time `cargo install --locked cargo-deny`.
 - `scripts/install.ps1` builds and installs Glass Finder with one command (README, "Install"): prerequisites through winget, source in `%LOCALAPPDATA%\GlassFinder\src` or the clone it runs from, programs in `%LOCALAPPDATA%\Programs\GlassFinder` on the user PATH; `-Uninstall` restores the PATH exactly. Tested 2026-12-08 under Windows PowerShell 5.1 and PowerShell 7 (clone and `irm | iex` forms, install, update, uninstall); the winget installs of missing prerequisites were not exercised (all were present).
 - `installer/build-installer.ps1` builds the setup wizard `target\installer\GlassFinderSetup-<version>.exe` with Inno Setup 6.7 (installed per user through winget when missing): welcome page, per-user or all-users install, folder choice, optional PATH entry, uninstaller under Settings > Apps, English and German, light and dark mode. Interim until the signed MSI/NSIS packages of M6.2. Tested 2026-12-08: the wizard pages, and a silent install and uninstall (`/VERYSILENT /CURRENTUSER /TASKS=addtopath`) that left the user PATH byte-identical.
+- Phase 2 (2026-12-08): both now build the UI and `GlassFinder.exe` and install it with a Start menu shortcut; the setup adds an optional desktop shortcut, the "start with Windows" task (`startup`: Run key of the install mode, `GlassFinder.exe --startup`), a WebView2 check and a launch box; `install.ps1` closes a running app before replacing it. Node.js is installed through winget when npm is missing. See "Phase 2" below for what was and was not tested.
 - The executables carry the Glass Finder icon, version information and a manifest (`gf-build` in each `build.rs`; needs the Windows SDK's `rc.exe`, part of the C++ build tools). Started by a double-click in Explorer, `gf.exe` and `GlassFinderService.exe` show a message box that explains what they are (`gf-winapp`) instead of a console window that closes at once. The icon's source is `assets/icon/glassfinder.svg`; `assets/icon/build-icon.ps1` renders the `.ico` and `.png` with headless Edge.
 - In a new shell without `cargo` on `PATH`, prepend `%USERPROFILE%\.cargo\bin`.
 - The default test run stays well under a minute (M1.2: about 3 s of test time after the build; M1.3: about 25 s, mostly the query tests' cross-checks against the naive evaluator in debug builds). Slow checks are `#[ignore]`d or examples, run in release:
@@ -49,7 +52,11 @@ cargo test -p gf-engine --release --test synth_roundtrip -- --ignored
 cargo test -p gf-testkit --release -- --ignored --nocapture synth_report
 cargo run --release -p gf-engine --example store_measure
 cargo run --release -p gf-engine --example query_measure
+cargo run --release -p gf-engine --example crawl_measure -- C:\
 ```
+
+- The UI (Phase 2): `npm --prefix ui ci`, then `npm --prefix ui run typecheck`, `npm --prefix ui test` (vitest) and `npm --prefix ui run build` (writes `ui/dist`). A release `GlassFinder.exe` embeds `ui/dist`: `cargo build --release -p glass-finder --features custom-protocol`. Without the feature (debug, clippy, tests) the window loads the Vite dev server at `http://localhost:1420` (`npm --prefix ui run dev`), so the Rust checks never need a UI build.
+- The app's benchmark: `GlassFinder.exe --benchmark=<file.json> [--linger=<s>]` (Phase 2 below). No other instance may be running (single instance).
 
 - Tests that need `gf-testkit` live in `crates/engine/tests/` (integration tests), never in `gf-engine`'s unit tests. `gf-testkit` does not depend on `gf-engine`, so there is no dependency cycle and no second copy of the engine types.
 - proptest writes failing cases to `*.proptest-regressions` files next to the test; they are committed, so a found failure is replayed on every run.
@@ -76,6 +83,9 @@ cargo run --release -p gf-engine --example query_measure
 - Allowed licences (`deny.toml`): MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0. A crate offering a choice (`MIT OR Apache-2.0`) passes when one option is listed. Adding a licence is a deliberate change with a reason. Workspace crates are private and exempt.
 - Duplicate versions are warnings. crates.io is the only allowed source.
 - Current entries (M1.3): runtime dependencies of `gf-engine`: `memchr` 2.8 (SIMD byte and substring search), `rayon` 1.12 (parallel evaluation), `regex` 1.13 (`regex:` terms), `unicode-normalization` 0.1.26 (canonical decompositions for diacritic folding). Dev-dependencies (M1.2): `gf-testkit` (path) and `proptest` 1.12 with `default-features = false, features = ["std"]` (no fork or timeout support, so no `tempfile`/`rusty-fork`). Both are dev-dependencies of `gf-engine`.
+- Phase 2 entries: `gf-engine` (path; used by `glass-finder`), `serde` 1.0.229 with `derive` (command and event types), `serde_json` 1.0.157 (the benchmark report; a dev-dependency for tests), and, Windows-only in `glass-finder`, `tauri` 2.13 with `tray-icon`, `tauri-plugin-global-shortcut` 2.4 and `tauri-plugin-single-instance` 2.5; `tauri-build` 2.8 as its build dependency. Tauri 3 exists only as alphas. `gf-winapp` gained `windows-sys` features for drives, COM, the shell and process memory.
+- `deny.toml` has one licence exception: `target-lexicon` (`Apache-2.0 WITH LLVM-exception`), a build dependency of Tauri's Linux GTK stack through `cfg-expr` and `system-deps`. cargo-deny checks every platform's dependencies, so it appears although Windows builds never compile it. With Tauri, `cargo deny` also reports duplicate versions (`windows-sys`, `syn`, `thiserror`, `hashbrown` and others) as warnings.
+- UI packages (`ui/package.json`, exact versions in `package-lock.json`): `react` and `react-dom` 19.3, `zustand` 5.1, `@tauri-apps/api` 2.13; dev: `typescript` 7.0, `vite` 8.4, `@vitejs/plugin-react` 6.3, `tailwindcss` and `@tailwindcss/vite` 4.3, `vitest` 5.1, `@tauri-apps/cli` 2.13 (used for `tauri icon`).
 - `[profile.dev.package.gf-testkit]` sets `opt-level = 3`: the generator runs in the default test run (1M entries for the pinned hash, under a second this way).
 
 ### Line endings
@@ -107,8 +117,8 @@ cargo run --release -p gf-engine --example query_measure
 | M1.1 Workspace and CI | Done locally; GitHub Actions result not yet checked | 2026-12-06 | `acb39f0`, `c994c4d`, `1c754fd` |
 | M1.2 Entry store | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `bbeb273`, `3772b40`, `236db99`, `0dd557f`, plus the docs commit |
 | M1.3 Query core v1 | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `c328a2c`, `dc2d73b`, `486748d`, `ff0ed82`, plus the docs commit |
-| M1.4 Sorting and results | Not started | | |
-| M1.5 NTFS and crawler sources | Not started | | |
+| M1.4 Sorting and results | Partly done in Phase 2: sorts by name, path, size, date modified and `get_rows`; rank columns with a delta, secondary keys and highlighting open | 2026-12-08 | `71ef83f` |
+| M1.5 NTFS and crawler sources | Partly done in Phase 2: parallel folder crawler; MFT and USN parsers and `DirectNtfs` open | 2026-12-08 | `3df7518` |
 | M1.6 Service | Not started | | |
 | M1.7 Persistence | Not started | | |
 | M1.8 Benchmarks | Not started | | |
@@ -245,3 +255,79 @@ cargo run --release -p gf-engine --example query_measure
 - Memory per query: the result bitset (1 bit per entry), plus 2 bytes per entry while a path term with `\` is evaluated and 2 bits per entry for a path flag pass. Nothing is kept between searches except the `Searcher`'s last result.
 - Decisions marked VERIFY in PARITY (D-023 to D-025, D-027 to D-029, D-034, D-036) need checking against the reference copy with the oracle in M3.2.
 - Partial PARITY items: SYN-001, SYN-005, SYN-015 (functions are M3.1), PATH-002 (interpretation, D-029), MOD-021 (basic wildcard set), MOD-036 (`no-reorder:`), RX-001 (no look-around fallback), RX-003 (no global regex toggle).
+
+## Phase 2: Tauri shell and plain results list
+
+Brought forward ahead of M1.4 to M1.8 at the user's request (2026-12-08), together with the parts of M1.4 and M1.5 it needs: the folder crawler as the data source and sorting with row windows.
+
+| Milestone | Status | Date | Commit |
+|---|---|---|---|
+| M2.1 Shell | Done locally | 2026-12-08 | `49a36dc`, `c2f2986`, `9ae7600` |
+| M2.2 Results list | Done locally | 2026-12-08 | `9ae7600` |
+| M2.3 Basics | Mostly done: open, open path, copy full path, tray icon, global hotkey, single instance; shell icons through `gficon://` open (plain file and folder glyphs for now) | 2026-12-08 | `49a36dc`, `c2f2986`, `9ae7600` |
+| M2.4 Measurements | Partly done: keystroke-to-paint latency, scroll frame times, process memory with the window open (built-in benchmark); memory with the window hidden or the WebView released, and 120 Hz frame times open | 2026-12-08 | `583c8db` |
+| Packaging (interim) | Setup and `install.ps1` install the app with a Start menu shortcut | 2026-12-08 | `1510458` |
+
+### What was built
+
+- **Crawler** (`gf_engine::source::crawler`): every folder is a task on a dedicated rayon pool (2 × CPUs threads, at most 32); `std::fs::read_dir` (FindFirstFileExW, metadata from the listing) sends one batch per folder to a collector that feeds `StoreBuilder`. Links and junctions are listed as folders but not followed. Progress counters, a cancel flag, and partial stores built from a clone of the builder (first after 0.75 s, then at doubling intervals up to 8 s) so the window can search before the crawl ends. Roots are the fixed drives (`gf_winapp::fixed_drives`), named `C:` as in Everything.
+- **Sorting and rows** (`gf_engine::results`): `SortIndex` (name order, name rank, path order; 12 bytes per entry, built in about 0.4 s for 1.3M entries). Name and path sorts filter the precomputed order through the result bitset (or sort small results by rank); size and date re-sort stably. `SortedResults::rows(start, count)` returns name, folder path, folder flag, size (folder sizes for folders) and date modified. Name order is case-insensitive then exact bytes, an interim choice until D-018.
+- **App core** (`src-tauri/src/core.rs`, platform-independent, tested on a temporary folder tree): one immutable `Index` behind an `Arc`, swapped on every (partial) build; searches serialised and cancelled through `SearchEpoch`, refined through `Searcher`; each finished search is a `View` with an id that row requests name; after an index change the last search runs again and is sent as `results_changed`.
+- **Shell** (`src-tauri/src/app.rs`): commands `search`, `get_rows`, `get_status`, `open_result`, `full_path`, `rebuild_index`, `ui_ready`, `hide_window`, `app_info`, `benchmark_done`; events `results_changed`, `index_status` (every 250 ms while indexing), `focus_search`. The window is created in code (hidden until the UI is ready, so no white flash); WebView2 data in `%LOCALAPPDATA%\GlassFinder\WebView2`. Closing hides to the tray (Show, Rebuild index, Exit; left click toggles). `Ctrl+Alt+Space` toggles the window (registration failure is reported in the status bar tooltip, not fatal). A second start focuses the running window. `--startup` starts in the tray. Open uses `ShellExecuteW`, open path `SHOpenFolderAndSelectItems`, each on its own COM thread (`gf-winapp`). The executable carries the Glass Finder icon through `tauri-build` (bundle icons generated with `tauri icon` from `assets/icon/glassfinder.svg`; the `.ico` is the existing `assets/icon/glassfinder.ico`).
+- **UI** (`ui`): React 19, TypeScript strict (plus `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), Zustand, Tailwind 4, light and dark following Windows. Search on every keystroke with stale replies dropped; Match Case, Whole Word, Path and Diacritics toggles. Fixed-row-height virtualizer (22 px rows) that caps the scroll height at 8 million pixels and scales positions onto the full list, so 2M+ rows stay reachable; row-window cache of 128-row blocks (at most 96 kept, the farthest dropped), the old rows stay visible while an index change refetches. Click-to-sort headers, status bar (count, indexing progress, search and sort time, keystroke latency with p50/p95, memory, Rebuild), context menu, keyboard handling as in the README.
+- **Benchmark** (`--benchmark=<file>`): waits for the index, types ten searches letter by letter into its own search box (same code path as typing, 80 ms between keys, each key waits for its results to be painted), scrolls the full list (300 frames at 20 rows per frame, then 120 jumps to far positions), writes JSON and exits. It never sends input to other programs; the window is topmost and does not take the focus. (An earlier attempt drove the window with `SendKeys` from a script; when the window hid on Escape the keys went to another application, so that approach was dropped.)
+
+### Commands and results (Windows 11, Rust 1.100.1, Node 26.13, 12 threads, warm `target`)
+
+| Command | Result | Time |
+|---|---|---|
+| `cargo fmt --all --check` | Exit 0 | 0.4 s |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0, no warnings | 2.2 s (warm) |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 | 1.1 s (warm) |
+| `cargo test --workspace` | Exit 0; 141 passed, 2 ignored (new: 7 crawler, 6 results, 9 app core and switches, 2 `gf-winapp`) | 72 s including the build |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` (duplicate-version warnings from Tauri's tree) | 5 s |
+| `npm run typecheck` / `npm test` / `npm run build` (in `ui`) | Exit 0; 14 vitest tests passed; bundle 240 kB JS (76 kB gzip), 15 kB CSS | 1.1 s / 6 s / 1.3 s |
+| `cargo build --release -p glass-finder --features custom-protocol` | `GlassFinder.exe` 12.4 MB | 2 min 4 s cold, about 40 s incremental |
+| `installer/build-installer.ps1` | `GlassFinderSetup-0.1.0.exe` built with both programs | about 1 min |
+
+**Crawl** (`crawl_measure`, release, C: only, NVMe, 2026-12-08)
+
+| | Result |
+|---|---|
+| Entries | 1 259 642 (264 659 folders, 994 983 files); 575 folders could not be listed (access denied) |
+| First crawl after a while (cold cache) | 38.3 s (33 000 entries/s) |
+| Repeated crawl (warm cache) | 4.8 s with 12 threads, 5.7 s with 24 (the default), 5.9 s with 32 |
+| Store | 72.2 MB, 57.3 bytes per entry (real names are longer than the synthetic tree's) |
+| `SortIndex::build` | 0.36–0.68 s, 18.5 MB (14.7 bytes per entry) |
+
+**App benchmark** (`GlassFinder.exe --benchmark=…`, release, window 1100 × 680 at 150 % scaling, 60 Hz display, C: with 1 304 668 entries, indexed by the app in 8.0 s including the partial stores)
+
+| Search typed | Keys measured | Keystroke to painted rows p50 / p95 / max | Engine search max | Results at the end |
+|---|---|---|---|---|
+| `report` | 6 | 18.5 / 27.6 / 27.6 ms | 6.1 ms | 1 586 |
+| `notepad.exe` | 11 | 23.3 / 32.8 / 32.8 ms | 7.2 ms | 25 |
+| `system32 dll` | 12 | 21.9 / 30.5 / 30.5 ms | 6.9 ms | 0 |
+| `*.mp3` | 5 | 18.6 / 65.4 / 65.4 ms | 37.3 ms (`*` alone matches everything) | 79 |
+| `windows\fonts` | 13 | 27.9 / 33.9 / 33.9 ms | 9.9 ms | 609 |
+| `config\|setup` | 12 | 22.8 / 32.7 / 32.7 ms | 8.9 ms | 10 879 |
+| `photo !jpg` | 10 | 22.1 / 29.6 / 29.6 ms | 6.2 ms | 1 298 |
+| `readme` | 6 | 24.8 / 33.4 / 33.4 ms | 7.1 ms | 4 038 |
+| `invoice` | 7 | 23.3 / 28.9 / 28.9 ms | 7.3 ms | 29 |
+| `regex:^read.*\.md$` | 18 | 27.2 / 40.8 / 40.8 ms | 17.4 ms | 3 573 |
+| **All 100 keystrokes** | 100 | **23.4 / 34.0 / 65.4 ms** (mean 24.0) | | |
+
+- Keystroke-to-paint is measured from the input event to the animation frame after the visible rows were rendered. The engine's part (search plus sort) is usually under 10 ms; the rest is the IPC round trips (`search`, then `get_rows`), React rendering and waiting for the next 60 Hz frame (up to 16.7 ms). 62 of 100 keys were refinements of the previous results.
+- Scrolling over all 1 304 668 rows: steady (20 rows per frame) 300 frames, p50 16.7 ms, p95 16.8 ms, max 17.5 ms, 1 frame over 17 ms, no frame drawn with placeholder rows; jumps to far positions every frame: 120 frames, p95 16.9 ms, 6 over 17 ms, 1 frame with placeholders. Every frame met the 60 Hz display's refresh; the 120 fps target needs a 120 Hz display to measure.
+- Memory with the window open after the benchmark: `GlassFinder.exe` working set 125 MB, private 105 MB (index 93 MB of it: store plus sort data for 1.3M entries). WebView2: 6 processes, 559 MB working set summed (shared pages counted in each process) and 362 MB private. That is well above the 80–120 MB ARCHITECTURE 3.4 expected; to be investigated with M2.4 (hidden window, releasing the WebView).
+
+**Not verified here**
+
+- Installing on this PC: the setup and `install.ps1` were built and parse-checked, but a test install (which would write the Run key and Start menu entries) was not run from this session; launching from the Start menu, the autostart entry and uninstalling are therefore untested.
+- The tray menu, the global hotkey, single-instance forwarding, open, open path and copy were not exercised by hand (the benchmark covers search, sorting and scrolling only).
+- The GitHub Actions run, including the new `ui` job, and the Linux tests (only clippy for the Linux target ran locally).
+
+**Notes**
+
+- The index is not saved and does not follow changes after the crawl (M1.6, M1.7): every start crawls again (about 8–10 s warm, 40 s or more after a reboot, searchable while it runs), and **Rebuild index** picks up changes.
+- Escape hides the window when the search box is empty (and clears it otherwise).
+- The crawler uses 2 × CPUs threads; on this NVMe disk 12 threads were slightly faster warm, while the cold case benefits from more outstanding I/O. Not tuned further.

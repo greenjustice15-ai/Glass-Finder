@@ -62,7 +62,7 @@ The engine is a library. It has no UI code and no Tauri dependency. The query mo
 | `index::snapshot` | Save and load the on-disk snapshot (3.5) |
 | `index::tree` | Parent links, lazy children index (CSR), folder sizes, child counts, depth |
 | `ntfs` | Pure parsers: MFT FILE records (fixups, `$STANDARD_INFORMATION`, `$FILE_NAME`, `$DATA`, `$ATTRIBUTE_LIST`), USN_RECORD_V2/V3. Tested against recorded fixtures, no live volume needed |
-| `source` | `Source` trait plus implementations: `ServiceNtfs` (via the service), `DirectNtfs` (when elevated), `Crawler` (FindFirstFileExW, parallel), `FileList` (EFU) |
+| `source` | `Source` trait plus implementations: `ServiceNtfs` (via the service), `DirectNtfs` (when elevated), `Crawler` (FindFirstFileExW, parallel), `FileList` (EFU) (Phase 2: `source::crawler`, a function over `std::fs` rather than a trait implementation yet) |
 | `watch` | Change application: USN batches from the service, ReadDirectoryChangesW for crawled roots, scheduled rescans |
 | `query::lex`, `query::parse` | Everything grammar to AST (precedence options, modifiers, functions, entities, macros) |
 | `query::plan` | Normalise, expand macros and filters, attach cost estimates, reorder (unless `no-reorder:`), detect refinement |
@@ -71,7 +71,7 @@ The engine is a library. It has no UI code and no Tauri dependency. The query mo
 | `query::func` | Function registry generated from the property catalog: name, aliases, value type, comparator, cost class |
 | `query::value` | Size, date, duration, attribute and number literal parsing, precision ranges, `unknown`, `;` lists |
 | `sort` | Fast-sort rank columns, delta merge, radix sort of result ids, secondary and tertiary keys |
-| `results` | Result sets, windowed row fetch, highlighting, live patching when the index changes |
+| `results` | Result sets, windowed row fetch, highlighting, live patching when the index changes (Phase 2: `results::SortIndex` and `SortedResults` with name, path, size and date sorts and `rows(start, count)`, interim until `sort` exists) |
 | `props` | Property catalog (generated from `Everything3.h`, MIT, credited), gatherers, property index (Phase 3 and 5) |
 | `efu` | EFU read and write; CSV, TXT, TSV, JSON, M3U, M3U8 export |
 | `history` | Search history and run history (CSV files compatible with Everything's) |
@@ -220,12 +220,33 @@ Path safety for every server: a request path is resolved against the index (it m
 - The native Explorer context menu (`IContextMenu`, including shell extensions) is shown with Win32 `TrackPopupMenuEx` at the cursor and merged with Glass Finder's items.
 - Tray icon, global hotkeys (`RegisterHotKey`; optional double-Ctrl through a low-level keyboard hook), single-instance forwarding of command lines, multiple windows, per-monitor DPI v2.
 
+#### Decisions made in Phase 2
+
+Code: `src-tauri` (package `glass-finder`, binary `GlassFinder`). Phase 2 came before M1.4 to M1.8, so the app indexes with the folder crawler (`gf_engine::source::crawler`) at every start and sorts with the interim `gf_engine::results` (name and path orders, no rank delta).
+
+- **Core and shell are separate.** `core.rs` holds the index, searches, views and indexing and has no Tauri dependency, so it builds and is tested on Linux; `app.rs` (Windows only) is the thin Tauri layer. Tauri and its plugins are `cfg(windows)` dependencies.
+- **Immutable index, swapped whole.** Without live updates (M1.6) the store never changes in place: indexing builds a new `Store` plus `SortIndex` and swaps an `Arc`. Searches in flight finish on the old one. During the first crawl, partial stores (from a clone of the builder) are swapped in at growing intervals, so search works within a second of starting.
+- **Views by id.** A finished search becomes a view with a new id; `get_rows(view_id, start, count)` reads that view only and answers `stale` for any other. The UI accepts only replies with a larger view id for the request it currently shows, so out-of-order replies cannot show wrong rows. After an index swap the shell re-runs the last request and sends `results_changed`.
+- **Search on the blocking pool.** `search` is an async command that runs the engine call with `spawn_blocking`; searches are serialised by one lock, and each one first bumps the `SearchEpoch` so the one still running stops at its next chunk.
+- **The window is created in code**, hidden until the UI reports ready (no white flash), with its WebView2 data under `%LOCALAPPDATA%\GlassFinder\WebView2`. Native decorations stay for now; the frameless glass window is Phase 4.
+- **Release builds embed the UI** through the `custom-protocol` feature; debug builds load the Vite dev server, so `cargo clippy` and `cargo test` never need `ui/dist`. `tauri-build` embeds the icon, version information and manifest (instead of `gf-build`, whose resources would clash).
+- **Hotkey and single instance** use `tauri-plugin-global-shortcut` and `tauri-plugin-single-instance`. The hotkey is registered after start-up; if another program owns it, the app runs without it and says so.
+
 ## 9. Frontend (`ui`)
 
 - React 19, TypeScript strict, Vite, Zustand for state, Tailwind v4 with CSS variables for tokens, Motion (Framer Motion) for springs, honouring reduced motion.
 - **Results list**: a custom fixed-row-height virtualizer (row height 36 or 44, or the classic dense table). The list keeps a cache of row windows keyed by result epoch and index, requests missing windows with a short debounce, and draws placeholders meanwhile. `backdrop-filter` is used only on a few large surfaces, never per row.
 - **Design system**: tokens and components (buttons, pills, toggles, sliders, menus, dialogs, tabs, toasts, empty states) on a hidden `/#/design` route, in dark and light, with Playwright screenshot tests per component.
 - **Remote mode**: the same bundle served by the remote API, talking to `/api/v1` instead of Tauri commands through a small transport interface.
+
+#### Decisions made in Phase 2
+
+Code: `ui/src` (`api.ts`, `store.ts`, `rowCache.ts`, `virtual.ts`, `components/`). Motion and the design system are Phase 4.
+
+- **Row height 22 px** (Everything's dense table). The scrollable height is capped at 8 million pixels and scroll positions are scaled onto the full list, because Chromium caps an element's height (about 33.5 million pixels, under 1.6 million rows at 22 px). Rows are drawn in a sticky viewport inside the spacer.
+- **Row-window cache**: blocks of 128 rows per view, the visible blocks requested first plus one block on each side, at most 96 blocks kept (the farthest from the visible ones dropped). When the index changes under the same search, the old rows stay on screen until their block is refetched, so the list does not flicker during indexing.
+- **Every keystroke searches**; there is no debounce, because the shell cancels the previous search and the engine refines. Replies to older requests are dropped by a sequence number.
+- **Measurements built in**: the status bar shows keystroke-to-paint latency (last, p50, p95), and `--benchmark=<file>` runs a fixed typing and scrolling script inside the window and writes JSON (PROGRESS.md, Phase 2).
 
 ## 10. Configuration and data
 
@@ -264,8 +285,8 @@ Path safety for every server: a request path is resolved against the index (it m
   testkit/       synthetic trees, golden-file harness, Everything oracle client (added, X-1)
   build/         build-script helper: icon, version info, manifest for the .exe files
   winapp/        Windows desktop helpers shared by the executables
-/src-tauri       desktop shell
-/ui              React app
+/src-tauri       desktop shell: GlassFinder.exe (core.rs engine side, app.rs Tauri, cli.rs switches)
+/ui              React app (Vite; npm project, not a Cargo member)
 /cli             gf.exe
 /assets/icon     glassfinder.svg (source), .ico and .png built by build-icon.ps1
 /installer       Inno Setup script and build-installer.ps1 (interim setup until M6.2)
