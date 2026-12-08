@@ -265,6 +265,7 @@ impl Store {
 
     /// Recomputes every folder size from the file sizes in one pass.
     pub fn recompute_folder_sizes(&mut self) {
+        self.touch();
         if self.meta.size.is_none() {
             return;
         }

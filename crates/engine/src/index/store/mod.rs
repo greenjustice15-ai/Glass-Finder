@@ -275,6 +275,8 @@ pub struct Store {
     /// Live entries whose parent id is larger than their own id.
     pub(crate) parent_order_breaks: usize,
     pub(crate) children: Option<ChildIndex>,
+    /// Content version, unique in the process (see [`Store::generation`]).
+    pub(crate) generation: u64,
 }
 
 impl Default for Store {
@@ -300,6 +302,7 @@ impl Store {
             dead_name_bytes: 0,
             parent_order_breaks: 0,
             children: Some(ChildIndex::empty()),
+            generation: next_generation(),
         }
     }
 
@@ -513,6 +516,20 @@ impl Store {
     }
 
     /// Releases spare vector capacity.
+    /// A number that changes whenever the store's content changes. Each
+    /// mutation takes a fresh value from a process-wide counter, so two stores
+    /// share a generation only if one is an unchanged clone of the other. A
+    /// search uses it to tell whether an earlier result set still describes
+    /// this store (refinement, `query::Searcher`).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Marks the content as changed (see [`Store::generation`]).
+    pub(crate) fn touch(&mut self) {
+        self.generation = next_generation();
+    }
+
     pub fn shrink_to_fit(&mut self) {
         self.name_offsets.shrink_to_fit();
         self.name_pool.shrink_to_fit();
@@ -527,6 +544,7 @@ impl Store {
 
     /// Adds a volume root (a folder with no parent), for example `C:`.
     pub fn insert_root(&mut self, name: Name<'_>, meta: &Meta) -> Result<EntryId, StoreError> {
+        self.touch();
         let id = self.push_entry(NO_PARENT, name, flags::FOLDER | flags::ROOT, meta)?;
         self.roots.push(id.0);
         Ok(id)
@@ -541,6 +559,7 @@ impl Store {
         kind: Kind,
         meta: &Meta,
     ) -> Result<EntryId, StoreError> {
+        self.touch();
         self.check_live(parent)?;
         if !self.is_folder(parent) {
             return Err(StoreError::NotAFolder(parent));
@@ -604,6 +623,7 @@ impl Store {
     /// Renames an entry. The new name goes to the end of the pool (see the
     /// module docs on name order).
     pub fn rename(&mut self, id: EntryId, name: Name<'_>) -> Result<(), StoreError> {
+        self.touch();
         self.check_live(id)?;
         let old_offset = self.name_offsets[id.index()] as usize;
         let old_len = pool_slot_len(&self.name_pool, old_offset);
@@ -623,6 +643,7 @@ impl Store {
     /// Moves an entry (and its subtree) under another live folder. Breaks the
     /// parent order when the new parent's id is larger than the entry's.
     pub fn move_entry(&mut self, id: EntryId, new_parent: EntryId) -> Result<(), StoreError> {
+        self.touch();
         self.check_live(id)?;
         self.check_live(new_parent)?;
         if self.is_root(id) {
@@ -665,6 +686,7 @@ impl Store {
 
     /// Sets a file's size and updates the folder sizes above it.
     pub fn set_size(&mut self, id: EntryId, size: u64) -> Result<(), StoreError> {
+        self.touch();
         self.check_live(id)?;
         if self.is_folder(id) {
             return Err(StoreError::IsAFolder(id));
@@ -680,6 +702,7 @@ impl Store {
 
     /// Sets the date modified (dropped if the column is not indexed).
     pub fn set_date_modified(&mut self, id: EntryId, value: u64) -> Result<(), StoreError> {
+        self.touch();
         self.check_live(id)?;
         if let Some(c) = &mut self.meta.date_modified {
             c[id.index()] = value;
@@ -689,6 +712,7 @@ impl Store {
 
     /// Sets the date created (dropped if the column is not indexed).
     pub fn set_date_created(&mut self, id: EntryId, value: u64) -> Result<(), StoreError> {
+        self.touch();
         self.check_live(id)?;
         if let Some(c) = &mut self.meta.date_created {
             c[id.index()] = value;
@@ -698,6 +722,7 @@ impl Store {
 
     /// Sets the date accessed (dropped if the column is not indexed).
     pub fn set_date_accessed(&mut self, id: EntryId, value: u64) -> Result<(), StoreError> {
+        self.touch();
         self.check_live(id)?;
         if let Some(c) = &mut self.meta.date_accessed {
             c[id.index()] = value;
@@ -707,6 +732,7 @@ impl Store {
 
     /// Sets the attributes (dropped if the column is not indexed).
     pub fn set_attributes(&mut self, id: EntryId, value: u32) -> Result<(), StoreError> {
+        self.touch();
         self.check_live(id)?;
         if let Some(c) = &mut self.meta.attributes {
             c[id.index()] = value;
@@ -716,6 +742,7 @@ impl Store {
 
     /// Clears the reconstructed flag (a file list now names the folder itself).
     pub fn clear_reconstructed(&mut self, id: EntryId) -> Result<(), StoreError> {
+        self.touch();
         self.check_live(id)?;
         self.flags[id.index()] &= !flags::RECONSTRUCTED;
         Ok(())
@@ -726,6 +753,7 @@ impl Store {
     /// [`delete_subtree`](Store::delete_subtree). Builds the children index if
     /// it is not built.
     pub fn delete(&mut self, id: EntryId) -> Result<(), StoreError> {
+        self.touch();
         self.check_live(id)?;
         if self.is_folder(id) {
             self.ensure_children();
@@ -742,6 +770,7 @@ impl Store {
     /// Tombstones an entry and everything below it; returns how many entries
     /// were deleted. Builds the children index if it is not built.
     pub fn delete_subtree(&mut self, id: EntryId) -> Result<usize, StoreError> {
+        self.touch();
         self.check_live(id)?;
         self.ensure_children();
         let contribution = self.size_contribution(id);
@@ -779,6 +808,7 @@ impl Store {
     /// order (parents before children, siblings adjacent, names in id order
     /// with no dead space). Returns the old-to-new id map.
     pub fn compact(&mut self) -> IdMap {
+        self.touch();
         self.ensure_children();
         let order = crate::index::tree::bfs_order(&self.roots, |p, out| {
             if let Some(c) = self.children(EntryId(p)) {
@@ -905,6 +935,13 @@ impl fmt::Debug for Store {
             .field("parent_order_intact", &self.parent_order_intact())
             .finish()
     }
+}
+
+/// Next value of the process-wide generation counter.
+pub(crate) fn next_generation() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 fn known(v: u64) -> Option<u64> {
