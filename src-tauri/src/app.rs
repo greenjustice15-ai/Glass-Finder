@@ -10,6 +10,7 @@
 
 use crate::cli::{Benchmark, Launch};
 use crate::core::{Core, IndexStatus, Notice, RowsReply, SearchReply, SearchRequest};
+use gf_engine::index::snapshot;
 use gf_engine::source::crawler::CrawlRoot;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -186,7 +187,7 @@ fn toggle_main(app: &AppHandle) {
     }
 }
 
-fn start_indexing(app: &AppHandle, partials: bool) {
+fn start_indexing(app: &AppHandle, first: bool) {
     let state = app.state::<AppState>();
     let roots: Vec<CrawlRoot> = gf_winapp::fixed_drives()
         .into_iter()
@@ -195,7 +196,7 @@ fn start_indexing(app: &AppHandle, partials: bool) {
     let handle = app.clone();
     state
         .core
-        .start_indexing(roots, partials, move |notice| match notice {
+        .start_indexing(roots, first, move |notice| match notice {
             Notice::ResultsChanged(reply) => {
                 let _ = handle.emit("results_changed", reply);
             }
@@ -206,10 +207,20 @@ fn start_indexing(app: &AppHandle, partials: bool) {
 }
 
 /// `%LOCALAPPDATA%\GlassFinder\WebView2`: the WebView's own data folder, next
-/// to where the index will live (ARCHITECTURE 10).
+/// to the saved index (ARCHITECTURE 10).
 fn webview_data_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join("GlassFinder").join("WebView2"))
+    Some(data_dir()?.join("WebView2"))
+}
+
+/// `%LOCALAPPDATA%\GlassFinder`: the app's data folder.
+fn data_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("GlassFinder"))
+}
+
+/// `%LOCALAPPDATA%\GlassFinder\Default\Index.gfdb`: the saved index of the
+/// default instance (ARCHITECTURE 3.5; named instances get their own folder).
+fn snapshot_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("Default").join(snapshot::FILE_NAME))
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -268,7 +279,7 @@ pub fn run() {
                 .build(),
         )
         .manage(AppState {
-            core: Arc::new(Core::new()),
+            core: Arc::new(snapshot_path().map_or_else(Core::new, Core::with_snapshot)),
             start_hidden: launch.start_hidden,
             benchmark: launch.benchmark,
             shown_once: AtomicBool::new(false),

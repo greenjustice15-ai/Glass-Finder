@@ -54,6 +54,11 @@ export interface IndexStatus {
   indexBytes: number;
   workingSet: number | null;
   privateBytes: number | null;
+  /** The index shown was loaded from the one saved at this time (ms since
+   * 1970) and the running crawl has not replaced it yet. */
+  snapshotSavedMs: number | null;
+  /** How long loading the saved index took. */
+  snapshotLoadMs: number | null;
 }
 
 export interface AppInfo {

@@ -1,4 +1,4 @@
-import { formatCount, formatMegabytes, formatSeconds } from "../format";
+import { formatCount, formatDate, formatMegabytes, formatSeconds } from "../format";
 import { api } from "../api";
 import { useUi } from "../store";
 
@@ -6,6 +6,15 @@ function IndexText() {
   const status = useUi((s) => s.status);
   if (!status) return <span>Starting…</span>;
   const roots = status.roots.join(" ");
+  if (status.state === "indexing" && status.snapshotSavedMs !== null) {
+    const loaded = status.snapshotLoadMs !== null ? `, loaded in ${status.snapshotLoadMs} ms` : "";
+    return (
+      <span title={`Saved index from ${formatDate(status.snapshotSavedMs)}${loaded}`}>
+        {formatCount(status.indexed)} files and folders from the saved index · updating {roots} …{" "}
+        {formatCount(status.found)} found ({formatSeconds(status.elapsedMs)})
+      </span>
+    );
+  }
   if (status.state === "indexing") {
     const searchable = status.indexed > 0 ? `, ${formatCount(status.indexed)} searchable` : "";
     return (

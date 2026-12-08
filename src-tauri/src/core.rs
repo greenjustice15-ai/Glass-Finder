@@ -14,15 +14,20 @@
 //! - After the index changes (a partial store during the first crawl, the
 //!   finished crawl, a rebuild) the last search runs again on the new index
 //!   and the shell sends the reply as `results_changed`.
+//! - With a snapshot path, the first indexing loads the saved index (M1.7)
+//!   and installs it before crawling; the crawl then refreshes it in the
+//!   background and every finished crawl is saved again.
 
+use gf_engine::index::snapshot::{self, VolumeRecord};
 use gf_engine::index::store::{EntryId, Store};
 use gf_engine::query::{Query, SearchEpoch, SearchOptions, SearchOutcome, Searcher};
 use gf_engine::results::{Row, SortColumn, SortIndex, SortedResults};
 use gf_engine::source::crawler::{CrawlOptions, CrawlProgress, CrawlRoot, crawl};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// FILETIME of 1970-01-01 (100 ns ticks since 1601).
 const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
@@ -36,6 +41,9 @@ pub struct Index {
     pub sort: SortIndex,
     /// True while the crawl that produced it is still running.
     pub partial: bool,
+    /// When it was saved (milliseconds since 1970), if it was loaded from the
+    /// snapshot rather than crawled in this run.
+    pub saved_ms: Option<i64>,
 }
 
 /// A sorted search result the UI reads rows from.
@@ -195,6 +203,11 @@ pub struct IndexStatus {
     pub working_set: Option<u64>,
     /// This process's private bytes, if known.
     pub private_bytes: Option<u64>,
+    /// The searchable index was loaded from the snapshot saved at this time
+    /// (milliseconds since 1970) and the crawl has not replaced it yet.
+    pub snapshot_saved_ms: Option<i64>,
+    /// How long loading the snapshot took, if it was loaded.
+    pub snapshot_load_ms: Option<u64>,
 }
 
 /// Something the shell should pass on to the UI.
@@ -216,6 +229,7 @@ struct Crawling {
     progress: Arc<CrawlProgress>,
     cancel: Arc<AtomicBool>,
     roots: Vec<String>,
+    snapshot_load: Option<Duration>,
 }
 
 #[derive(Debug, Default)]
@@ -233,6 +247,10 @@ pub struct Core {
     view: RwLock<Option<Arc<View>>>,
     next_view: AtomicU64,
     crawling: Mutex<Crawling>,
+    /// Serialises saves: two threads must not write the same temporary file.
+    saving: Mutex<()>,
+    /// Where the index is saved; `None` keeps it in memory only.
+    snapshot: Option<PathBuf>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -243,6 +261,15 @@ impl Core {
     /// An empty core: no index, no view.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty core that loads its first index from, and saves every
+    /// finished crawl to, the snapshot at `path`.
+    pub fn with_snapshot(path: PathBuf) -> Self {
+        Self {
+            snapshot: Some(path),
+            ..Self::default()
+        }
     }
 
     /// The current index, if any.
@@ -369,12 +396,75 @@ impl Core {
     /// Makes `store` the searchable index.
     pub fn install(&self, store: Store, partial: bool) {
         let sort = SortIndex::build(&store);
-        let index = Arc::new(Index {
+        self.install_index(Index {
             store,
             sort,
             partial,
+            saved_ms: None,
         });
-        *self.index.write().unwrap_or_else(PoisonError::into_inner) = Some(index);
+    }
+
+    fn install_index(&self, index: Index) {
+        *self.index.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(index));
+    }
+
+    /// Loads the snapshot (or its backup) and installs it. False when there
+    /// is no snapshot path or nothing loadable; the reason goes to stderr.
+    pub fn restore(&self) -> bool {
+        let Some(path) = &self.snapshot else {
+            return false;
+        };
+        let start = Instant::now();
+        match snapshot::load_or_backup(path) {
+            Ok((snap, _from_backup)) => {
+                let sort = snap.sort.unwrap_or_else(|| SortIndex::build(&snap.store));
+                lock(&self.crawling).snapshot_load = Some(start.elapsed());
+                self.install_index(Index {
+                    store: snap.store,
+                    sort,
+                    partial: false,
+                    saved_ms: Some(filetime_to_unix_ms(snap.saved)),
+                });
+                true
+            }
+            Err(e) => {
+                eprintln!(
+                    "Glass Finder: no saved index loaded ({}): {e}",
+                    path.display()
+                );
+                false
+            }
+        }
+    }
+
+    /// Saves the current index to the snapshot path, if there is one and the
+    /// index is a finished crawl. Returns the file size.
+    pub fn save(&self, roots: &[CrawlRoot]) -> Option<u64> {
+        let path = self.snapshot.as_ref()?;
+        let index = self
+            .index()
+            .filter(|i| !i.partial && i.saved_ms.is_none())?;
+        let now = gf_engine::source::crawler::filetime(SystemTime::now());
+        let volumes: Vec<VolumeRecord> = roots
+            .iter()
+            .map(|r| VolumeRecord {
+                name: r.name.clone(),
+                path: r.path.to_string_lossy().into_owned(),
+                last_scan: now,
+                ..VolumeRecord::default()
+            })
+            .collect();
+        let _one_at_a_time = lock(&self.saving);
+        match snapshot::save(path, &index.store, Some(&index.sort), &volumes) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                eprintln!(
+                    "Glass Finder: saving the index to {} failed: {e}",
+                    path.display()
+                );
+                None
+            }
+        }
     }
 
     /// The indexing state.
@@ -407,6 +497,8 @@ impl Core {
             }),
             working_set: memory.map(|m| m.0),
             private_bytes: memory.map(|m| m.1),
+            snapshot_saved_ms: index.as_ref().and_then(|i| i.saved_ms),
+            snapshot_load_ms: c.snapshot_load.map(|d| d.as_millis() as u64),
         }
     }
 
@@ -415,14 +507,15 @@ impl Core {
         lock(&self.crawling).running
     }
 
-    /// Crawls `roots` on a thread of its own and installs the result,
-    /// cancelling a crawl still running. With `partials`, stores of what was
-    /// found so far are installed while it runs (for the first index, when
-    /// there is nothing to search yet). `notify` hears about every change.
+    /// Crawls `roots` on a thread of its own, installs the result and saves
+    /// it, cancelling a crawl still running. With `first`, the index the app
+    /// starts with: the snapshot is loaded and installed before the crawl, and
+    /// when there is none, stores of what was found so far are installed
+    /// while the crawl runs. `notify` hears about every change.
     pub fn start_indexing(
         self: &Arc<Self>,
         roots: Vec<CrawlRoot>,
-        partials: bool,
+        first: bool,
         notify: impl Fn(Notice) + Send + 'static,
     ) {
         let (id, progress, cancel) = {
@@ -441,6 +534,11 @@ impl Core {
         std::thread::Builder::new()
             .name("gf-indexer".into())
             .spawn(move || {
+                let restored = first && core.restore();
+                if restored {
+                    core.announce(&notify);
+                }
+                let partials = first && !restored;
                 let options = CrawlOptions {
                     partial_every: partials.then_some(Duration::from_millis(750)),
                     ..CrawlOptions::default()
@@ -462,6 +560,7 @@ impl Core {
                         c.elapsed = done.elapsed;
                     }
                     core.announce(&notify);
+                    core.save(&roots);
                 }
             })
             .expect("start the indexing thread");
@@ -586,6 +685,69 @@ mod tests {
         assert_eq!(all.count, 8);
         assert_eq!(core.full_path(all.view_id, 0).unwrap(), "T:\\");
         assert_eq!(core.full_path(all.view_id, 99), None);
+    }
+
+    #[test]
+    fn saves_each_crawl_and_starts_from_the_saved_index() {
+        let dir = TempDir::new("snapshot");
+        let file =
+            std::env::temp_dir().join(format!("gf-app-snapshot-{}.gfdb", std::process::id()));
+        let backup = gf_engine::index::snapshot::backup_path(&file);
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&backup);
+        let roots = || {
+            vec![CrawlRoot {
+                path: dir.0.clone(),
+                name: "T:".into(),
+            }]
+        };
+        let run = |core: &Arc<Core>, first: bool| {
+            let (tx, rx) = mpsc::channel();
+            core.start_indexing(roots(), first, move |n| {
+                if let Notice::Status(s) = n
+                    && s.state == "ready"
+                {
+                    let _ = tx.send(());
+                }
+            });
+            rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        };
+
+        // No saved index yet: the first start crawls, then saves.
+        let core = Arc::new(Core::with_snapshot(file.clone()));
+        run(&core, true);
+        assert_eq!(core.status().snapshot_saved_ms, None);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !file.exists() {
+            assert!(Instant::now() < deadline, "snapshot not saved");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // The next start shows the saved index at once.
+        let core = Core::with_snapshot(file.clone());
+        assert!(core.restore());
+        let s = core.status();
+        assert_eq!(s.indexed, 8);
+        assert!(s.snapshot_saved_ms.unwrap() > 1_600_000_000_000);
+        assert!(s.snapshot_load_ms.is_some());
+        assert_eq!(
+            core.search(&request("report", SortKey::Name, false)).count,
+            3
+        );
+        // Nothing new to save until a crawl replaces it.
+        assert_eq!(core.save(&roots()), None);
+        let core = Arc::new(core);
+        run(&core, false);
+        assert_eq!(core.status().snapshot_saved_ms, None);
+        assert!(core.save(&roots()).is_some());
+        assert!(backup.exists());
+
+        assert!(!Core::new().restore());
+        std::fs::write(&file, b"damaged").unwrap();
+        std::fs::write(&backup, b"damaged").unwrap();
+        assert!(!Core::with_snapshot(file.clone()).restore());
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&backup);
     }
 
     #[test]

@@ -213,6 +213,11 @@ param(
             Write-Step "Removing the window's WebView data in $webView"
             Remove-Item -Recurse -Force $webView
         }
+        $index = Join-Path $dataDir 'Default'
+        if (Test-Path $index) {
+            Write-Step "Removing the saved index in $index"
+            Remove-Item -Recurse -Force $index
+        }
         if (Test-Path $ManagedSource) {
             Write-Step "Removing the downloaded source in $ManagedSource"
             Remove-Item -Recurse -Force $ManagedSource

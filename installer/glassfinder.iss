@@ -103,8 +103,9 @@ Filename: "{app}\GlassFinder.exe"; Description: "{cm:LaunchApp}"; Flags: nowait 
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM GlassFinder.exe"; Flags: runhidden; RunOnceId: "StopGlassFinder"
 
 [UninstallDelete]
-; The WebView's data folder (the index is not saved to disk yet).
+; The WebView's data folder and the saved index.
 Type: filesandordirs; Name: "{localappdata}\GlassFinder\WebView2"
+Type: filesandordirs; Name: "{localappdata}\GlassFinder\Default"
 Type: dirifempty; Name: "{localappdata}\GlassFinder"
 
 [Code]
