@@ -48,7 +48,9 @@ pub struct BuildReport {
 /// level by level, every parent id smaller than its children's ids and each
 /// folder's children adjacent, in the order they were added. Names sit in the
 /// pool in id order, and folder sizes are computed.
-#[derive(Debug)]
+///
+/// Cloning is how a crawl builds a partial store while it keeps adding.
+#[derive(Clone, Debug)]
 pub struct StoreBuilder {
     config: ColumnConfig,
     keys: Vec<u64>,

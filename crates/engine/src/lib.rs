@@ -19,6 +19,7 @@
 pub mod efu;
 pub mod index;
 pub mod query;
+pub mod source;
 
 #[cfg(test)]
 mod tests {
