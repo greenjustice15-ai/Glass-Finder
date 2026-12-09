@@ -43,6 +43,10 @@ const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
 /// How often live changes are published at most.
 const PUBLISH_EVERY: Duration = Duration::from_secs(1);
 
+/// Live changes wait while the user typed a search more recently than this,
+/// so publishing (a sort of the whole index) does not slow typing down.
+const QUIET_AFTER_TYPING: Duration = Duration::from_millis(1500);
+
 /// Where a scan left a volume's journal: following from here gives every
 /// change since the scan began.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,6 +117,10 @@ struct Live {
     maps: Vec<VolumeMap>,
     /// Changed since it was last published.
     dirty: bool,
+    /// Entries were added, deleted, renamed or moved since then.
+    structural: bool,
+    /// Sort data of the last published copy.
+    sort: Option<SortIndex>,
     /// Volumes still followed.
     following: usize,
     /// What the changes did so far.
@@ -366,6 +374,8 @@ pub struct Core {
     source: Option<Arc<dyn VolumeSource>>,
     /// The writable index followed live, if any.
     live: Mutex<Option<Live>>,
+    /// When the UI last asked for a search (not counting reruns).
+    last_typed: Mutex<Option<Instant>>,
 }
 
 impl std::fmt::Debug for dyn VolumeSource {
@@ -420,6 +430,11 @@ impl Core {
     /// for the search; call it off the UI thread. Cancels the search still
     /// running, if any.
     pub fn search(&self, request: &SearchRequest) -> SearchReply {
+        *lock(&self.last_typed) = Some(Instant::now());
+        self.run_search(request)
+    }
+
+    fn run_search(&self, request: &SearchRequest) -> SearchReply {
         self.epoch.cancel_all();
         let token = self.epoch.begin();
         let mut session = lock(&self.session);
@@ -482,7 +497,7 @@ impl Core {
     /// Runs the last search again (after the index changed).
     pub fn rerun(&self) -> Option<SearchReply> {
         let last = lock(&self.session).last.clone()?;
-        Some(self.search(&last))
+        Some(self.run_search(&last))
     }
 
     /// Up to `count` rows of view `view_id` from row `start`.
@@ -774,7 +789,13 @@ impl Core {
         if !self.is_current(id) {
             return true;
         }
-        self.install(built.store.clone(), false);
+        let sort = SortIndex::build(&built.store);
+        self.install_index(Index {
+            store: built.store.clone(),
+            sort: sort.clone(),
+            partial: false,
+            saved_ms: None,
+        });
         self.finish_run(start.elapsed(), true);
         let now = gf_engine::source::crawler::filetime(SystemTime::now());
         let volumes: Vec<VolumeRecord> = roots
@@ -802,6 +823,8 @@ impl Core {
             store: built.store,
             maps: built.maps,
             dirty: false,
+            structural: false,
+            sort: Some(sort),
             following: followed.len(),
             stats: ApplyStats::default(),
         });
@@ -848,6 +871,7 @@ impl Core {
                         l.maps[volume].apply(&mut l.store, c, &mut stats);
                     }
                     l.dirty |= stats.changed();
+                    l.structural |= stats.inserted + stats.renamed + stats.moved + stats.deleted > 0;
                     add_stats(&mut l.stats, &stats);
                     true
                 });
@@ -890,9 +914,13 @@ impl Core {
         let spawned = std::thread::Builder::new()
             .name("gf-publish".into())
             .spawn(move || {
+                let mut wait = PUBLISH_EVERY;
                 loop {
-                    std::thread::sleep(PUBLISH_EVERY);
-                    let store = {
+                    std::thread::sleep(wait);
+                    let typing =
+                        lock(&core.last_typed).is_some_and(|t| t.elapsed() < QUIET_AFTER_TYPING);
+                    let started = Instant::now();
+                    let (store, sort) = {
                         let mut live = lock(&core.live);
                         let Some(l) = live.as_mut().filter(|l| l.id == id) else {
                             return;
@@ -903,22 +931,46 @@ impl Core {
                             }
                             continue;
                         }
+                        if typing {
+                            continue;
+                        }
                         l.dirty = false;
+                        // Only sizes, dates or attributes changed: the name
+                        // and path order still hold.
+                        let sort = if l.structural {
+                            None
+                        } else {
+                            l.sort.as_ref().and_then(|s| s.carried_over(&l.store))
+                        };
+                        l.structural = false;
                         // Reclaim deleted ids once they are an eighth of all.
                         let dead = l.store.len() - l.store.live_count();
-                        if dead > 1024 && dead * 8 > l.store.len() {
+                        if sort.is_none() && dead > 1024 && dead * 8 > l.store.len() {
                             let ids = l.store.compact();
                             for m in &mut l.maps {
                                 m.remap(&ids);
                             }
                         }
-                        l.store.clone()
+                        (l.store.clone(), sort)
                     };
+                    let sort = sort.unwrap_or_else(|| SortIndex::build(&store));
+                    if let Some(l) = lock(&core.live).as_mut().filter(|l| l.id == id) {
+                        // Still valid if the writer changed meanwhile: then
+                        // it is dirty and checked again next time.
+                        l.sort = Some(sort.clone());
+                    }
                     if !core.is_current(id) {
                         return;
                     }
-                    core.install(store, false);
+                    core.install_index(Index {
+                        store,
+                        sort,
+                        partial: false,
+                        saved_ms: None,
+                    });
                     core.announce(&*notify);
+                    // Publishing at most a fifth of the time.
+                    wait = PUBLISH_EVERY.max(started.elapsed() * 4);
                 }
             });
         if let Err(e) = spawned {
@@ -1295,7 +1347,8 @@ mod tests {
         ])
         .unwrap();
         wait_for(&core, "the changes", |s| s.live_changes == 3);
-        // Published within a second or so.
+        // Published within a second or so of the last search (searching
+        // counts as typing, which holds publishing back).
         let start = Instant::now();
         while names(&core, "report") != ["old-report.pdf", "report-2027.pdf"] {
             assert!(
@@ -1303,7 +1356,7 @@ mod tests {
                 "{:?}",
                 names(&core, "report")
             );
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(QUIET_AFTER_TYPING + PUBLISH_EVERY);
         }
         assert!(names(&core, "notes").is_empty());
         assert_eq!(core.status().indexed, 4);

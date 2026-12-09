@@ -156,6 +156,20 @@ impl SortIndex {
         })
     }
 
+    /// This sort data for `store`, a changed copy of the store it was built
+    /// for in which only sizes, dates and attributes changed: no entry was
+    /// added, deleted, renamed or moved, so name and path order still hold
+    /// (size and date order are computed per call). `None` when the entry
+    /// counts show that more changed. The caller vouches for the rest.
+    pub fn carried_over(&self, store: &Store) -> Option<Self> {
+        (self.universe == store.len() && self.name_order.len() == store.live_count()).then(|| {
+            Self {
+                generation: store.generation(),
+                ..self.clone()
+            }
+        })
+    }
+
     /// True if this sort data was built for exactly this store content.
     pub fn is_current(&self, store: &Store) -> bool {
         self.generation == store.generation() && self.universe == store.len()
@@ -523,5 +537,32 @@ mod tests {
         );
         assert_eq!(cmp_names(b"ABC", b"abc"), Ordering::Less);
         assert_eq!(cmp_names(b"a", b"B"), Ordering::Less);
+    }
+
+    #[test]
+    fn sort_data_carries_over_metadata_changes_only() {
+        let mut s = store();
+        let sort = SortIndex::build(&s);
+        let file = s.iter().find(|&id| !s.is_folder(id)).unwrap();
+        s.set_size(file, 999).unwrap();
+        s.set_date_modified(file, 77).unwrap();
+        let kept = sort.carried_over(&s).unwrap();
+        assert!(kept.is_current(&s));
+        let fresh = SortIndex::build(&s);
+        for column in [
+            SortColumn::Name,
+            SortColumn::Path,
+            SortColumn::Size,
+            SortColumn::DateModified,
+        ] {
+            assert_eq!(kept.all(&s, column), fresh.all(&s, column));
+        }
+        let root = s.roots().next().unwrap();
+        s.insert(root, Name::new("new").unwrap(), Kind::File, &Meta::UNKNOWN)
+            .unwrap();
+        assert!(kept.carried_over(&s).is_none());
+        let mut s2 = store();
+        s2.delete(file).unwrap();
+        assert!(sort.carried_over(&s2).is_none());
     }
 }
