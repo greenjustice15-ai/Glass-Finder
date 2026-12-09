@@ -124,7 +124,7 @@ cargo run --release -p gf-service --example service_probe -- C: --follow=30   # 
 | M1.5 NTFS and crawler sources | Done locally: parallel folder crawler (Phase 2); MFT and USN parsers and `DirectNtfs`, tested on hand-built images and on C: (1.48M entries in 2 s, same paths as the crawler). GitHub Actions result not yet checked | 2026-12-09 | `3df7518`, `de2ba4f`, `043ae8c`, plus the docs commit |
 | M1.6 Service | Built locally: `GlassFinderService` (install, pipe, client checks, MFT streaming, USN following), protocol, live updates in the app; all checks pass; live test on C: passed (read in 2.4–2.6 s, changes followed, typing latency as in Phase 2). GitHub Actions result not yet checked | 2026-12-09 | `93dfd7f`, `f9adc52`, `fad0a92`, `73a8728`, `520d4c7`, plus the docs commit |
 | M1.7 Persistence | Done locally: snapshot save and load with checksums and backup (2026-12-08); per-volume journal ids and checkpoints, an MFT record column, replay of the USN journals at start with rescan fallback, saves every 5 minutes and on exit (2026-12-09). Live on C:: searchable and followed 0.43–0.51 s after start instead of 2.6 s. GitHub Actions result not yet checked | 2026-12-09 | `5b50d6a`, `8b31bf4`, `de5aed4`, `15123d6`, plus the docs commit |
-| M1.8 Benchmarks | Not started | | |
+| M1.8 Benchmarks | Done locally: criterion suite (`cargo bench -p gf-engine`) and the `bench_report` example; `docs/BENCHMARKS.md` with 1M, 2M and 5M. Phase 1 exit criteria met except `regex:` (24 ms p95 at 2M). GitHub Actions result not yet checked | 2026-12-09 | the M1.8 commit |
 
 ### M1.1 Workspace and CI
 
@@ -456,6 +456,41 @@ Built 2026-12-09. Design decisions: ARCHITECTURE 3.5, "Decisions made in M1.7 (r
 - The record column costs 4 bytes per entry: about 6 MB per copy of the store for C: (the app holds two copies while following) and the same on disk.
 
 **Not verified**: that a replayed index equals a fresh MFT read of C: entry by entry (the counts of consecutive runs agree; the engine tests check it on volume images); a replay after a long time off (a journal that wrapped, so the fallback ran only in tests); other drives than C:; a start right after a reboot; the GitHub Actions run and the tests on Linux (only clippy for the Linux target ran locally).
+
+### M1.8 Benchmarks
+
+Built 2026-12-09. Results and how to run them: [BENCHMARKS.md](BENCHMARKS.md).
+
+**Built**
+
+- `criterion` 0.7.0 (Apache-2.0 OR MIT, without its default features: no plotting, no rayon; 0.8 needs a C compiler for its `alloca` dependency, which broke the Linux clippy check on Windows) as a dev-dependency of `gf-engine`, and `crates/engine/benches/engine.rs`: store build and sort data build, the ten benchmark queries of M1.3 and the refinement, sort switches (every entry and the results of `rep`, by name, path, size and date), snapshot save and load. `GF_BENCH_ENTRIES` sets the tree size (1M by default).
+- Example `bench_report`: the same operations timed 100 times each with p50, p95 and p99, bytes per entry in memory and in the snapshot file, build rate, save and load times, printed as the Markdown tables of BENCHMARKS.md.
+
+**Results** (2M synthetic entries, details in BENCHMARKS.md)
+
+| Phase 1 exit criterion | Result |
+|---|---|
+| 10 queries under 20 ms p95 at 2M | 9 of 10, the slowest 7.5 ms (OR); `regex:` 24.3 ms (known since M1.3, prefilter planned with M3.1) |
+| Cold start under 1 s | snapshot load 41–42 ms at 2M; the app on C: searchable and followed 0.43–0.51 s after indexing starts (M1.7); file in the Windows cache |
+| At most 100 bytes per entry on disk | 56.7 (synthetic); 75 on C: |
+| This PC's NTFS volumes through the service | C: |
+
+- Found: sorting every entry by size or date takes 65–69 ms at 2M and 423–444 ms at 5M (a comparison sort; name and path use the saved order and take about 1 ms). Size and date rank columns are the open part of M1.4.
+- Criterion's means are up to 40% above `bench_report`'s medians for the same operations (it runs each one for seconds without pause); both are recorded.
+
+**Commands and results** (Windows 11, Rust 1.100.1, 12 threads, warm `target`)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `cargo run --release -p gf-engine --example bench_report` | Tables in BENCHMARKS.md, about 5 minutes |
+| `cargo bench -p gf-engine` | 25 benchmarks at 1M, about 4 minutes |
+
+**Not verified**: a cold start after a reboot; the time from process start to a visible window; the criterion suite at 2M and 5M; the GitHub Actions run and the tests on Linux.
 
 ## Phase 2: Tauri shell and plain results list
 

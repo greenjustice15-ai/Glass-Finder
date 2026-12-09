@@ -1,0 +1,242 @@
+//! M1.8 report: the numbers of `docs/BENCHMARKS.md` as Markdown tables.
+//! Build rate, bytes per entry in memory and on disk, snapshot save and load,
+//! the ten benchmark queries, refinement and sort switches, each timed
+//! repeatedly with p50, p95 and p99, on the synthetic trees.
+//!
+//! ```text
+//! cargo run --release -p gf-engine --example bench_report                 # 1M, 2M, 5M
+//! cargo run --release -p gf-engine --example bench_report -- 2000000 --runs=200
+//! ```
+//!
+//! The criterion suite (`cargo bench -p gf-engine`) measures the same
+//! operations for run-to-run comparison.
+
+use gf_engine::index::snapshot;
+use gf_engine::index::store::{
+    BuildEntry, ColumnConfig, Kind, Meta, Name, Store, StoreBuilder, UNKNOWN_U64,
+};
+use gf_engine::query::{CancelToken, Query, SearchOptions, SearchOutcome, Searcher};
+use gf_engine::results::{SortColumn, SortIndex, SortedResults};
+use gf_testkit::synth::{SynthSpec, SynthTree};
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
+/// The ten benchmark queries (also in `benches/engine.rs`).
+const QUERIES: &[(&str, &str)] = &[
+    ("Short substring", "rep"),
+    ("Long substring", "controller"),
+    ("Multi-term AND", "report final pdf"),
+    ("OR", "invoice|budget"),
+    ("Negation", "photo !jpg"),
+    ("Wildcard", "*.mp3"),
+    ("Path term with `\\`", "\\src\\main"),
+    ("`case:`", "case:Report"),
+    ("`file:` + term", "file:config"),
+    ("`regex:`", "regex:^report.*\\.pdf$"),
+];
+
+const COLUMNS: &[(&str, SortColumn)] = &[
+    ("Name", SortColumn::Name),
+    ("Path", SortColumn::Path),
+    ("Size", SortColumn::Size),
+    ("Date modified", SortColumn::DateModified),
+];
+
+fn build(tree: &SynthTree) -> Store {
+    let mut b = StoreBuilder::with_capacity(ColumnConfig::DEFAULT, tree.len());
+    for e in tree.iter() {
+        b.add(BuildEntry {
+            key: e.key,
+            parent: e.parent,
+            name: Name::new(e.name).expect("valid"),
+            kind: if e.is_folder {
+                Kind::Folder
+            } else {
+                Kind::File
+            },
+            meta: Meta {
+                size: e.size.unwrap_or(UNKNOWN_U64),
+                date_modified: e.date_modified,
+                date_created: e.date_created,
+                date_accessed: UNKNOWN_U64,
+                attributes: e.attributes,
+            },
+            reconstructed: false,
+        })
+        .expect("fits");
+    }
+    b.build().0
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// p50, p95, p99 in milliseconds (nearest rank).
+fn percentiles(mut v: Vec<Duration>) -> [f64; 3] {
+    v.sort();
+    let at = |p: f64| ms(v[((v.len() as f64 * p).ceil() as usize).clamp(1, v.len()) - 1]);
+    [at(0.50), at(0.95), at(0.99)]
+}
+
+/// Runs `f` three times to warm up, then `runs` times timed.
+fn time(runs: usize, mut f: impl FnMut()) -> [f64; 3] {
+    for _ in 0..3 {
+        f();
+    }
+    percentiles(
+        (0..runs)
+            .map(|_| {
+                let t = Instant::now();
+                f();
+                t.elapsed()
+            })
+            .collect(),
+    )
+}
+
+fn fmt3(p: [f64; 3]) -> String {
+    format!("{:.1} / {:.1} / {:.1} ms", p[0], p[1], p[2])
+}
+
+fn count(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push('\u{202f}');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn main() {
+    let mut sizes: Vec<usize> = Vec::new();
+    let mut runs = 100;
+    for a in std::env::args().skip(1) {
+        if let Some(v) = a.strip_prefix("--runs=") {
+            runs = v.parse().expect("--runs=<number>");
+        } else {
+            sizes.push(a.parse().expect("an entry count or --runs=<number>"));
+        }
+    }
+    if sizes.is_empty() {
+        sizes = vec![1_000_000, 2_000_000, 5_000_000];
+    }
+    println!(
+        "Release build, {} threads, {runs} timed runs per row after 3 warm-up runs; p50 / p95 / p99.",
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    );
+    let dir = std::env::temp_dir().join(format!("gf-bench-report-{}", std::process::id()));
+    let path = dir.join(snapshot::FILE_NAME);
+    let options = SearchOptions::default();
+    let token = CancelToken::never();
+
+    for entries in sizes {
+        let t = Instant::now();
+        let tree = SynthSpec::new(entries).generate().expect("spec");
+        let generated = t.elapsed();
+        let t = Instant::now();
+        let store = build(&tree);
+        let built = t.elapsed();
+        drop(tree);
+        let t = Instant::now();
+        let sort = SortIndex::build(&store);
+        let sorted = t.elapsed();
+        let n = store.live_count();
+
+        let mem = store.heap_bytes().total();
+        let sort_mem = sort.heap_bytes();
+        let saves: Vec<Duration> = (0..3)
+            .map(|_| {
+                let t = Instant::now();
+                snapshot::save(&path, &store, Some(&sort), &[]).expect("save");
+                t.elapsed()
+            })
+            .collect();
+        let file = std::fs::metadata(&path).expect("snapshot").len();
+        let loads = time(5, || {
+            black_box(snapshot::load(&path).expect("load"));
+        });
+        let per = |b: u64| b as f64 / n as f64;
+
+        println!("\n### {} entries\n", count(n));
+        println!("| Measure | Result |\n|---|---|");
+        println!(
+            "| Synthetic tree generated | {:.2} s |",
+            generated.as_secs_f64()
+        );
+        println!(
+            "| Store built | {:.2} s, {:.2} million entries per second |",
+            built.as_secs_f64(),
+            n as f64 / built.as_secs_f64() / 1e6
+        );
+        println!("| Sort data built | {:.0} ms |", ms(sorted));
+        println!(
+            "| Memory | store {:.1} MB ({:.1} bytes per entry) + sort data {:.1} MB ({:.1}) = {:.1} bytes per entry |",
+            mem as f64 / 1e6,
+            per(mem as u64),
+            sort_mem as f64 / 1e6,
+            per(sort_mem as u64),
+            per((mem + sort_mem) as u64)
+        );
+        println!(
+            "| Snapshot file | {:.1} MB, {:.1} bytes per entry |",
+            file as f64 / 1e6,
+            per(file)
+        );
+        println!(
+            "| Snapshot save (with flush) | {:.0} ms (3 runs, median) |",
+            percentiles(saves)[0]
+        );
+        println!(
+            "| Snapshot load (file in the Windows cache, all checks) | {} |",
+            fmt3(loads)
+        );
+
+        println!("\n| Query | Text | Results | p50 / p95 / p99 |\n|---|---|---|---|");
+        for (label, text) in QUERIES {
+            let mut results = 0;
+            let p = time(runs, || {
+                // Parse and plan are part of a keystroke's cost.
+                let q = Query::parse(text, &options);
+                results = q.search(&store, &token).expect("complete").len();
+            });
+            let shown = text.replace('|', "\\|");
+            println!("| {label} | `{shown}` | {} | {} |", count(results), fmt3(p));
+        }
+        let mut refine = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let mut s = Searcher::new();
+            s.search(&store, Query::parse("repo", &options), &token);
+            let t = Instant::now();
+            let r = s.search(&store, Query::parse("repor", &options), &token);
+            refine.push(t.elapsed());
+            assert!(matches!(r, SearchOutcome::Complete { refined: true, .. }));
+        }
+        println!(
+            "| Refinement | `repo` → `repor` | | {} |",
+            fmt3(percentiles(refine))
+        );
+
+        let rep = Query::parse("rep", &options)
+            .search(&store, &token)
+            .expect("complete");
+        println!(
+            "\n| Sort switch to | Everything ({} results) | `rep` ({} results) |\n|---|---|---|",
+            count(n),
+            count(rep.len())
+        );
+        for (label, column) in COLUMNS {
+            let all = time(runs.min(50), || {
+                black_box(SortedResults::everything(&store, &sort, *column, false).len());
+            });
+            let some = time(runs, || {
+                black_box(SortedResults::new(&store, &sort, &rep, *column, false).len());
+            });
+            println!("| {label} | {} | {} |", fmt3(all), fmt3(some));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

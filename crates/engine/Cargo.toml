@@ -17,5 +17,13 @@ twox-hash.workspace = true
 unicode-normalization.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 gf-testkit.workspace = true
 proptest.workspace = true
+
+# M1.8: `cargo bench -p gf-engine` (criterion; GF_BENCH_ENTRIES sets the tree
+# size, 1M by default). The p50/p95/p99 tables of docs/BENCHMARKS.md come from
+# `cargo run --release -p gf-engine --example bench_report`.
+[[bench]]
+name = "engine"
+harness = false

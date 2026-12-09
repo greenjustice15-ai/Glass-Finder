@@ -29,6 +29,7 @@ publish = false
 # Add an entry together with its first user: cargo warns about unused entries.
 # Test-only crates (proptest, gf-testkit) are dev-dependencies of their users.
 [workspace.dependencies]
+criterion = { version = "0.7.0", default-features = false, features = ["cargo_bench_support"] }
 embed-resource = "3.0.12"
 gf-build = { path = "crates/build" }
 gf-engine = { path = "crates/engine" }
