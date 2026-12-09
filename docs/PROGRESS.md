@@ -120,7 +120,7 @@ cargo run --release -p gf-service --example service_probe -- C: --follow=30   # 
 | M1.1 Workspace and CI | Done locally; GitHub Actions result not yet checked | 2026-12-06 | `acb39f0`, `c994c4d`, `1c754fd` |
 | M1.2 Entry store | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `bbeb273`, `3772b40`, `236db99`, `0dd557f`, plus the docs commit |
 | M1.3 Query core v1 | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `c328a2c`, `dc2d73b`, `486748d`, `ff0ed82`, plus the docs commit |
-| M1.4 Sorting and results | Partly done in Phase 2: sorts by name, path, size, date modified and `get_rows`; rank columns with a delta, secondary keys and highlighting open | 2026-12-08 | `71ef83f` |
+| M1.4 Sorting and results | Done locally: sorts by name, path, size, date modified and `get_rows` (Phase 2, 2026-12-08); saved orders for size and date, total tie orders, a delta for live changes, highlighting (2026-12-09). Not tested in the app on C: yet. GitHub Actions result not yet checked | 2026-12-09 | `71ef83f`, `cc42e7c`, `33d20f8`, plus the docs commit |
 | M1.5 NTFS and crawler sources | Done locally: parallel folder crawler (Phase 2); MFT and USN parsers and `DirectNtfs`, tested on hand-built images and on C: (1.48M entries in 2 s, same paths as the crawler). GitHub Actions result not yet checked | 2026-12-09 | `3df7518`, `de2ba4f`, `043ae8c`, plus the docs commit |
 | M1.6 Service | Built locally: `GlassFinderService` (install, pipe, client checks, MFT streaming, USN following), protocol, live updates in the app; all checks pass; live test on C: passed (read in 2.4–2.6 s, changes followed, typing latency as in Phase 2). GitHub Actions result not yet checked | 2026-12-09 | `93dfd7f`, `f9adc52`, `fad0a92`, `73a8728`, `520d4c7`, plus the docs commit |
 | M1.7 Persistence | Done locally: snapshot save and load with checksums and backup (2026-12-08); per-volume journal ids and checkpoints, an MFT record column, replay of the USN journals at start with rescan fallback, saves every 5 minutes and on exit (2026-12-09). Live on C:: searchable and followed 0.43–0.51 s after start instead of 2.6 s. GitHub Actions result not yet checked | 2026-12-09 | `5b50d6a`, `8b31bf4`, `de5aed4`, `15123d6`, plus the docs commit |
@@ -258,6 +258,47 @@ cargo run --release -p gf-service --example service_probe -- C: --follow=30   # 
 - Memory per query: the result bitset (1 bit per entry), plus 2 bytes per entry while a path term with `\` is evaluated and 2 bits per entry for a path flag pass. Nothing is kept between searches except the `Searcher`'s last result.
 - Decisions marked VERIFY in PARITY (D-023 to D-025, D-027 to D-029, D-034, D-036) need checking against the reference copy with the oracle in M3.2.
 - Partial PARITY items: SYN-001, SYN-005, SYN-015 (functions are M3.1), PATH-002 (interpretation, D-029), MOD-021 (basic wildcard set), MOD-036 (`no-reorder:`), RX-001 (no look-around fallback), RX-003 (no global regex toggle).
+
+### M1.4 Sorting and results
+
+Built 2026-12-09 (the part Phase 2 did not need). Design decisions: ARCHITECTURE 3.6, "Decisions made in M1.4". Numbers: [BENCHMARKS.md](BENCHMARKS.md).
+
+**Built**
+
+- Engine (`cc42e7c`): `results` is a module folder. `results::sort`: the sort data holds the live ids in name, path, size and date-modified order plus the name rank (20 bytes per entry, 12 before). Every order is total (D-038): name, then the folder path, then the id; path folder by folder, then name; size and date by value (unknown last), then the name order. Large result sets filter the saved order, small ones sort by integer keys. `Store::track_changes` starts a `ChangeLog` (`index::store::changes`): two bits per entry, "placed" (inserted, deleted, renamed, moved) and "value" (new size or date, folder sizes included), set by the store's own mutations; renaming or moving a folder of the baseline, or a compaction, sets `restructured`. `SortIndex::updated(store)` sorts the marked live entries as a delta on the shared base; every sort filters the base order without them and inserts them with a galloping search; `rebased` merges the delta in linear time; `delta_limit` (4096 + entries/256) says when. Snapshot sort sections are now 30 to 34 (with size and date orders); files from before load without sort data. `results::Highlighter` (D-039): the matched text of every term outside a NOT, as UTF-16 ranges for name and path; `SortedResults::rows_highlighted`. `bench_report` measures the delta.
+- App (`33d20f8`): the live store tracks changes from the sort data it was published with; each publish computes the delta (or merges it past the limit, restarting the log from the published copy), and builds only when the log says restructured. Views keep the query's highlighter; rows carry `nameHighlights` and `pathHighlights` (left out when empty); the list shows matched text in bold.
+- Not built: secondary and tertiary sorts chosen by the user (SORT-004, a 1.5 feature: needs the column options of Phase 3 and 4), a radix sort (the saved orders cover large sets, ARCHITECTURE 3.6), `no-highlight:` and the highlight options (HL-002, HL-003), highlighting for text functions (Phase 3).
+
+**Tests**
+
+- Engine (153 in the library; 18 in `results`, 10 of them new or rewritten for sorting, 7 for highlighting): orders on a hand-built store (case, folder path order, unknown last, folder sizes); equal names in four folders sort by folder path in every column; dense and sparse sorts agree; on a random store of 5 000 entries with many equal names, sizes and dates every adjacent pair of every order compares as less with the comparison the delta uses; on a random store of 8 000 entries, six rounds of 60 random inserts, deletes, renames, moves, sizes and dates, after each the delta's sorts (all entries and seven queries, dense and sparse, every column) equal a fresh build's, and so does the rebased data (also as the base of the next rounds); a new size marks the file and the folders above it only for size and date; a renamed base folder, a compaction and a log from another baseline need a build, a folder made after the baseline may be renamed; sort data with a delta is saved merged and loads equal to a fresh build; sort parts of the wrong length or without a size order are refused. Highlighting: every occurrence ignoring case, NOT and filters mark nothing, wildcard pieces and anchors, whole words, case, diacritics and UTF-16 ranges, path terms split into both columns, regex matches and invalid patterns as text.
+- App core (16, 2 extended): highlights in the rows of a search and none (and no JSON field) for the empty search; a live publish after an insert, rename and delete carries a delta and sorts like a fresh build.
+- UI (15, 1 new): splitting text at highlighted ranges (UTF-16, clipping).
+
+**Results** (2M synthetic entries, details in BENCHMARKS.md)
+
+| Measure | Before (M1.8) | After |
+|---|---|---|
+| All entries sorted by size / date | 65 / 65 ms p50 | 0.8 / 0.8 ms |
+| Sort data per entry | 12.2 bytes | 20.2 bytes (store and sort data 64.9, budget 66) |
+| Snapshot | 56.7 bytes per entry, load 41–42 ms | 64.7 bytes per entry, load 50 ms |
+| Sort data build | 446 ms | 525 ms (with the two new orders) |
+| A publish after inserts, deletes, renames or moves | a build | a delta: 0.2 ms for 1 000 changed entries, 2 ms at the limit (11 900); the empty search with it 4–12 ms; merging at the limit 40 ms |
+
+**Commands and results** (Windows 11, Rust 1.100.1, Node 26.13, 12 threads, warm `target`)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0; `gf-engine` library 153, app 16 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npm --prefix ui run typecheck`, `npm --prefix ui test` | Exit 0; 15 tests |
+| `cargo run --release -p gf-engine --example bench_report` | Tables in BENCHMARKS.md |
+| `cargo bench -p gf-engine -- "build\|sort_switch"` | Criterion rows in BENCHMARKS.md |
+
+**Not verified**: the app on C: after M1.4 (a release build changes the executable's hash, so the service's allowlist needs the elevated step again): the first start loads the M1.7 snapshot without sort data and builds it once, publishing with the delta under C:'s real change pattern, typing latency with highlighted rows, and how the highlighting looks; the tie orders and the highlighting rules against Everything (D-038, D-039, VERIFY); the GitHub Actions run and the tests on Linux.
 
 ### M1.5 NTFS source
 
@@ -475,7 +516,7 @@ Built 2026-12-09. Results and how to run them: [BENCHMARKS.md](BENCHMARKS.md).
 | At most 100 bytes per entry on disk | 56.7 (synthetic); 75 on C: |
 | This PC's NTFS volumes through the service | C: |
 
-- Found: sorting every entry by size or date takes 65–69 ms at 2M and 423–444 ms at 5M (a comparison sort; name and path use the saved order and take about 1 ms). Size and date rank columns are the open part of M1.4.
+- Found: sorting every entry by size or date takes 65–69 ms at 2M and 423–444 ms at 5M (a comparison sort; name and path use the saved order and take about 1 ms). Size and date rank columns are the open part of M1.4. (Done the same day in M1.4: about 1 ms; BENCHMARKS.md was measured again.)
 - Criterion's means are up to 40% above `bench_report`'s medians for the same operations (it runs each one for seconds without pause); both are recorded.
 
 **Commands and results** (Windows 11, Rust 1.100.1, 12 threads, warm `target`)

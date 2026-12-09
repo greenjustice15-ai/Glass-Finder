@@ -402,10 +402,10 @@ Functions marked † need the property system (Windows Property System, then bui
 
 ### 1.15 Highlighting (P3)
 
-- [ ] HL-001 Highlight matched text in name and path columns (default on)
+- [~] HL-001 Highlight matched text in name and path columns (default on). M1.4: engine `results::Highlighter` and the results list (bold); name terms mark the name, path terms both columns; every occurrence of each term's literal text outside a NOT (D-039). No option to turn it off yet (OPTS-006). Tests `results::highlight::tests::*`, `results::tests::rows_carry_path_size_date_and_highlights`
 - [ ] HL-002 "Highlight filename only" option; max highlight length 4096; max OR paths 65536
 - [ ] HL-003 `no-highlight:` per term
-- [ ] HL-004 Highlighting for regex matches and text functions
+- [~] HL-004 Highlighting for regex matches and text functions. M1.4: regex matches; text functions wait for Phase 3. Test `results::highlight::tests::regex_matches_are_marked`
 - [ ] HL-005 IPC and SDK highlighted fields use `*text*` markup, with `**` for a literal `*`
 
 ### 1.16 Multi-value properties
@@ -542,7 +542,7 @@ Name and path are always indexed and always fast-sorted.
 ### 3.2 Sorting (P2 basic, P3 full)
 
 - [ ] SORT-001 Click a header to sort; click again to reverse; animated indicator
-- [ ] SORT-002 Default sort: Name, then Path
+- [~] SORT-002 Default sort: Name, then Path. M1.4: the name order breaks ties by the folder path; size and date break ties by that name order (D-038). The UI default is Name. Tests `results::sort::tests::equal_names_sort_by_folder_path`, `size_and_date_sort_with_unknown_last_and_name_ties`
 - [ ] SORT-003 "Sort date descending first", "Sort size descending first"
 - [ ] SORT-004 Secondary and tertiary sorts **1.5**
 - [ ] SORT-005 Folders first (ascending/descending) and sort-mix
@@ -897,6 +897,8 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-035 | Which white space separates terms | ASCII white space only; other Unicode spaces (U+3000 ...) are name characters | proposed |
 | D-036 | 1.4 `nofileonly:` / `nofolderonly:` (MOD-005, MOD-006) | `no` disables any modifier, so these switch the filter off (`fileonly:` / `folderonly:` switch it on) | VERIFY |
 | D-037 | What "match whole filename when using wildcards" anchors for a path term | The whole full path: `c:\windows\*.exe` matches files directly in `C:\Windows`, `\*\hosts` matches nothing, `**\hosts` matches any `hosts` | proposed |
+| D-038 | Tie order of the sort columns (the docs name only "Name, then Path" as the default, SORT-002) | Every order is total: name, then folder path, then entry id; path: folder path folder by folder, then name; size and date modified: the value (unknown last), then the name order. Descending reverses the whole order, ties included. Check against the reference copy with D-018 | VERIFY |
+| D-039 | What exactly is highlighted (Highlighting page: "matched text") | Every occurrence of each term's literal text, with the term's case and diacritic folding, for terms outside a NOT; for a wildcard term each literal piece between the wildcards (anchored pieces only at the anchor); whole-word terms only at word edges; `regex:` terms their matches. Name terms in the name column, path terms (`path:`, text with `\`) in both columns. Shown bold | VERIFY |
 
 ## 16. Not implemented (N/A)
 
