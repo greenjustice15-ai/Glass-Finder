@@ -116,7 +116,7 @@ Code: `gf_engine::index::store` and `gf_engine::index::tree`. Measured on the sy
 
 #### Decisions made in M1.5
 
-Code: `gf_engine::source::ntfs` (`boot`, `runs`, `record`, `usn`, `volume`). Tested on hand-built records and volume images (PROGRESS.md, M1.5); not yet run on a real volume.
+Code: `gf_engine::source::ntfs` (`boot`, `runs`, `record`, `usn`, `volume`). Tested on hand-built records and volume images (PROGRESS.md, M1.5), and on C: (1.48 million entries in about 2 s, the same paths as the crawler apart from folders the crawler cannot list).
 
 - **Where the code lives.** The parsers sit in `source::ntfs` next to the crawler, not in a top-level `ntfs` module (3.1): they serve only the NTFS sources, and the service (M1.6) uses them through `gf-engine`. They are pure functions over byte slices and build and run on Linux; only `DirectNtfs` (opening `\\.\X:`) is `cfg(windows)`. It opens the volume through `std::fs` (`GENERIC_READ`, sharing read, write and delete) and reads with `seek_read`, so it needs no `unsafe`.
 - **Errors, not panics.** Every offset and length from the disk is checked (`ParseError`: not NTFS, not a FILE record, `BAAD`, fixup mismatch, corrupt field). A bad record in a scan is counted and skipped; only a bad boot sector or `$MFT` record stops a scan. `$MFT`'s runs must lie inside the volume and may not be sparse, which also bounds the record count by the volume size. Five proptests feed random and corrupted input (records, USN buffers, whole images) to every parser.

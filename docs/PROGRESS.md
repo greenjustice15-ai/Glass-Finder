@@ -120,7 +120,7 @@ cargo run --release -p gf-engine --example ntfs_measure -- C: --compare   # elev
 | M1.2 Entry store | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `bbeb273`, `3772b40`, `236db99`, `0dd557f`, plus the docs commit |
 | M1.3 Query core v1 | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `c328a2c`, `dc2d73b`, `486748d`, `ff0ed82`, plus the docs commit |
 | M1.4 Sorting and results | Partly done in Phase 2: sorts by name, path, size, date modified and `get_rows`; rank columns with a delta, secondary keys and highlighting open | 2026-12-08 | `71ef83f` |
-| M1.5 NTFS and crawler sources | Done locally, except a run on a real volume: parallel folder crawler (Phase 2); MFT and USN parsers and `DirectNtfs`, tested on hand-built records and volume images. `DirectNtfs` has not read a real drive yet (needs an elevated run). GitHub Actions result not yet checked | 2026-12-09 | `3df7518`, `de2ba4f`, `043ae8c`, plus the docs commit |
+| M1.5 NTFS and crawler sources | Done locally: parallel folder crawler (Phase 2); MFT and USN parsers and `DirectNtfs`, tested on hand-built images and on C: (1.48M entries in 2 s, same paths as the crawler). GitHub Actions result not yet checked | 2026-12-09 | `3df7518`, `de2ba4f`, `043ae8c`, plus the docs commit |
 | M1.6 Service | Not started | | |
 | M1.7 Persistence | Partly done: snapshot save and load with checksums and backup, used by the app (load at start, crawl in the background, save after every crawl); USN checkpoints and replay wait for the service (M1.6) | 2026-12-08 | `5b50d6a`, `8b31bf4` |
 | M1.8 Benchmarks | Not started | | |
@@ -291,7 +291,27 @@ cargo build --release -p gf-engine --example ntfs_measure
 target\release\examples\ntfs_measure.exe C: --rounds=3 --compare
 ```
 
-**Not verified**: `DirectNtfs` has not read a real volume. The run needs administrator rights; the user chose not to run it for now (2026-12-09). So there is no time or entry count for C: yet, and no comparison with the crawler (1.31 million entries, about 6 s warm, 38 s cold). Things only a real volume can show: whether reads into unaligned heap buffers work on a raw volume handle (they do in other tools; otherwise the buffers need sector alignment), the speed of 8 MiB reads, and how far the MFT scan and the crawler disagree (expected: hard-link names, folders the crawler cannot list, files changed between the runs). Also not verified: the GitHub Actions run and the tests on Linux (only clippy for the Linux target ran locally).
+**Measured** (`ntfs_measure C: --rounds=3 --compare`, release, run by the user in an elevated PowerShell 7.7, 2026-12-09; NVMe, 12 threads)
+
+| | Result |
+|---|---|
+| Open `\.\C:` and find `$MFT` | 786 ms (cluster 4096 B, record 1024 B; 1 435 904 records, 1470 MB, in 10 runs) |
+| MFT scan, three rounds | 2.02 s, 1.89 s, 2.22 s (1.27–1.33 s of it waiting for reads), 663–779 MB/s |
+| Entries | 1 479 814 (299 718 folders, 1 180 096 files), of which 116 594 further hard-link names |
+| Records | 1 435 591 in use, 72 337 of them extension records; 0 bad, 0 nameless, 0 stray extensions, 0 orphans; 21 system entries skipped, 19 entries dropped below `$Extend` |
+| Store | 86.1 MB, 58.2 bytes per entry (MFT sequence column 3.0 MB) |
+| Crawler on the same drive, right after (elevated) | 21.5 s, 1 479 632 entries, 11 folders it could not list |
+| Comparison | 1 479 631 paths in both; 0 folder/file disagreements |
+| Only in the MFT scan | 184; the 15 shown all lie in folders the crawler could not list even elevated (it reported 11 such folders), for example `ProgramData\Microsoft\Windows\CapabilityAccessManager`, `ProgramData\Microsoft\Windows\SystemData\<SID>`, `ProgramData\Lenovo\Vantage\...\Vault` |
+| Only in the crawl | 1: an app cache file (Claude desktop) created between the two runs |
+| File size differences | 170, all files open for writing (logs, database WAL files, ETL traces). The MFT scan reads the real `$DATA` size; the directory listing shows the size NTFS last copied into the folder's index, which lags while a file stays open (many show 0) |
+
+- The MFT scan is about 10 times faster than this crawl and about 3 times faster than the warm unelevated crawl of Phase 2 (4.8–6 s), and it needs no folder access rights.
+- Reads into ordinary heap buffers worked on the raw volume handle, so no sector-aligned buffers are needed.
+- Opening took 786 ms, mostly before the scan; not broken down further.
+- The entry count is higher than the 1.31 million of the unelevated crawl on 2026-12-08 (another day, no administrator rights); the elevated crawler found almost the same count in this run.
+
+**Not verified**: the GitHub Actions run and the tests on Linux (only clippy for the Linux target ran locally); other drives than C:; a cold MFT read right after a reboot.
 
 **How it plugs into the app (M1.6)**: `core.rs` indexes with `crawl(roots, …)`, which returns a `Store`. An NTFS root would instead call `DirectNtfs::open_drive(letter)?.scan(&ScanOptions::drive(letter), …)` (or the service's record stream) and install `scan.store` the same way. Several volumes in one store need either one builder fed by several scans or a merge of stores, decided with the service. Not wired in, as planned: an unelevated app cannot open the volume, so it comes with the service.
 
