@@ -54,6 +54,7 @@ cargo run --release -p gf-engine --example store_measure
 cargo run --release -p gf-engine --example query_measure
 cargo run --release -p gf-engine --example crawl_measure -- C:\
 cargo run --release -p gf-engine --example ntfs_measure -- C: --compare   # elevated terminal only
+cargo run --release -p gf-service --example service_probe -- C: --follow=30   # needs the installed service
 ```
 
 - The UI (Phase 2): `npm --prefix ui ci`, then `npm --prefix ui run typecheck`, `npm --prefix ui test` (vitest) and `npm --prefix ui run build` (writes `ui/dist`). A release `GlassFinder.exe` embeds `ui/dist`: `cargo build --release -p glass-finder --features custom-protocol`. Without the feature (debug, clippy, tests) the window loads the Vite dev server at `http://localhost:1420` (`npm --prefix ui run dev`), so the Rust checks never need a UI build.
@@ -121,8 +122,8 @@ cargo run --release -p gf-engine --example ntfs_measure -- C: --compare   # elev
 | M1.3 Query core v1 | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `c328a2c`, `dc2d73b`, `486748d`, `ff0ed82`, plus the docs commit |
 | M1.4 Sorting and results | Partly done in Phase 2: sorts by name, path, size, date modified and `get_rows`; rank columns with a delta, secondary keys and highlighting open | 2026-12-08 | `71ef83f` |
 | M1.5 NTFS and crawler sources | Done locally: parallel folder crawler (Phase 2); MFT and USN parsers and `DirectNtfs`, tested on hand-built images and on C: (1.48M entries in 2 s, same paths as the crawler). GitHub Actions result not yet checked | 2026-12-09 | `3df7518`, `de2ba4f`, `043ae8c`, plus the docs commit |
-| M1.6 Service | Not started | | |
-| M1.7 Persistence | Partly done: snapshot save and load with checksums and backup, used by the app (load at start, crawl in the background, save after every crawl); USN checkpoints and replay wait for the service (M1.6) | 2026-12-08 | `5b50d6a`, `8b31bf4` |
+| M1.6 Service | Built locally: `GlassFinderService` (install, pipe, client checks, MFT streaming, USN following), protocol, live updates in the app; all checks pass; live test on C: passed (read in 2.4–2.6 s, changes followed, typing latency as in Phase 2). GitHub Actions result not yet checked | 2026-12-09 | `93dfd7f`, `f9adc52`, `fad0a92`, `73a8728`, `520d4c7`, plus the docs commit |
+| M1.7 Persistence | Partly done: snapshot save and load with checksums and backup, used by the app (load at start, index again in the background, save after every run); with the service the snapshot holds each volume's journal id and checkpoint (M1.6). Replay at start still missing: the store keeps no MFT record numbers | 2026-12-08 | `5b50d6a`, `8b31bf4` |
 | M1.8 Benchmarks | Not started | | |
 
 ### M1.1 Workspace and CI
@@ -313,7 +314,73 @@ target\release\examples\ntfs_measure.exe C: --rounds=3 --compare
 
 **Not verified**: the GitHub Actions run and the tests on Linux (only clippy for the Linux target ran locally); other drives than C:; a cold MFT read right after a reboot.
 
-**How it plugs into the app (M1.6)**: `core.rs` indexes with `crawl(roots, …)`, which returns a `Store`. An NTFS root would instead call `DirectNtfs::open_drive(letter)?.scan(&ScanOptions::drive(letter), …)` (or the service's record stream) and install `scan.store` the same way. Several volumes in one store need either one builder fed by several scans or a merge of stores, decided with the service. Not wired in, as planned: an unelevated app cannot open the volume, so it comes with the service.
+**How it plugs into the app (M1.6)**: done in M1.6 (below), through the service and its record stream rather than `DirectNtfs`. The plan here was: `core.rs` indexes with `crawl(roots, …)`, which returns a `Store`. An NTFS root would instead call `DirectNtfs::open_drive(letter)?.scan(&ScanOptions::drive(letter), …)` (or the service's record stream) and install `scan.store` the same way. Several volumes in one store need either one builder fed by several scans or a merge of stores, decided with the service. Not wired in, as planned: an unelevated app cannot open the volume, so it comes with the service.
+
+### M1.6 Service
+
+Built 2026-12-09. Design decisions: ARCHITECTURE 4, "Decisions made in M1.6".
+
+**Built**
+
+- Engine (`93dfd7f`, and parts of the later commits): `source::ntfs::entries`. A `RecordState` is one file or folder as the MFT describes it now (base record merged with its extension records). `MftVolume::scan_records` hands out one per record; `scan` builds its store from them. `MftVolume::read_state` reads one record on its own, `read_state_from` takes the records from another `RecordSource`. `NtfsBuilder` turns states of one or more volumes into one store and a `VolumeMap` per volume (record number to entry ids: a dense `Vec<u32>` plus a table for further hard-link names). `VolumeMap::apply` brings the store up to date with a `RecordChange` (`Upsert(state)` or `Remove(file reference)`): inserts, renames, moves, hard links added or removed, reused records, deletes (folders with their subtree), sizes, dates and attributes. `remap` follows a compaction. `StoreBuilder::build_with_keys` and `Store::set_hard_link_secondary` are new; `ParseOptions::fixups_may_be_applied` accepts records that come fixed up already.
+- `gf-protocol` (`f9adc52`): frames (`u32` length, `u8` kind, payload; 64 MiB at most), the service messages (hello and welcome with the protocol version, volume list, scan with record batches and `ScanDone` carrying the journal position, follow with change lists and `JournalGone`, error) and columnar record batches. Every decoder checks lengths; no dependencies.
+- `gf-service` (`fad0a92`): `GlassFinderService.exe`.
+  - `-install [-allow <exe>]...` (administrators): copies itself to `%ProgramFiles%\Glass Finder`, adds the SHA-256 of `GlassFinder.exe` from its own folder (or the `-allow` paths) to the allowlist in `HKLM\SOFTWARE\Glass Finder\Service`, registers the service (LocalSystem, automatic start) and starts it; run again, it stops the service, replaces the executable and starts it. `-uninstall` stops and removes the service, its executable and the registry key. `-allow <exe>...` adds clients. `-console` serves in the terminal for debugging. Without administrator rights the switches stop with "access denied. Run it in a terminal opened with "Run as administrator"".
+  - The pipe `\\.\pipe\GlassFinder Service` with the DACL and first-instance flag of ARCHITECTURE 4; one thread per client; a client whose executable is not on the allowlist gets an error and is logged. The log is `%ProgramData%\Glass Finder\service.log`.
+  - Sessions (platform-independent, `session::serve` over a `Host`): volumes are the fixed NTFS drives; a scan streams the MFT in batches of 4096 records; following polls the journal every 0.5 s (`FSCTL_READ_USN_JOURNAL`, versions 2 and 3), turns the records into changes (`changes::changes_from_usn`: each changed record read once, in journal order, through `FSCTL_GET_NTFS_FILE_RECORD`), sends them, and sends an empty batch after 10 quiet seconds.
+  - `client::ServiceClient` for the app: refuses a pipe served by any process but the one the service control manager names; `connect`, `volumes`, `scan`, `follow`.
+  - Example `service_probe`: connects like the app, lists the volumes, scans one, follows it and prints the changes.
+- App (`73a8728`, `520d4c7`): `core::VolumeSource`, implemented by `service::ServiceSource`. When the service serves every root drive, indexing reads the MFTs through it into one store, saves the snapshot with each volume's journal id and checkpoint, and follows every journal. Changes go to a writable copy of the store; a publisher thread clones it, builds the sort data (or keeps it when only metadata changed) and swaps it in at most once a second, never within 1.5 s of a typed search and never more than a fifth of the time (and compacts when an eighth of the ids are dead); then the last search runs again. A lost journal position reads the volumes again. Without the service the app crawls as before. The status bar says "read in … · live (n changes)".
+
+**Tests**
+
+- Engine (140 in the library, 5 new): sort data carried over when only metadata changed; single record states equal the scan's, with extension records merged; the volume map finds every name; a round of changes (rename with a new hard link, move, removed link, deleted folder with its file, reused record, new files, changed attributes, a stale removal, a system record) applied to a scanned store gives the same rows and metadata as a fresh scan of the changed volume, also after a compaction; two volumes in one store, changes on one leaving the other alone; records with fixups already applied.
+- Protocol (4): every message round-trips through frames; bad frames, kinds, lengths and batches are errors; 2 proptests with random and corrupted payloads.
+- Service (6 unit, 2 smoke): argument parsing; states and changes through the wire format (invalid names dropped); USN records to changes (journal order, each record once, deleted and reused records, ignored reasons and system records, unreadable records counted); a session over a fake host (welcome, volumes, batches of 4096 and the rest, scan errors, wrong hello, following until the host ends, a lost journal, a client that goes away). The binary prints its usage without arguments, and `-svc` outside the service control manager fails.
+- App core (12, 2 new): with a fake source, the index is read from it, then a new file, a rename and a delete arrive and show up in searches within about a second; the end of following keeps the index. Roots the source does not serve are crawled.
+
+**Commands and results** (Windows 11, Rust 1.100.1, 12 threads, warm `target`)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npm --prefix ui run typecheck`, `npm --prefix ui test` | Exit 0; 14 tests |
+| `GlassFinderService -install` in a normal terminal | "writing the allowlist: access denied. Run it in a terminal opened with "Run as administrator".", exit 1 |
+| `service_probe C:` without the service | "the Glass Finder service is not running", exit 1 |
+
+```powershell
+npm --prefix ui run build
+cargo build --release -p glass-finder --features custom-protocol
+cargo build --release -p gf-service --bin GlassFinderService --example service_probe
+# in an elevated terminal (the paths must be absolute or relative to the current folder):
+target\release\GlassFinderService.exe -install -allow target\release\GlassFinder.exe -allow target\release\examples\service_probe.exe
+# then, not elevated:
+target\release\examples\service_probe.exe C: --follow=30
+```
+
+**Live test** (2026-12-09, this machine, C: only; the user ran `-install` and later `-allow` in an elevated terminal, everything else ran unelevated)
+
+| Check | Result |
+|---|---|
+| `service_probe C:`: connect, list, scan | Connected and checked in 4.3 ms; C: NTFS, 1 465 600 MFT records; scan 1.84 s and 2.16 s (1 392 990 records, 1 509 619 names, 341 batches) |
+| Following, unattended (15 s) | About 50 changes from the system (registry logs, prefetch, app caches): new, grown, deleted and reused records, each reused record removed under its old sequence and added under the new one |
+| Own file operations while following | Create `gf-live-a.txt`, rename to `gf-live-b.txt`, create folder `gf-live-dir`, move the file into it, delete the folder: every step arrived as the matching upsert or removal; the folder's record was reused by Windows for a prefetch file within the second (sequence 9 removed, 10 added) |
+| Service | 11.7 MB working set; its log shows only the start |
+| App, first built-in benchmark (`--benchmark`) | Index read through the service: 1 510 019 entries in 2.65 s (87 ms of it loading the saved index); 299 live changes in the 29 s run. Keystroke to painted rows p50 27.7 ms, **p95 116 ms**, max 273 ms: worse than Phase 2 (38.6 ms p95) |
+| Cause and fix (`520d4c7`) | C: changes every second, so the store was cloned and sorted every second while typing. Publishing now waits until 1.5 s after the last typed search, waits at least four times its own duration, and keeps the sort data when only sizes, dates or attributes changed |
+| App, two benchmarks after the fix | Read through the service in 2.60 s and 2.39 s (1 516 986 entries); 199 and 161 live changes; keystroke to painted rows p50 30.7 / 24.7 ms, **p95 49.0 / 39.3 ms**, max 79 / 88 ms; private bytes 244 MB after the read, 355 MB at the end (the writable copy of the store) |
+
+**Not built yet**
+
+- ACL filtering (ARCHITECTURE 4): every allowed client sees every name on the volume, as in Everything with "Show all files". The service does not impersonate the client yet.
+- Authenticode signer checks: development builds use the hash allowlist only, so every rebuild of `GlassFinder.exe` needs `GlassFinderService -allow` again (elevated).
+- Replay at start (rest of M1.7): the snapshot stores each volume's journal id and checkpoint, but the store keeps no MFT record numbers, so after a restart the volume map cannot be rebuilt from the snapshot. The app therefore shows the saved index and reads the MFT again (about 2 s per million entries) instead of replaying the journal.
+- Volumes without a drive letter, removable drives, ReFS; volumes added or removed while running.
+- The sort data is rebuilt for every publish (about 0.4 s for 1.5 million entries) and the published store is a full copy, so live updates cost a second copy of the store in memory.
 
 ### M1.7 Persistence (first part)
 
@@ -424,6 +491,6 @@ Brought forward ahead of M1.4 to M1.8 at the user's request (2026-12-08), togeth
 
 **Notes**
 
-- The index does not follow changes after the crawl (M1.6): every start crawls again (about 8–10 s warm, 40 s or more after a reboot), and **Rebuild index** picks up changes. Since M1.7 the start shows the saved index while that crawl runs.
+- Without the service, the index does not follow changes after the crawl: every start crawls again (about 8–10 s warm, 40 s or more after a reboot), and **Rebuild index** picks up changes. Since M1.7 the start shows the saved index while that crawl runs. With the service installed (M1.6) the app reads the MFTs and follows changes live.
 - Escape hides the window when the search box is empty (and clears it otherwise).
 - The crawler uses 2 × CPUs threads; on this NVMe disk 12 threads were slightly faster warm, while the cold case benefits from more outstanding I/O. Not tuned further.
