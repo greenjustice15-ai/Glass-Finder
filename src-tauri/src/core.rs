@@ -22,6 +22,13 @@
 //!   and then follows their USN journals: changes are applied to a writable
 //!   copy of the store, which is published (cloned, sorted, swapped in) at
 //!   most once a second while changes come in.
+//! - At start, a snapshot saved from such an index carries each volume's
+//!   journal id and checkpoint and the store's MFT record numbers (M1.7).
+//!   When the source still has those journals and they still hold the
+//!   checkpoints, the snapshot is installed, the record maps are rebuilt from
+//!   it and the journals are followed from the checkpoints, so nothing is
+//!   read again; otherwise the volumes are read as above. The followed index
+//!   is saved every few minutes when it changed and when the app exits.
 
 use gf_engine::index::snapshot::{self, VolumeRecord};
 use gf_engine::index::store::{ColumnConfig, EntryId, Store};
@@ -46,6 +53,23 @@ const PUBLISH_EVERY: Duration = Duration::from_secs(1);
 /// Live changes wait while the user typed a search more recently than this,
 /// so publishing (a sort of the whole index) does not slow typing down.
 const QUIET_AFTER_TYPING: Duration = Duration::from_millis(1500);
+
+/// How often a followed index is saved at most (when it changed), so the
+/// next start replays only the journal since then.
+const SAVE_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// A volume the source can serve, and where its journal stands now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceVolume {
+    /// Drive letter, `b'C'`.
+    pub letter: u8,
+    /// The journal's id; 0 when the volume has none.
+    pub journal_id: u64,
+    /// The oldest USN the journal still holds.
+    pub first_usn: i64,
+    /// The USN the journal writes next.
+    pub next_usn: i64,
+}
 
 /// Where a scan left a volume's journal: following from here gives every
 /// change since the scan began.
@@ -72,9 +96,8 @@ pub enum FollowEnd {
 /// NTFS volumes read through someone with the rights to: the service
 /// (Windows) or a fake (tests).
 pub trait VolumeSource: Send + Sync {
-    /// Drive letters (`b'C'`) it can scan and follow; empty when it is not
-    /// available.
-    fn letters(&self) -> Vec<u8>;
+    /// The volumes it can scan and follow; empty when it is not available.
+    fn volumes(&self) -> Vec<SourceVolume>;
 
     /// Reads a volume's MFT, handing each batch of records to `on_batch`.
     ///
@@ -123,6 +146,9 @@ struct Live {
     sort: Option<SortIndex>,
     /// Volumes still followed.
     following: usize,
+    /// One record per volume; each checkpoint is the USN up to which the
+    /// volume's changes are in `store`.
+    volumes: Vec<VolumeRecord>,
     /// What the changes did so far.
     stats: ApplyStats,
 }
@@ -153,6 +179,9 @@ pub struct Index {
     /// When it was saved (milliseconds since 1970), if it was loaded from the
     /// snapshot rather than crawled in this run.
     pub saved_ms: Option<i64>,
+    /// The volumes it holds, with the journal checkpoints its content
+    /// includes; empty for crawled indexes (they are saved after each crawl).
+    pub volumes: Vec<VolumeRecord>,
 }
 
 /// A sorted search result the UI reads rows from.
@@ -323,6 +352,10 @@ pub struct IndexStatus {
     pub live_volumes: u64,
     /// Entries added, renamed, moved, updated or deleted by live changes.
     pub live_changes: u64,
+    /// The index came from the saved index and the USN journals since it was
+    /// saved, without reading the volumes (`elapsed_ms` is then the time
+    /// until it was followed live).
+    pub replay: bool,
 }
 
 /// Something the shell should pass on to the UI.
@@ -349,6 +382,9 @@ struct Crawling {
     scanned: Arc<AtomicU64>,
     /// The running or last indexing read the MFT through the source.
     from_service: bool,
+    /// The last indexing replayed the journals instead (see
+    /// [`IndexStatus::replay`]).
+    replay: bool,
 }
 
 #[derive(Debug, Default)]
@@ -376,6 +412,9 @@ pub struct Core {
     live: Mutex<Option<Live>>,
     /// When the UI last asked for a search (not counting reruns).
     last_typed: Mutex<Option<Instant>>,
+    /// Generation of the store saved last, so an unchanged index is not
+    /// saved again.
+    saved_generation: AtomicU64,
 }
 
 impl std::fmt::Debug for dyn VolumeSource {
@@ -544,6 +583,7 @@ impl Core {
             sort,
             partial,
             saved_ms: None,
+            volumes: Vec::new(),
         });
     }
 
@@ -567,6 +607,7 @@ impl Core {
                     sort,
                     partial: false,
                     saved_ms: Some(filetime_to_unix_ms(snap.saved)),
+                    volumes: snap.volumes,
                 });
                 true
             }
@@ -598,13 +639,44 @@ impl Core {
 
     /// [`Core::save`] with the volume records given.
     fn save_volumes(&self, volumes: &[VolumeRecord]) -> Option<u64> {
+        let index = self.index()?;
+        self.save_index(&index, volumes, false)
+    }
+
+    /// Saves the current index if it was read through the volume source (or
+    /// replayed) and changed since it was last saved, with the journal
+    /// checkpoints its content includes. Called every few minutes while
+    /// changes are followed and when the app exits. Returns the file size.
+    pub fn save_current(&self) -> Option<u64> {
+        let index = self.index()?;
+        if index.volumes.is_empty() {
+            return None;
+        }
+        self.save_index(&index, &index.volumes, true)
+    }
+
+    fn save_index(
+        &self,
+        index: &Index,
+        volumes: &[VolumeRecord],
+        only_if_changed: bool,
+    ) -> Option<u64> {
         let path = self.snapshot.as_ref()?;
-        let index = self
-            .index()
-            .filter(|i| !i.partial && i.saved_ms.is_none())?;
+        if index.partial || index.saved_ms.is_some() {
+            return None;
+        }
         let _one_at_a_time = lock(&self.saving);
+        if only_if_changed
+            && self.saved_generation.load(Ordering::Relaxed) == index.store.generation()
+        {
+            return None;
+        }
         match snapshot::save(path, &index.store, Some(&index.sort), volumes) {
-            Ok(bytes) => Some(bytes),
+            Ok(bytes) => {
+                self.saved_generation
+                    .store(index.store.generation(), Ordering::Relaxed);
+                Some(bytes)
+            }
             Err(e) => {
                 eprintln!(
                     "Glass Finder: saving the index to {} failed: {e}",
@@ -657,6 +729,7 @@ impl Core {
             source: if c.from_service { "service" } else { "crawl" },
             live_volumes,
             live_changes,
+            replay: c.replay,
         }
     }
 
@@ -696,6 +769,7 @@ impl Core {
             c.scanned = Arc::new(AtomicU64::new(0));
             c.cancel = Arc::new(AtomicBool::new(false));
             c.roots = roots.iter().map(|r| r.name.clone()).collect();
+            c.replay = false;
             (c.current, c.progress.clone(), c.cancel.clone())
         };
         notify(Notice::Status(self.status()));
@@ -707,7 +781,7 @@ impl Core {
                 if restored {
                     core.announce(&*notify);
                 }
-                if core.index_from_source(id, &roots, &notify) {
+                if core.index_from_source(id, &roots, &notify, restored) {
                     return;
                 }
                 let partials = first && !restored;
@@ -746,19 +820,32 @@ impl Core {
 
     /// Reads the roots through the volume source and follows them. False
     /// when the source cannot serve every root (or a scan fails): then the
-    /// caller crawls.
-    fn index_from_source(self: &Arc<Self>, id: u64, roots: &[CrawlRoot], notify: &Notify) -> bool {
+    /// caller crawls. With `restored` (the snapshot is installed), the
+    /// journals are replayed from its checkpoints when they still can be.
+    fn index_from_source(
+        self: &Arc<Self>,
+        id: u64,
+        roots: &[CrawlRoot],
+        notify: &Notify,
+        restored: bool,
+    ) -> bool {
         let Some(source) = self.source.clone() else {
             return false;
         };
-        let available = source.letters();
+        let available = source.volumes();
         let letters: Option<Vec<u8>> = roots
             .iter()
-            .map(|r| drive_letter(r).filter(|l| available.contains(l)))
+            .map(|r| drive_letter(r).filter(|l| available.iter().any(|v| v.letter == *l)))
             .collect();
         let Some(letters) = letters.filter(|l| !l.is_empty()) else {
             return false;
         };
+        if restored {
+            match self.replay(id, roots, &letters, &available, &source, notify) {
+                Ok(()) => return true,
+                Err(why) => eprintln!("Glass Finder: reading the volumes again: {why}"),
+            }
+        }
         let start = Instant::now();
         let scanned = lock(&self.crawling).scanned.clone();
         let mut builder = NtfsBuilder::new(ColumnConfig::DEFAULT, 1 << 20);
@@ -789,14 +876,6 @@ impl Core {
         if !self.is_current(id) {
             return true;
         }
-        let sort = SortIndex::build(&built.store);
-        self.install_index(Index {
-            store: built.store.clone(),
-            sort: sort.clone(),
-            partial: false,
-            saved_ms: None,
-        });
-        self.finish_run(start.elapsed(), true);
         let now = gf_engine::source::crawler::filetime(SystemTime::now());
         let volumes: Vec<VolumeRecord> = roots
             .iter()
@@ -811,25 +890,147 @@ impl Core {
                 ..VolumeRecord::default()
             })
             .collect();
+        let sort = SortIndex::build(&built.store);
+        self.install_index(Index {
+            store: built.store.clone(),
+            sort: sort.clone(),
+            partial: false,
+            saved_ms: None,
+            volumes: volumes.clone(),
+        });
+        self.finish_run(start.elapsed(), true);
+        self.go_live(
+            id,
+            roots,
+            &letters,
+            &starts,
+            built.store,
+            built.maps,
+            sort,
+            volumes,
+            &source,
+            notify,
+        );
+        self.save_current();
+        true
+    }
+
+    /// Installs nothing new: the snapshot installed at start becomes the
+    /// live index, its record maps rebuilt from the store, and every volume
+    /// is followed from the checkpoint it was saved with. Fails, saying why,
+    /// when that cannot give the volumes' current content: the drives
+    /// changed, a journal was recreated or no longer holds the checkpoint, or
+    /// the snapshot has no MFT record numbers (written before M1.7).
+    fn replay(
+        self: &Arc<Self>,
+        id: u64,
+        roots: &[CrawlRoot],
+        letters: &[u8],
+        available: &[SourceVolume],
+        source: &Arc<dyn VolumeSource>,
+        notify: &Notify,
+    ) -> Result<(), String> {
+        let index = self
+            .index()
+            .filter(|i| i.saved_ms.is_some())
+            .ok_or("the saved index was replaced")?;
+        let saved = &index.volumes;
+        if saved.len() != roots.len() || saved.iter().zip(roots).any(|(v, r)| v.name != r.name) {
+            return Err("the saved index holds other drives".into());
+        }
+        let mut starts = Vec::with_capacity(saved.len());
+        for (v, &letter) in saved.iter().zip(letters) {
+            let now = available
+                .iter()
+                .find(|a| a.letter == letter)
+                .ok_or("a drive is not served")?;
+            if v.usn_journal_id == 0 {
+                return Err(format!("{} was saved without a journal position", v.name));
+            }
+            if now.journal_id != v.usn_journal_id {
+                return Err(format!("the USN journal of {} is a new one", v.name));
+            }
+            if !(now.first_usn..=now.next_usn).contains(&v.checkpoint_usn) {
+                return Err(format!(
+                    "the USN journal of {} no longer holds the saved position",
+                    v.name
+                ));
+            }
+            starts.push(JournalStart {
+                journal_id: v.usn_journal_id,
+                next_usn: v.checkpoint_usn,
+            });
+        }
+        let store = &index.store;
+        let root_ids: Option<Vec<EntryId>> = saved
+            .iter()
+            .map(|v| {
+                store
+                    .roots()
+                    .find(|&r| store.name(r).to_string_lossy() == v.name)
+            })
+            .collect();
+        let root_ids = root_ids.ok_or("a drive is missing from the saved index")?;
+        let maps = VolumeMap::from_store(store, &root_ids)
+            .ok_or("the saved index has no MFT record numbers")?;
+        if !self.is_current(id) {
+            return Ok(());
+        }
+        let elapsed = lock(&self.crawling)
+            .started
+            .map_or(Duration::ZERO, |s| s.elapsed());
+        lock(&self.crawling).replay = true;
+        self.finish_run(elapsed, true);
+        self.go_live(
+            id,
+            roots,
+            letters,
+            &starts,
+            store.clone(),
+            maps,
+            index.sort.clone(),
+            saved.clone(),
+            source,
+            notify,
+        );
+        Ok(())
+    }
+
+    /// Makes `store` the writable index and follows every volume with a
+    /// journal from `starts`, publishing the changes.
+    #[allow(clippy::too_many_arguments, reason = "the whole live setup")]
+    fn go_live(
+        self: &Arc<Self>,
+        id: u64,
+        roots: &[CrawlRoot],
+        letters: &[u8],
+        starts: &[JournalStart],
+        store: Store,
+        maps: Vec<VolumeMap>,
+        sort: SortIndex,
+        volumes: Vec<VolumeRecord>,
+        source: &Arc<dyn VolumeSource>,
+        notify: &Notify,
+    ) {
         let followed: Vec<(usize, u8, JournalStart)> = letters
             .iter()
-            .zip(&starts)
+            .zip(starts)
             .enumerate()
             .filter(|(_, (_, s))| s.journal_id != 0)
             .map(|(v, (&l, &s))| (v, l, s))
             .collect();
         *lock(&self.live) = Some(Live {
             id,
-            store: built.store,
-            maps: built.maps,
+            store,
+            maps,
             dirty: false,
             structural: false,
             sort: Some(sort),
             following: followed.len(),
+            volumes,
             stats: ApplyStats::default(),
         });
         self.announce(&**notify);
-        self.save_volumes(&volumes);
         for (volume, letter, start) in followed {
             self.spawn_follower(
                 id,
@@ -842,7 +1043,6 @@ impl Core {
             );
         }
         self.spawn_publisher(id, notify.clone());
-        true
     }
 
     /// Follows one volume, applying its changes to the live store.
@@ -861,7 +1061,7 @@ impl Core {
         let spawned = std::thread::Builder::new()
             .name(format!("gf-follow-{}", char::from(letter)))
             .spawn(move || {
-                let end = source.follow(letter, start, &mut |_usn, changes| {
+                let end = source.follow(letter, start, &mut |usn, changes| {
                     let mut live = lock(&core.live);
                     let Some(l) = live.as_mut().filter(|l| l.id == id) else {
                         return false;
@@ -873,6 +1073,9 @@ impl Core {
                     l.dirty |= stats.changed();
                     l.structural |= stats.inserted + stats.renamed + stats.moved + stats.deleted > 0;
                     add_stats(&mut l.stats, &stats);
+                    if let Some(v) = l.volumes.get_mut(volume) {
+                        v.checkpoint_usn = usn;
+                    }
                     true
                 });
                 if let Some(l) = lock(&core.live).as_mut().filter(|l| l.id == id) {
@@ -908,19 +1111,25 @@ impl Core {
     }
 
     /// Publishes the live store at most once per [`PUBLISH_EVERY`] while it
-    /// changes, until another indexing run starts or nothing is followed.
+    /// changes, until another indexing run starts or nothing is followed, and
+    /// saves the published index every [`SAVE_EVERY`] when it changed.
     fn spawn_publisher(self: &Arc<Self>, id: u64, notify: Notify) {
         let core = self.clone();
         let spawned = std::thread::Builder::new()
             .name("gf-publish".into())
             .spawn(move || {
                 let mut wait = PUBLISH_EVERY;
+                let mut last_save = Instant::now();
                 loop {
                     std::thread::sleep(wait);
                     let typing =
                         lock(&core.last_typed).is_some_and(|t| t.elapsed() < QUIET_AFTER_TYPING);
+                    if !typing && last_save.elapsed() >= SAVE_EVERY && core.is_current(id) {
+                        core.save_current();
+                        last_save = Instant::now();
+                    }
                     let started = Instant::now();
-                    let (store, sort) = {
+                    let (store, sort, volumes) = {
                         let mut live = lock(&core.live);
                         let Some(l) = live.as_mut().filter(|l| l.id == id) else {
                             return;
@@ -951,7 +1160,7 @@ impl Core {
                                 m.remap(&ids);
                             }
                         }
-                        (l.store.clone(), sort)
+                        (l.store.clone(), sort, l.volumes.clone())
                     };
                     let sort = sort.unwrap_or_else(|| SortIndex::build(&store));
                     if let Some(l) = lock(&core.live).as_mut().filter(|l| l.id == id) {
@@ -967,6 +1176,7 @@ impl Core {
                         sort,
                         partial: false,
                         saved_ms: None,
+                        volumes,
                     });
                     core.announce(&*notify);
                     // Publishing at most a fifth of the time.
@@ -1243,13 +1453,50 @@ mod tests {
         }
     }
 
+    /// Serves drive T: with the records of `rec`, and changes from a channel.
+    #[derive(Default)]
     struct FakeSource {
+        /// Changes to hand out while following; without them following
+        /// sends empty batches until it is stopped.
         changes: Mutex<Option<mpsc::Receiver<Vec<RecordChange>>>>,
+        journal_id: u64,
+        /// The oldest USN the journal holds.
+        first_usn: i64,
+        /// Where a scan leaves the journal.
+        scan_usn: i64,
+        /// The next follow ends with `JournalGone` at once.
+        gone_once: AtomicBool,
+        scans: AtomicU64,
+        follows: Mutex<Vec<JournalStart>>,
+    }
+
+    impl FakeSource {
+        fn new(journal_id: u64, changes: Option<mpsc::Receiver<Vec<RecordChange>>>) -> Self {
+            Self {
+                changes: Mutex::new(changes),
+                journal_id,
+                scan_usn: 1000,
+                ..Self::default()
+            }
+        }
+
+        fn scans(&self) -> u64 {
+            self.scans.load(Ordering::Relaxed)
+        }
+
+        fn follows(&self) -> Vec<JournalStart> {
+            lock(&self.follows).clone()
+        }
     }
 
     impl VolumeSource for FakeSource {
-        fn letters(&self) -> Vec<u8> {
-            vec![b'T']
+        fn volumes(&self) -> Vec<SourceVolume> {
+            vec![SourceVolume {
+                letter: b'T',
+                journal_id: self.journal_id,
+                first_usn: self.first_usn,
+                next_usn: 5000,
+            }]
         }
 
         fn scan(
@@ -1258,6 +1505,7 @@ mod tests {
             on_batch: &mut dyn FnMut(Vec<RecordState>),
         ) -> Result<JournalStart, String> {
             assert_eq!(letter, b'T');
+            self.scans.fetch_add(1, Ordering::Relaxed);
             let mut root = rec(5, true, 5, "", 0);
             root.sequence = 5;
             on_batch(vec![
@@ -1267,8 +1515,8 @@ mod tests {
             ]);
             on_batch(vec![rec(32, false, 30, "notes.txt", 10)]);
             Ok(JournalStart {
-                journal_id: 9,
-                next_usn: 1000,
+                journal_id: self.journal_id,
+                next_usn: self.scan_usn,
             })
         }
 
@@ -1278,9 +1526,18 @@ mod tests {
             start: JournalStart,
             on_changes: &mut dyn FnMut(i64, Vec<RecordChange>) -> bool,
         ) -> Result<FollowEnd, String> {
-            assert_eq!(start.journal_id, 9);
-            let rx = lock(&self.changes).take().expect("followed once");
+            assert_eq!(start.journal_id, self.journal_id);
+            lock(&self.follows).push(start);
+            if self.gone_once.swap(false, Ordering::Relaxed) {
+                return Ok(FollowEnd::JournalGone);
+            }
             let mut usn = start.next_usn;
+            let Some(rx) = lock(&self.changes).take() else {
+                while on_changes(usn, Vec::new()) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                return Ok(FollowEnd::Stopped);
+            };
             loop {
                 match rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(batch) => {
@@ -1327,9 +1584,7 @@ mod tests {
     #[test]
     fn reads_volumes_through_the_source_and_follows_changes() {
         let (tx, rx) = mpsc::channel();
-        let source = Arc::new(FakeSource {
-            changes: Mutex::new(Some(rx)),
-        });
+        let source = Arc::new(FakeSource::new(9, Some(rx)));
         let core = Arc::new(Core::new().with_volume_source(source));
         let roots = vec![CrawlRoot::drive('T')];
         core.start_indexing(roots, false, |_| {});
@@ -1370,9 +1625,7 @@ mod tests {
     #[test]
     fn roots_the_source_cannot_serve_are_crawled() {
         let dir = TempDir::new("mixed");
-        let source = Arc::new(FakeSource {
-            changes: Mutex::new(None),
-        });
+        let source = Arc::new(FakeSource::new(9, None));
         let core = Arc::new(Core::new().with_volume_source(source));
         let roots = vec![CrawlRoot {
             path: dir.0.clone(),
@@ -1381,5 +1634,195 @@ mod tests {
         core.start_indexing(roots, false, |_| {});
         let s = wait_for(&core, "the crawl", |s| s.state == "ready");
         assert_eq!((s.source, s.indexed, s.live_volumes), ("crawl", 8, 0));
+    }
+
+    // ----- replaying the journal at start (M1.7) ----------------------------------------
+
+    /// A snapshot path, removed with its backup before and after the test.
+    struct SnapFile(PathBuf);
+
+    impl SnapFile {
+        fn new(tag: &str) -> Self {
+            let f = std::env::temp_dir().join(format!("gf-app-{tag}-{}.gfdb", std::process::id()));
+            let s = Self(f);
+            s.remove();
+            s
+        }
+
+        fn remove(&self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(gf_engine::index::snapshot::backup_path(&self.0));
+        }
+    }
+
+    impl Drop for SnapFile {
+        fn drop(&mut self) {
+            self.remove();
+        }
+    }
+
+    /// Starts like the app does (snapshot, then the source) and waits until
+    /// the index is followed; then makes sure it is saved.
+    fn start_with(file: &SnapFile, source: Arc<FakeSource>) -> Arc<Core> {
+        let core = Arc::new(Core::with_snapshot(file.0.clone()).with_volume_source(source));
+        core.start_indexing(vec![CrawlRoot::drive('T')], true, |_| {});
+        wait_for(&core, "following", |s| {
+            s.state == "ready" && s.live_volumes == 1
+        });
+        // The indexer saves a fresh read itself; this waits for that save
+        // (or does it), so the next start finds the file.
+        core.save_current();
+        core
+    }
+
+    /// Searches until `text` finds `want` (published changes).
+    fn wait_names(core: &Core, text: &str, want: &[&str]) {
+        let start = Instant::now();
+        while names(core, text) != want {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                names(core, text)
+            );
+            std::thread::sleep(QUIET_AFTER_TYPING + PUBLISH_EVERY);
+        }
+    }
+
+    #[test]
+    fn starts_by_replaying_the_journal_from_the_saved_checkpoint() {
+        let file = SnapFile::new("replay");
+        // First start: nothing saved, so the volume is read, then saved.
+        let (tx, rx) = mpsc::channel();
+        let first = Arc::new(FakeSource::new(9, Some(rx)));
+        let core = start_with(&file, first.clone());
+        assert_eq!(first.scans(), 1);
+        assert!(!core.status().replay);
+        // A change arrives and is published; exiting saves it with the
+        // journal position after it.
+        tx.send(vec![RecordChange::Upsert(rec(
+            40,
+            false,
+            30,
+            "report-2027.pdf",
+            7,
+        ))])
+        .unwrap();
+        wait_names(&core, "report", &["report-2026.pdf", "report-2027.pdf"]);
+        assert!(core.save_current().is_some());
+        assert_eq!(core.save_current(), None, "nothing changed since");
+        drop(tx);
+        let saved = gf_engine::index::snapshot::load(&file.0).unwrap();
+        assert_eq!(saved.volumes[0].usn_journal_id, 9);
+        assert_eq!(saved.volumes[0].checkpoint_usn, 1001);
+
+        // Next start: the saved index, followed from its checkpoint, no scan.
+        let (tx, rx) = mpsc::channel();
+        let second = Arc::new(FakeSource::new(9, Some(rx)));
+        let core = start_with(&file, second.clone());
+        let s = core.status();
+        assert_eq!(second.scans(), 0);
+        assert!(s.replay);
+        assert_eq!((s.source, s.indexed), ("service", 5));
+        assert_eq!(
+            second.follows(),
+            [JournalStart {
+                journal_id: 9,
+                next_usn: 1001
+            }]
+        );
+        assert_eq!(
+            names(&core, "report"),
+            ["report-2026.pdf", "report-2027.pdf"]
+        );
+        // The record maps rebuilt from the snapshot take further changes.
+        tx.send(vec![
+            RecordChange::Upsert(rec(41, false, 30, "report-2028.pdf", 1)),
+            RecordChange::Remove(fref(40, 1)),
+            RecordChange::Upsert(rec(31, false, 30, "renamed.pdf", 100)),
+        ])
+        .unwrap();
+        wait_for(&core, "the changes", |s| s.live_changes == 3);
+        wait_names(&core, "pdf", &["renamed.pdf", "report-2028.pdf"]);
+        assert_eq!(core.status().indexed, 5);
+    }
+
+    #[test]
+    fn a_new_journal_or_a_lost_checkpoint_reads_the_volume_again() {
+        let file = SnapFile::new("rescan");
+        let first = Arc::new(FakeSource::new(9, None));
+        start_with(&file, first.clone());
+        assert_eq!(first.scans(), 1);
+
+        // The journal was deleted and created again: another id.
+        let other = Arc::new(FakeSource::new(10, None));
+        let core = start_with(&file, other.clone());
+        assert_eq!(other.scans(), 1);
+        assert!(!core.status().replay);
+        assert_eq!(
+            other.follows(),
+            [JournalStart {
+                journal_id: 10,
+                next_usn: 1000
+            }]
+        );
+        let saved = gf_engine::index::snapshot::load(&file.0).unwrap();
+        assert_eq!(saved.volumes[0].usn_journal_id, 10);
+
+        // Same journal, but it no longer holds the saved position.
+        let moved = Arc::new(FakeSource {
+            first_usn: 2000,
+            scan_usn: 2500,
+            ..FakeSource::new(10, None)
+        });
+        let core = start_with(&file, moved.clone());
+        assert_eq!(moved.scans(), 1);
+        assert!(!core.status().replay);
+        assert_eq!(moved.follows()[0].next_usn, 2500);
+    }
+
+    #[test]
+    fn a_journal_gone_while_replaying_reads_the_volume_again() {
+        let file = SnapFile::new("gone");
+        start_with(&file, Arc::new(FakeSource::new(9, None)));
+
+        // The volume list still shows the position, but following finds it
+        // gone (the journal wrapped in between): the volume is read again.
+        let gone = Arc::new(FakeSource {
+            scan_usn: 3000,
+            ..FakeSource::new(9, None)
+        });
+        gone.gone_once.store(true, Ordering::Relaxed);
+        let core = Arc::new(Core::with_snapshot(file.0.clone()).with_volume_source(gone.clone()));
+        core.start_indexing(vec![CrawlRoot::drive('T')], true, |_| {});
+        let s = wait_for(&core, "the new read", |s| {
+            s.state == "ready" && s.live_volumes == 1 && gone.scans() == 1
+        });
+        assert!(!s.replay);
+        assert_eq!(s.indexed, 4);
+        let starts: Vec<i64> = gone.follows().iter().map(|j| j.next_usn).collect();
+        assert_eq!(starts, [1000, 3000]);
+    }
+
+    #[test]
+    fn a_crawled_snapshot_is_not_replayed() {
+        let file = SnapFile::new("crawled");
+        let dir = TempDir::new("crawled");
+        let core = Arc::new(Core::with_snapshot(file.0.clone()));
+        let roots = vec![CrawlRoot {
+            path: dir.0.clone(),
+            name: "T:".into(),
+        }];
+        core.start_indexing(roots, true, |_| {});
+        wait_for(&core, "the crawl", |s| s.state == "ready");
+        let start = Instant::now();
+        while !file.0.exists() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Volume records without a journal: the service reads the volume.
+        let source = Arc::new(FakeSource::new(9, None));
+        let core = start_with(&file, source.clone());
+        assert_eq!(source.scans(), 1);
+        assert!(!core.status().replay);
     }
 }

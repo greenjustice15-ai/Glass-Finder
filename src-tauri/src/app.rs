@@ -363,6 +363,13 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("start Glass Finder");
+        .build(tauri::generate_context!())
+        .expect("start Glass Finder")
+        .run(|app, event| {
+            // Save a followed index with its journal checkpoints, so the
+            // next start replays only what changed since (M1.7).
+            if let tauri::RunEvent::Exit = event {
+                app.state::<AppState>().core.save_current();
+            }
+        });
 }

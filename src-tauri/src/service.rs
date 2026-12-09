@@ -2,7 +2,7 @@
 //! connection to `GlassFinderService`, which checks this executable against
 //! its allowlist, and checks in turn that it talks to the installed service.
 
-use crate::core::{FollowEnd, JournalStart, VolumeSource};
+use crate::core::{FollowEnd, JournalStart, SourceVolume, VolumeSource};
 use gf_engine::source::ntfs::entries::{RecordChange, RecordState};
 use gf_service::client::{ClientError, FollowOutcome, ServerCheck, ServiceClient};
 
@@ -15,10 +15,18 @@ fn connect() -> Result<ServiceClient, String> {
 }
 
 impl VolumeSource for ServiceSource {
-    fn letters(&self) -> Vec<u8> {
+    fn volumes(&self) -> Vec<SourceVolume> {
         match ServiceClient::connect(ServerCheck::InstalledService) {
             Ok(mut c) => match c.volumes() {
-                Ok(v) => v.iter().map(|v| v.letter).collect(),
+                Ok(v) => v
+                    .iter()
+                    .map(|v| SourceVolume {
+                        letter: v.letter,
+                        journal_id: v.journal_id,
+                        first_usn: v.first_usn,
+                        next_usn: v.next_usn,
+                    })
+                    .collect(),
                 Err(e) => {
                     eprintln!("Glass Finder: asking the service for volumes: {e}");
                     Vec::new()

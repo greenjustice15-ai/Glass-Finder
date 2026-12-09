@@ -28,6 +28,15 @@ function IndexText() {
       status.liveVolumes > 0
         ? ` · live (${formatCount(status.liveChanges)} changes)`
         : " · not following changes";
+    if (status.replay) {
+      return (
+        <span title="Loaded from the saved index and brought up to date from the USN journal through the Glass Finder service">
+          {formatCount(status.indexed)} files and folders on {roots}, from the saved index and the journal in{" "}
+          {formatSeconds(status.elapsedMs)}
+          {live}
+        </span>
+      );
+    }
     return (
       <span title="Read from the NTFS master file table through the Glass Finder service">
         {formatCount(status.indexed)} files and folders on {roots}, read in {formatSeconds(status.elapsedMs)}

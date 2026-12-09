@@ -65,6 +65,10 @@ export interface IndexStatus {
   liveVolumes: number;
   /** Entries changed by live updates since the index was read. */
   liveChanges: number;
+  /** The index came from the saved index plus the USN journals since it was
+   * saved, without reading the volumes; `elapsedMs` is the time until it was
+   * followed live. */
+  replay: boolean;
 }
 
 export interface AppInfo {
