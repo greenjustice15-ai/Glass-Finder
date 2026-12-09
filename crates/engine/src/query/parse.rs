@@ -8,9 +8,12 @@
 //! and     = { or }                      separated by white space (or AND)
 //! or      = unary { "|" unary }         white space around | is ignored
 //! unary   = { "!" } primary             also NOT
-//! primary = { prefix } ( "<" query [">"] | text )
+//! primary = { prefix } ( function ":" value | "<" query [">"] | text )
 //! prefix  = ["?"] name ["*"] ":"        a known modifier name
 //! ```
+//!
+//! A function's value starts with any comparison characters (`<`, `>`, `=`,
+//! `!`) and then reads like term text with `<` literal (`size:<1mb`).
 //!
 //! With [`Precedence::AndFirst`] the two binary levels swap. Nothing fails:
 //!
@@ -19,13 +22,18 @@
 //!   ignored; an unterminated quote runs to the end;
 //! - nesting deeper than [`MAX_DEPTH`] makes `<` literal.
 //!
-//! The [`Ast`] keeps modifiers where they were written, so M3.1 can add
-//! functions (`size:`, `ext:` ...) as another kind of prefix and term without
-//! changing the tree's shape. [`resolve`] then applies the options and the
-//! inherited modifiers and gives every term its final settings.
+//! The [`Ast`] keeps modifiers where they were written. [`resolve`] then
+//! applies the options and the inherited modifiers, gives every term its
+//! final settings and reads function values ([`super::value`]).
 
-use super::lex::{self, Cursor, Modifier, ModifierKind, TextMode};
+use super::lex::{self, Cursor, Function, Modifier, ModifierKind, TextMode};
 use super::options::{Precedence, SearchOptions};
+use super::value::{
+    self, AttrTest, Bounds, DateContext, ExtTest, ValueSet, parse_attributes, parse_date,
+    parse_size,
+};
+use crate::index::store::{EntryId, Store};
+use std::cell::OnceCell;
 
 /// Deepest `< >` nesting; deeper `<` characters are literal.
 pub const MAX_DEPTH: usize = 128;
@@ -46,6 +54,8 @@ pub enum Expr {
     Empty,
     /// One term.
     Term(Term),
+    /// A function term (`size:>1mb`).
+    Function(FunctionTerm),
     /// `modifiers:<expr>`, or a plain `<expr>` with no modifiers.
     Group {
         /// Modifiers written before the `<`.
@@ -69,6 +79,19 @@ pub struct Term {
     /// The text, quotes removed.
     pub text: String,
     /// The text contained quotes.
+    pub quoted: bool,
+}
+
+/// A function term: modifiers, the function and its value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionTerm {
+    /// Modifiers written before the function, in order.
+    pub modifiers: Vec<Modifier>,
+    /// The function.
+    pub function: Function,
+    /// The value as written, quotes removed.
+    pub value: String,
+    /// The value contained quotes.
     pub quoted: bool,
 }
 
@@ -310,6 +333,17 @@ impl Parser {
                 });
             }
         }
+        if let Some((function, len)) = lex::scan_function(&self.cur) {
+            self.cur.set_pos(self.cur.pos() + len);
+            let in_group = self.depth() > 0;
+            let v = lex::scan_value(&mut self.cur, in_group);
+            return Expr::Function(FunctionTerm {
+                modifiers: mods,
+                function,
+                value: v.text,
+                quoted: v.quoted,
+            });
+        }
         if self.cur.peek() == Some('<') && self.depth() < MAX_DEPTH {
             self.cur.bump();
             let outer = self.scopes.last().copied().unwrap_or(Scope {
@@ -376,11 +410,59 @@ pub enum KindFilter {
     Folders,
 }
 
+/// A number property of the index that functions compare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NumberProperty {
+    /// Size (folder size for folders).
+    Size,
+    /// Date modified (FILETIME).
+    DateModified,
+    /// Date created (FILETIME).
+    DateCreated,
+    /// Date accessed (FILETIME).
+    DateAccessed,
+}
+
+impl NumberProperty {
+    /// The store's column, if indexed.
+    pub fn column(self, store: &Store) -> Option<&[u64]> {
+        match self {
+            Self::Size => store.size_column(),
+            Self::DateModified => store.date_modified_column(),
+            Self::DateCreated => store.date_created_column(),
+            Self::DateAccessed => store.date_accessed_column(),
+        }
+    }
+
+    /// An entry's value; `None` when unknown or not indexed.
+    pub fn get(self, store: &Store, id: EntryId) -> Option<u64> {
+        match self {
+            Self::Size => store.size(id),
+            Self::DateModified => store.date_modified(id),
+            Self::DateCreated => store.date_created(id),
+            Self::DateAccessed => store.date_accessed(id),
+        }
+    }
+}
+
 /// A resolved query: every term carries its final settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
     /// Every entry.
     All,
+    /// No entry (a function whose value cannot be read).
+    Nothing,
+    /// A number property within a value set (`size:`, `dm:` ...).
+    Number {
+        /// The property.
+        property: NumberProperty,
+        /// The values that match.
+        values: ValueSet,
+    },
+    /// `attrib:`.
+    Attributes(AttrTest),
+    /// `ext:`, `extension:`.
+    Extension(ExtTest),
     /// Files or folders only.
     Kind(KindFilter),
     /// Entries on a drive: the term `d:` (PATH-005). Upper-case letter.
@@ -481,9 +563,36 @@ impl Settings {
 /// - A term is matched against the full path when `path:` says so, else when
 ///   Match Path is on or the text contains `\` (for a regex: `\\`).
 /// - A term `X:` (one letter and a colon) is a drive (PATH-005).
+///
+/// Date values are read against the system's date context, created only
+/// when the query has one; [`resolve_at`] takes a given context.
 pub fn resolve(ast: &Ast, options: &SearchOptions) -> Node {
+    resolve_with(ast, options, &Dates::System(OnceCell::new()))
+}
+
+/// [`resolve`] with date values read against `dates`.
+pub fn resolve_at(ast: &Ast, options: &SearchOptions, dates: &DateContext) -> Node {
+    resolve_with(ast, options, &Dates::Given(dates))
+}
+
+/// The date context, made on first use.
+enum Dates<'a> {
+    Given(&'a DateContext),
+    System(OnceCell<DateContext>),
+}
+
+impl Dates<'_> {
+    fn get(&self) -> &DateContext {
+        match self {
+            Self::Given(c) => c,
+            Self::System(cell) => cell.get_or_init(DateContext::system),
+        }
+    }
+}
+
+fn resolve_with(ast: &Ast, options: &SearchOptions, dates: &Dates<'_>) -> Node {
     let base = Settings::default().with(&ast.globals);
-    let node = resolve_expr(&ast.expr, &base, options);
+    let node = resolve_expr(&ast.expr, &base, options, dates);
     with_filters(node, &ast.globals)
 }
 
@@ -510,19 +619,59 @@ fn with_filters(node: Node, mods: &[Modifier]) -> Node {
     }
 }
 
-fn resolve_expr(e: &Expr, inherited: &Settings, o: &SearchOptions) -> Node {
+fn resolve_expr(e: &Expr, inherited: &Settings, o: &SearchOptions, dates: &Dates<'_>) -> Node {
+    let each = |xs: &[Expr]| {
+        xs.iter()
+            .map(|x| resolve_expr(x, inherited, o, dates))
+            .collect()
+    };
     match e {
         Expr::Empty => Node::All,
-        Expr::Not(x) => Node::Not(Box::new(resolve_expr(x, inherited, o))),
-        Expr::And(xs) => Node::And(xs.iter().map(|x| resolve_expr(x, inherited, o)).collect()),
-        Expr::Or(xs) => Node::Or(xs.iter().map(|x| resolve_expr(x, inherited, o)).collect()),
+        Expr::Not(x) => Node::Not(Box::new(resolve_expr(x, inherited, o, dates))),
+        Expr::And(xs) => Node::And(each(xs)),
+        Expr::Or(xs) => Node::Or(each(xs)),
         Expr::Group { modifiers, expr } => {
-            let inner = resolve_expr(expr, &inherited.with(modifiers), o);
+            let inner = resolve_expr(expr, &inherited.with(modifiers), o, dates);
             with_filters(inner, modifiers)
         }
         Expr::Term(t) => {
             let s = inherited.with(&t.modifiers);
             with_filters(resolve_term(&t.text, &s, o), &t.modifiers)
+        }
+        Expr::Function(f) => {
+            let s = inherited.with(&f.modifiers);
+            with_filters(resolve_function(f, &s, o, dates), &f.modifiers)
+        }
+    }
+}
+
+/// A function term. Text settings (`case:`, `diacritics:`, wildcards)
+/// apply to `ext:`; number values ignore them.
+fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &Dates<'_>) -> Node {
+    let number = |property, values: Option<ValueSet>| {
+        values.map_or(Node::Nothing, |values| Node::Number { property, values })
+    };
+    let date = |property| {
+        number(
+            property,
+            value::parse_values(&f.value, |v| parse_date(v, dates.get()), Bounds::Period),
+        )
+    };
+    let case = s.case.unwrap_or(o.match_case);
+    let diacritics = s.diacritics.unwrap_or(o.match_diacritics);
+    let wildcards = s.wildcards.unwrap_or(o.wildcards);
+    match f.function {
+        Function::Size => number(
+            NumberProperty::Size,
+            value::parse_values(&f.value, parse_size, Bounds::Exact),
+        ),
+        Function::DateModified => date(NumberProperty::DateModified),
+        Function::DateCreated => date(NumberProperty::DateCreated),
+        Function::DateAccessed => date(NumberProperty::DateAccessed),
+        Function::Attributes => parse_attributes(&f.value).map_or(Node::Nothing, Node::Attributes),
+        Function::Ext => Node::Extension(ExtTest::list(&f.value, wildcards, case, diacritics)),
+        Function::Extension => {
+            Node::Extension(ExtTest::single(&f.value, wildcards, case, diacritics))
         }
     }
 }

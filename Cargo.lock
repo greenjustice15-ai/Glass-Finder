@@ -1391,6 +1391,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "gf-testkit",
+ "jiff 1.1.0",
  "memchr",
  "proptest",
  "rayon",

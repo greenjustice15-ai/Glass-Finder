@@ -20,7 +20,7 @@ fn build(entries: usize, seed: u64) -> Store {
     }
     .generate()
     .expect("spec");
-    let mut b = StoreBuilder::with_capacity(ColumnConfig::DEFAULT, tree.len());
+    let mut b = StoreBuilder::with_capacity(ColumnConfig::ALL, tree.len());
     for e in tree.iter() {
         b.add(BuildEntry {
             key: e.key,
@@ -90,6 +90,44 @@ const REGEXES: &[&str] = &[
     "^rep", "\\d+$", "a|b", "[ae]{2}", "(?i)TEST", "^.$", "x(", "\\\\src",
 ];
 
+/// Function terms with values that do not depend on the clock (synthetic
+/// dates lie in 2004 to 2025).
+const FUNCTIONS: &[&str] = &[
+    "size:>1mb",
+    "size:<=1kb",
+    "size:10kb",
+    "size:=0",
+    "size:empty",
+    "size:tiny;huge",
+    "size:1kb..1mb",
+    "size:!10kb",
+    "size:unknown",
+    "size:",
+    "size:abc",
+    "dm:2020",
+    "dm:>2024-06",
+    "dm:<=2010",
+    "dm:2015..2016-03",
+    "dm:2019-2020",
+    "dm:unknown",
+    "dc:<2012",
+    "dc:2020-05-01..2021",
+    "da:unknown",
+    "attrib:H",
+    "attrib:hs",
+    "attrib:D",
+    "attrib:!A",
+    "attrib:0x2;0x4",
+    "attrib:",
+    "ext:js",
+    "ext:txt;md;.json",
+    "ext:*.j*",
+    "ext:?s",
+    "ext:",
+    "extension:md",
+    "ext:JS",
+];
+
 const MODIFIERS: &[&str] = &[
     "case:",
     "nocase:",
@@ -127,6 +165,7 @@ fn term() -> impl Strategy<Value = String> {
         2 => pick(WILDCARDS),
         2 => pick(PATHS).prop_map(quote),
         1 => pick(REGEXES).prop_map(|r| format!("regex:{}", quote(r))),
+        2 => pick(FUNCTIONS),
     ];
     (
         proptest::collection::vec(pick(MODIFIERS), 0..2),

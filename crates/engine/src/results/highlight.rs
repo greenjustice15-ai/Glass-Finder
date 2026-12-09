@@ -117,7 +117,14 @@ fn collect(node: &Node, out: &mut Vec<Term>) {
                 collect(n, out);
             }
         }
-        Node::Not(_) | Node::All | Node::Kind(_) | Node::Drive(_) => {}
+        Node::Not(_)
+        | Node::All
+        | Node::Nothing
+        | Node::Kind(_)
+        | Node::Drive(_)
+        | Node::Number { .. }
+        | Node::Attributes(_)
+        | Node::Extension(_) => {}
     }
 }
 

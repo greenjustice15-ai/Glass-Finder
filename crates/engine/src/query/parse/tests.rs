@@ -205,7 +205,7 @@ fn syn_015_019_modifier_names() {
     assert_eq!(e("$:a"), tm(&[(K::EndWith, true)], "a"));
     assert_eq!(e("file:"), tm(&[(K::File, true)], ""));
     // Unknown names are literal text, as are drive letters.
-    assert_eq!(e("size:>1gb"), t("size:>1gb"));
+    assert_eq!(e("sizes:>1gb"), t("sizes:>1gb"));
     assert_eq!(e("c:"), t("c:"));
     assert_eq!(e("c:\\windows"), t("c:\\windows"));
     assert_eq!(e(":a"), t(":a"));
@@ -484,5 +484,89 @@ fn resolve_kind_filters() {
     assert_eq!(
         r("?folder: a"),
         Node::And(vec![Node::Kind(Folders), Node::Text(spec("a"))])
+    );
+}
+
+fn f(mods: &[(K, bool)], function: Function, value: &str, quoted: bool) -> Expr {
+    Expr::Function(FunctionTerm {
+        modifiers: mods
+            .iter()
+            .map(|&(kind, on)| Modifier { kind, on })
+            .collect(),
+        function,
+        value: value.into(),
+        quoted,
+    })
+}
+
+#[test]
+fn function_terms() {
+    // FN-001 to FN-003, FN-010, FN-042, FN-060; values start with
+    // comparison characters and read `<` literally.
+    assert_eq!(e("size:>1gb"), f(&[], Function::Size, ">1gb", false));
+    assert_eq!(
+        e("Date-Modified:today"),
+        f(&[], Function::DateModified, "today", false)
+    );
+    assert_eq!(e("size:<1mb"), f(&[], Function::Size, "<1mb", false));
+    assert_eq!(e("size:"), f(&[], Function::Size, "", false));
+    assert_eq!(
+        e("dm:\"2024-01-01 10:00\""),
+        f(&[], Function::DateModified, "2024-01-01 10:00", true)
+    );
+    assert_eq!(
+        e("case:ext:TXT"),
+        f(&[(K::Case, true)], Function::Ext, "TXT", false)
+    );
+    assert_eq!(
+        e("<size:>1mb ext:txt>"),
+        Expr::Group {
+            modifiers: vec![],
+            expr: Box::new(Expr::And(vec![
+                f(&[], Function::Size, ">1mb", false),
+                f(&[], Function::Ext, "txt", false),
+            ])),
+        }
+    );
+    assert_eq!(
+        e("ext:jpg|png"),
+        Expr::Or(vec![f(&[], Function::Ext, "jpg", false), t("png")])
+    );
+    assert_eq!(
+        e("!attrib:h"),
+        not(f(&[], Function::Attributes, "h", false))
+    );
+    assert_eq!(e("a:size:1"), t("a:size:1"));
+}
+
+#[test]
+fn resolve_functions() {
+    let ctx = DateContext::fixed(0x01DB_0000_0000_0000, 0);
+    let o = SearchOptions::default();
+    let r = |text: &str| resolve_at(&parse(text, &o), &o, &ctx);
+    assert!(matches!(
+        r("size:1kb"),
+        Node::Number { property: NumberProperty::Size, ref values } if values.ranges() == [(1024, 2047)]
+    ));
+    assert!(matches!(
+        r("dc:today"),
+        Node::Number {
+            property: NumberProperty::DateCreated,
+            ..
+        }
+    ));
+    assert_eq!(r("size:abc"), Node::Nothing);
+    assert_eq!(r("attrib:Q"), Node::Nothing);
+    assert_eq!(r("dm:notadate"), Node::Nothing);
+    assert_eq!(
+        r("file:ext:txt"),
+        Node::And(vec![
+            Node::Kind(KindFilter::Files),
+            Node::Extension(ExtTest::list("txt", true, false, false))
+        ])
+    );
+    assert_eq!(
+        r("case:ext:TXT"),
+        Node::Extension(ExtTest::list("TXT", true, true, false))
     );
 }

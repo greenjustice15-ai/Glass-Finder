@@ -5,6 +5,7 @@
 //! - `plan`: compiled matchers, cost order, per-query path passes, refinement.
 //! - `eval`: parallel chunked evaluation with cancellation.
 //! - [`text`]: folding and pattern matching.
+//! - [`value`]: function values (sizes, dates, attributes, comparisons).
 //! - [`naive`]: a straightforward reference evaluator for tests.
 //!
 //! ```
@@ -27,12 +28,14 @@ pub mod parse;
 pub(crate) mod plan;
 mod result;
 pub mod text;
+pub mod value;
 
 pub use eval::CHUNK;
 #[doc(hidden)]
 pub use eval::{ScanStrategy, set_scan_strategy};
 pub use options::{Precedence, SearchOptions};
 pub use result::{CancelToken, Cancelled, ResultSet, SearchEpoch};
+pub use value::{DateContext, DateOrder};
 
 use crate::index::store::Store;
 use parse::{Ast, Node};
@@ -51,9 +54,21 @@ pub struct Query {
 impl Query {
     /// Parses, resolves and plans search text. Never fails: malformed syntax
     /// is literal text.
+    /// Dates (`dm:today`) are read against the system clock and time zone.
     pub fn parse(text: &str, options: &SearchOptions) -> Self {
         let ast = parse::parse(text, options);
         let node = parse::resolve(&ast, options);
+        Self::from_parts(text, options, ast, node)
+    }
+
+    /// [`Query::parse`] with dates read against `dates`.
+    pub fn parse_at(text: &str, options: &SearchOptions, dates: &DateContext) -> Self {
+        let ast = parse::parse(text, options);
+        let node = parse::resolve_at(&ast, options, dates);
+        Self::from_parts(text, options, ast, node)
+    }
+
+    fn from_parts(text: &str, options: &SearchOptions, ast: Ast, node: Node) -> Self {
         let plan = plan::build(&node);
         Self {
             text: text.to_owned(),
@@ -174,5 +189,7 @@ impl Searcher {
     }
 }
 
+#[cfg(test)]
+mod function_tests;
 #[cfg(test)]
 mod tests;

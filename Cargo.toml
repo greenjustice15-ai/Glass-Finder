@@ -37,6 +37,7 @@ gf-protocol = { path = "crates/protocol" }
 gf-service = { path = "crates/service" }
 gf-testkit = { path = "crates/testkit" }
 gf-winapp = { path = "crates/winapp" }
+jiff = "1.1"
 memchr = "2.8"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 rayon = "1.12"

@@ -33,6 +33,10 @@ const QUERIES: &[(&str, &str)] = &[
     ("Path term with `\\`", "\\src\\main"),
     ("`case:`", "case:Report"),
     ("`file:` + term", "file:config"),
+    ("`size:`", "size:>1mb"),
+    ("`dm:` range", "dm:2020..2021-06"),
+    ("`ext:` list", "ext:jpg;png;gif"),
+    ("`ext:` + `size:` + term", "ext:pdf size:>100kb report"),
     ("`regex:`", "regex:^report.*\\.pdf$"),
 ];
 

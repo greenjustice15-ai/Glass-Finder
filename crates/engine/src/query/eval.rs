@@ -326,6 +326,22 @@ impl Ctx<'_> {
     fn eval(&self, node: &PNode, dom: &[u64]) -> Vec<u64> {
         match node {
             PNode::All => dom.to_vec(),
+            PNode::Nothing => self.zeros(),
+            PNode::Number { property, values } => match property.column(self.store) {
+                Some(col) => self.per_entry(dom, |id| values.contains(col[id])),
+                None if values.matches_unknown() => dom.to_vec(),
+                None => self.zeros(),
+            },
+            PNode::Attributes(t) => match self.store.attributes_column() {
+                Some(col) => self.per_entry(dom, |id| t.matches(known_attributes(col[id]))),
+                None => self.zeros(),
+            },
+            PNode::Extension(m) => {
+                let fl = self.store.flags_column();
+                self.per_entry(dom, |id| {
+                    m.matches(self.name(id), fl[id] & flags::FOLDER != 0)
+                })
+            }
             PNode::Flags { mask, value } => {
                 let mut r = self.flag_test(*mask, *value);
                 and_assign(&mut r, dom);
@@ -397,7 +413,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// Tests each domain entry with `f`.
+    /// Tests each domain entry with `f` (ids are store indices).
     fn per_entry(&self, dom: &[u64], mut f: impl FnMut(usize) -> bool) -> Vec<u64> {
         let mut out = self.zeros();
         for (wi, &w) in dom.iter().enumerate() {
@@ -763,6 +779,11 @@ fn get_bit(w: &[u64], i: usize) -> bool {
 
 fn set_bit(w: &mut [u64], i: usize) {
     w[i / 64] |= 1 << (i % 64);
+}
+
+/// A stored attributes value; `None` when unknown.
+fn known_attributes(a: u32) -> Option<u32> {
+    (a != crate::index::store::UNKNOWN_ATTRIBUTES).then_some(a)
 }
 
 fn and_assign(a: &mut [u64], b: &[u64]) {

@@ -75,6 +75,51 @@ const MODIFIERS: &[(&str, ModifierKind)] = &[
     ("ww", ModifierKind::WholeWords),
 ];
 
+/// A search function (PARITY 1.10) the engine evaluates. M3.1 adds the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Function {
+    /// `size:` (FN-010).
+    Size,
+    /// `date-modified:`, `dm:` (FN-001).
+    DateModified,
+    /// `date-created:`, `dc:` (FN-002).
+    DateCreated,
+    /// `date-accessed:`, `da:` (FN-003).
+    DateAccessed,
+    /// `attributes:`, `attrib:`, `attr:` (FN-060).
+    Attributes,
+    /// `ext:` (FN-042): a `;` list.
+    Ext,
+    /// `extension:` (FN-043): one extension.
+    Extension,
+}
+
+/// Function names after [`normalize_name`]. Sorted for binary search.
+const FUNCTIONS: &[(&str, Function)] = &[
+    ("attr", Function::Attributes),
+    ("attrib", Function::Attributes),
+    ("attributes", Function::Attributes),
+    ("da", Function::DateAccessed),
+    ("dateaccessed", Function::DateAccessed),
+    ("datecreated", Function::DateCreated),
+    ("datemodified", Function::DateModified),
+    ("dc", Function::DateCreated),
+    ("dm", Function::DateModified),
+    ("ext", Function::Ext),
+    ("extension", Function::Extension),
+    ("size", Function::Size),
+];
+
+/// Looks up a function name as written (before the `:`). Unknown names give
+/// `None`, and the text stays literal.
+pub fn lookup_function(name: &str) -> Option<Function> {
+    let n = normalize_name(name);
+    FUNCTIONS
+        .binary_search_by(|(k, _)| (*k).cmp(n.as_str()))
+        .ok()
+        .map(|i| FUNCTIONS[i].1)
+}
+
 /// Lower-cases ASCII letters and drops dashes: modifier and function names are
 /// case-insensitive and their dashes are optional (SYN-015).
 pub fn normalize_name(name: &str) -> String {
@@ -252,6 +297,51 @@ pub fn scan_prefix(cur: &Cursor) -> Option<Prefix> {
     })
 }
 
+/// Reads a `function:` prefix at the cursor without consuming it: the
+/// function and the characters the prefix takes, colon included.
+pub fn scan_function(cur: &Cursor) -> Option<(Function, usize)> {
+    let mut name = String::new();
+    let mut n = 0;
+    while let Some(c) = cur.peek_at(n) {
+        if c == ':' {
+            return lookup_function(&name).map(|f| (f, n + 1));
+        }
+        if c == '"' || c == '|' || c == '<' || c == '>' || c == '?' || c == '*' || is_space(c) {
+            return None;
+        }
+        name.push(c);
+        n += 1;
+        if n > 64 {
+            return None;
+        }
+    }
+    None
+}
+
+/// Reads a function's value at the cursor: leading comparison characters
+/// (`<`, `>`, `=`, `!`) belong to it, so `size:<1mb` and `<size:>1mb>`
+/// work; after them it reads like [`scan_text`] with `<` literal.
+pub fn scan_value(cur: &mut Cursor, in_group: bool) -> TermText {
+    let mut text = String::new();
+    while let Some(c) = cur.peek().filter(|c| matches!(c, '<' | '>' | '=' | '!')) {
+        text.push(c);
+        cur.bump();
+    }
+    let rest = scan_text(
+        cur,
+        TextMode {
+            regex: false,
+            in_group,
+            groups_allowed: false,
+        },
+    );
+    text.push_str(&rest.text);
+    TermText {
+        text,
+        quoted: rest.quoted,
+    }
+}
+
 /// How [`scan_text`] reads a term.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextMode {
@@ -314,6 +404,36 @@ mod tests {
     #[test]
     fn modifier_table_is_sorted() {
         assert!(MODIFIERS.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(FUNCTIONS.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn functions_and_values() {
+        assert_eq!(
+            lookup_function("Date-Modified"),
+            Some(Function::DateModified)
+        );
+        assert_eq!(lookup_function("DM"), Some(Function::DateModified));
+        assert_eq!(lookup_function("attr"), Some(Function::Attributes));
+        assert_eq!(lookup_function("case"), None);
+        assert_eq!(
+            scan_function(&Cursor::new("size:>1mb")),
+            Some((Function::Size, 5))
+        );
+        assert_eq!(scan_function(&Cursor::new("?size:1")), None);
+        assert_eq!(scan_function(&Cursor::new("sizes:1")), None);
+        assert_eq!(scan_function(&Cursor::new("size")), None);
+        let mut c = Cursor::new("<1mb foo");
+        assert_eq!(scan_value(&mut c, false).text, "<1mb");
+        let mut c = Cursor::new(">=1kb> x");
+        assert_eq!(scan_value(&mut c, true).text, ">=1kb");
+        assert_eq!(c.peek(), Some('>'));
+        let mut c = Cursor::new("\"2024-01-01 10:00\"|x");
+        let v = scan_value(&mut c, false);
+        assert_eq!((v.text.as_str(), v.quoted), ("2024-01-01 10:00", true));
+        assert_eq!(c.peek(), Some('|'));
+        let mut c = Cursor::new("a<b");
+        assert_eq!(scan_value(&mut c, false).text, "a<b");
     }
 
     #[test]

@@ -8,15 +8,26 @@
 //! [`resolve`]: super::parse::resolve
 
 use super::options::SearchOptions;
-use super::parse::{KindFilter, Node, TextSpec, parse, resolve};
+use super::parse::{KindFilter, Node, TextSpec, parse, resolve, resolve_at};
 use super::plan::{compile_regex, regex_fallback};
 use super::text::{Folding, fold_bytes, fold_char, is_word_char};
+use super::value::{DateContext, ExtTest, UNKNOWN, extension_of};
 use crate::index::store::{EntryId, Store};
 use std::collections::HashMap;
 
 /// Ids of the live entries matching `text`, ascending.
 pub fn evaluate(store: &Store, text: &str, options: &SearchOptions) -> Vec<u32> {
     evaluate_node(store, &resolve(&parse(text, options), options))
+}
+
+/// [`evaluate`] with dates read against `dates`.
+pub fn evaluate_at(
+    store: &Store,
+    text: &str,
+    options: &SearchOptions,
+    dates: &DateContext,
+) -> Vec<u32> {
+    evaluate_node(store, &resolve_at(&parse(text, options), options, dates))
 }
 
 /// Ids of the live entries matching a resolved tree, ascending.
@@ -55,6 +66,12 @@ impl Cache {
 fn matches(store: &Store, id: EntryId, node: &Node, cache: &mut Cache) -> bool {
     match node {
         Node::All => true,
+        Node::Nothing => false,
+        Node::Number { property, values } => {
+            values.contains(property.get(store, id).unwrap_or(UNKNOWN))
+        }
+        Node::Attributes(t) => t.matches(store.attributes(id)),
+        Node::Extension(t) => ext_matches(store, id, t, cache),
         Node::Kind(KindFilter::Files) => !store.is_folder(id),
         Node::Kind(KindFilter::Folders) => store.is_folder(id),
         Node::Drive(c) => {
@@ -70,6 +87,36 @@ fn matches(store: &Store, id: EntryId, node: &Node, cache: &mut Cache) -> bool {
         Node::And(xs) => xs.iter().all(|x| matches(store, id, x, cache)),
         Node::Or(xs) => xs.iter().any(|x| matches(store, id, x, cache)),
     }
+}
+
+/// `ext:` as a regex over the folded extension (folders have none).
+fn ext_matches(store: &Store, id: EntryId, t: &ExtTest, cache: &mut Cache) -> bool {
+    let folding = Folding {
+        match_case: t.match_case,
+        match_diacritics: t.match_diacritics,
+    };
+    let ext = if store.is_folder(id) {
+        &[][..]
+    } else {
+        extension_of(store.name(id).as_bytes())
+    };
+    let hay = fold_bytes(ext, folding);
+    t.extensions.iter().any(|e| {
+        let mut re = String::from(r"\A(?s:");
+        for c in e.chars() {
+            match c {
+                '*' if t.wildcards => re.push_str(".*"),
+                '?' if t.wildcards => re.push('.'),
+                c => {
+                    if let Some(f) = fold_char(c, folding) {
+                        re.push_str(&regex::escape(f.encode_utf8(&mut [0; 4])));
+                    }
+                }
+            }
+        }
+        re.push_str(r")\z");
+        cache.text(&re).is_some_and(|r| r.is_match(&hay))
+    })
 }
 
 fn target(store: &Store, id: EntryId, path: bool) -> Vec<u8> {

@@ -23,8 +23,9 @@
 //!   the full path is built per candidate. Wildcard terms anchored at the end
 //!   first filter on the name with the pattern's last `\`-segment.
 
-use super::parse::{KindFilter, Node, TextSpec};
+use super::parse::{KindFilter, Node, NumberProperty, TextSpec};
 use super::text::{Folding, Pattern, Token, fold_str};
+use super::value::{AttrTest, ExtTest, ValueSet, extension_of};
 use crate::index::store::flags;
 use memchr::memmem;
 use std::sync::Arc;
@@ -44,6 +45,17 @@ pub(crate) struct Plan {
 #[derive(Clone, Debug)]
 pub(crate) enum PNode {
     All,
+    /// No entry.
+    Nothing,
+    /// A number column within a value set.
+    Number {
+        property: NumberProperty,
+        values: Arc<ValueSet>,
+    },
+    /// `attrib:`.
+    Attributes(Arc<AttrTest>),
+    /// `ext:`: files whose extension matches one of the patterns.
+    Extension(Arc<ExtMatcher>),
     /// `flags & mask == value`.
     Flags {
         mask: u16,
@@ -168,6 +180,64 @@ pub(crate) fn with_folded<R>(bytes: &[u8], folding: Folding, f: impl FnOnce(&[u8
     })
 }
 
+/// An `ext:` matcher: one whole-text pattern per extension.
+#[derive(Clone, Debug)]
+pub(crate) struct ExtMatcher {
+    patterns: Vec<Pattern>,
+    folding: Folding,
+    /// Every extension is an ASCII literal: an ASCII extension is compared
+    /// byte by byte (ignoring ASCII case unless Match Case), which is what
+    /// folding gives for ASCII text. Other extensions take the folded path.
+    ascii: Option<Vec<Vec<u8>>>,
+}
+
+impl ExtMatcher {
+    fn new(t: &ExtTest) -> Self {
+        let folding = Folding {
+            match_case: t.match_case,
+            match_diacritics: t.match_diacritics,
+        };
+        let patterns = t
+            .extensions
+            .iter()
+            .map(|e| {
+                let wildcards = t.wildcards && e.contains(['*', '?']);
+                Pattern::new(e, folding, wildcards, true, true, false)
+            })
+            .collect();
+        let literal = |e: &String| e.is_ascii() && !(t.wildcards && e.contains(['*', '?']));
+        let ascii = t
+            .extensions
+            .iter()
+            .all(literal)
+            .then(|| t.extensions.iter().map(|e| e.as_bytes().to_vec()).collect());
+        Self {
+            patterns,
+            folding,
+            ascii,
+        }
+    }
+
+    /// Tests an entry: folders have no extension.
+    pub fn matches(&self, name: &[u8], folder: bool) -> bool {
+        let ext = if folder { &[][..] } else { extension_of(name) };
+        if let Some(lits) = &self.ascii
+            && ext.is_ascii()
+        {
+            return lits.iter().any(|l| {
+                if self.folding.match_case {
+                    l == ext
+                } else {
+                    l.eq_ignore_ascii_case(ext)
+                }
+            });
+        }
+        with_folded(ext, self.folding, |h| {
+            self.patterns.iter().any(|p| p.is_match(h))
+        })
+    }
+}
+
 /// A `regex:` term.
 #[derive(Clone, Debug)]
 pub(crate) struct RegexTerm {
@@ -276,6 +346,13 @@ pub(crate) fn build(node: &Node) -> Plan {
 fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
     match node {
         Node::All => PNode::All,
+        Node::Nothing => PNode::Nothing,
+        Node::Number { property, values } => PNode::Number {
+            property: *property,
+            values: Arc::new(values.clone()),
+        },
+        Node::Attributes(t) => PNode::Attributes(Arc::new(t.clone())),
+        Node::Extension(t) => PNode::Extension(Arc::new(ExtMatcher::new(t))),
         Node::Kind(KindFilter::Files) => PNode::Flags {
             mask: flags::FOLDER,
             value: 0,
@@ -291,6 +368,8 @@ fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
         Node::Text(spec) => build_text(spec, preps),
         Node::Not(x) => match build_node(x, preps) {
             PNode::Not(inner) => *inner,
+            PNode::All => PNode::Nothing,
+            PNode::Nothing => PNode::All,
             other => PNode::Not(Box::new(other)),
         },
         Node::And(xs) => {
@@ -298,6 +377,7 @@ fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
             for x in xs {
                 match build_node(x, preps) {
                     PNode::All => {}
+                    PNode::Nothing => return PNode::Nothing,
                     PNode::And(inner) => items.extend(inner),
                     other => items.push(other),
                 }
@@ -314,13 +394,14 @@ fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
             for x in xs {
                 match build_node(x, preps) {
                     PNode::All => return PNode::All,
+                    PNode::Nothing => {}
                     PNode::Or(inner) => items.extend(inner),
                     other => items.push(other),
                 }
             }
             items.sort_by_key(cost);
             match items.len() {
-                0 => PNode::All,
+                0 => PNode::Nothing,
                 1 => items.pop().unwrap_or(PNode::All),
                 _ => PNode::Or(items),
             }
@@ -437,8 +518,10 @@ fn last_component_filter(p: &Pattern, folding: Folding) -> Option<Pattern> {
 /// Cost class of a node (smaller runs first).
 pub(crate) fn cost(n: &PNode) -> u32 {
     match n {
-        PNode::All => 0,
+        PNode::All | PNode::Nothing => 0,
         PNode::Flags { .. } => 1,
+        PNode::Number { .. } | PNode::Attributes(_) => 2,
+        PNode::Extension(_) => 15,
         PNode::Name(t) if t.exact => 10,
         PNode::Name(_) => 20,
         PNode::PathFlag(_) | PNode::PathSeq(_) => 30,
@@ -479,6 +562,17 @@ fn implies(d: &Node, c: &Node) -> bool {
         return true;
     }
     match (d, c) {
+        (Node::Nothing, _) => true,
+        (
+            Node::Number {
+                property: p,
+                values: a,
+            },
+            Node::Number {
+                property: q,
+                values: b,
+            },
+        ) => p == q && a.is_subset_of(b),
         (Node::Text(a), Node::Text(b)) => {
             if !a.is_plain_substring() || !b.is_plain_substring() {
                 return false;
