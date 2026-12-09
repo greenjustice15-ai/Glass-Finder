@@ -33,7 +33,9 @@
 use gf_engine::index::snapshot::{self, VolumeRecord};
 use gf_engine::index::store::{ColumnConfig, EntryId, Store};
 use gf_engine::query::{Query, SearchEpoch, SearchOptions, SearchOutcome, Searcher};
-use gf_engine::results::{Row, SortColumn, SortIndex, SortedResults};
+use gf_engine::results::{
+    Highlighter, Range16, Row, SortColumn, SortIndex, SortedResults, delta_limit,
+};
 use gf_engine::source::crawler::{CrawlOptions, CrawlProgress, CrawlRoot, crawl};
 use gf_engine::source::ntfs::entries::{
     ApplyStats, NtfsBuilder, RecordChange, RecordState, VolumeMap,
@@ -140,9 +142,9 @@ struct Live {
     maps: Vec<VolumeMap>,
     /// Changed since it was last published.
     dirty: bool,
-    /// Entries were added, deleted, renamed or moved since then.
-    structural: bool,
-    /// Sort data of the last published copy.
+    /// Sort data of the last published copy. The store tracks its changes
+    /// since this sort data's base (`Store::track_changes`), so the next copy
+    /// gets a delta instead of a build.
     sort: Option<SortIndex>,
     /// Volumes still followed.
     following: usize,
@@ -193,6 +195,8 @@ pub struct View {
     pub index: Arc<Index>,
     /// The sorted results.
     pub results: SortedResults,
+    /// Marks the query's matches in the rows; `None` for the empty search.
+    pub highlighter: Option<Highlighter>,
 }
 
 /// Sort columns as the UI names them.
@@ -287,6 +291,13 @@ pub struct RowDto {
     pub size: Option<u64>,
     /// Date modified in milliseconds since 1970 (UTC); `None` if unknown.
     pub modified: Option<i64>,
+    /// Matched text in `name`: `[start, end)` in UTF-16 code units; left out
+    /// when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub name_highlights: Vec<Range16>,
+    /// Matched text in `path`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub path_highlights: Vec<Range16>,
 }
 
 impl From<Row> for RowDto {
@@ -297,6 +308,8 @@ impl From<Row> for RowDto {
             folder: r.folder,
             size: r.size,
             modified: r.date_modified.map(filetime_to_unix_ms),
+            name_highlights: r.name_highlights,
+            path_highlights: r.path_highlights,
         }
     }
 }
@@ -491,6 +504,7 @@ impl Core {
         };
         let column = SortColumn::from(request.sort);
         let start = Instant::now();
+        let mut highlighter = None;
         let results = if request.text.trim().is_empty() {
             session.searcher.clear();
             reply.search_ms = 0.0;
@@ -500,6 +514,7 @@ impl Core {
             sorted
         } else {
             let query = Query::parse(&request.text, &request.options());
+            highlighter = Some(Highlighter::new(&query)).filter(|h| !h.is_empty());
             match session.searcher.search(&index.store, query, &token) {
                 SearchOutcome::Cancelled => {
                     reply.cancelled = true;
@@ -528,8 +543,12 @@ impl Core {
         let id = self.next_view.fetch_add(1, Ordering::Relaxed) + 1;
         reply.view_id = id;
         reply.count = results.len() as u64;
-        *self.view.write().unwrap_or_else(PoisonError::into_inner) =
-            Some(Arc::new(View { id, index, results }));
+        *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(View {
+            id,
+            index,
+            results,
+            highlighter,
+        }));
         reply
     }
 
@@ -548,7 +567,12 @@ impl Core {
                 start,
                 rows: v
                     .results
-                    .rows(&v.index.store, start as usize, count)
+                    .rows_highlighted(
+                        &v.index.store,
+                        start as usize,
+                        count,
+                        v.highlighter.as_ref(),
+                    )
                     .into_iter()
                     .map(RowDto::from)
                     .collect(),
@@ -1012,6 +1036,9 @@ impl Core {
         source: &Arc<dyn VolumeSource>,
         notify: &Notify,
     ) {
+        let mut store = store;
+        // Changes are tracked from the content `sort` describes.
+        store.track_changes();
         let followed: Vec<(usize, u8, JournalStart)> = letters
             .iter()
             .zip(starts)
@@ -1024,7 +1051,6 @@ impl Core {
             store,
             maps,
             dirty: false,
-            structural: false,
             sort: Some(sort),
             following: followed.len(),
             volumes,
@@ -1071,7 +1097,6 @@ impl Core {
                         l.maps[volume].apply(&mut l.store, c, &mut stats);
                     }
                     l.dirty |= stats.changed();
-                    l.structural |= stats.inserted + stats.renamed + stats.moved + stats.deleted > 0;
                     add_stats(&mut l.stats, &stats);
                     if let Some(v) = l.volumes.get_mut(volume) {
                         v.checkpoint_usn = usn;
@@ -1129,7 +1154,7 @@ impl Core {
                         last_save = Instant::now();
                     }
                     let started = Instant::now();
-                    let (store, sort, volumes) = {
+                    let (store, previous, rebase, volumes) = {
                         let mut live = lock(&core.live);
                         let Some(l) = live.as_mut().filter(|l| l.id == id) else {
                             return;
@@ -1144,25 +1169,33 @@ impl Core {
                             continue;
                         }
                         l.dirty = false;
-                        // Only sizes, dates or attributes changed: the name
-                        // and path order still hold.
-                        let sort = if l.structural {
-                            None
-                        } else {
-                            l.sort.as_ref().and_then(|s| s.carried_over(&l.store))
-                        };
-                        l.structural = false;
-                        // Reclaim deleted ids once they are an eighth of all.
+                        // Reclaim deleted ids once they are an eighth of all
+                        // (the sort data is then built again).
                         let dead = l.store.len() - l.store.live_count();
-                        if sort.is_none() && dead > 1024 && dead * 8 > l.store.len() {
+                        if dead > 1024 && dead * 8 > l.store.len() {
                             let ids = l.store.compact();
                             for m in &mut l.maps {
                                 m.remap(&ids);
                             }
                         }
-                        (l.store.clone(), sort, l.volumes.clone())
+                        // A delta that grew too large is merged into new
+                        // sort data; the change log then starts again from
+                        // this copy, the new data's base.
+                        let rebase = l.store.changes().is_none_or(|c| {
+                            c.restructured() || c.count() > delta_limit(l.store.len())
+                        });
+                        let store = l.store.clone();
+                        if rebase {
+                            l.store.track_changes();
+                        }
+                        (store, l.sort.clone(), rebase, l.volumes.clone())
                     };
-                    let sort = sort.unwrap_or_else(|| SortIndex::build(&store));
+                    // The changed entries as a delta on the last sort data;
+                    // a build when the log cannot describe the changes.
+                    let sort = previous
+                        .and_then(|s| s.updated(&store))
+                        .map(|s| if rebase { s.rebased(&store) } else { s })
+                        .unwrap_or_else(|| SortIndex::build(&store));
                     if let Some(l) = lock(&core.live).as_mut().filter(|l| l.id == id) {
                         // Still valid if the writer changed meanwhile: then
                         // it is dirty and checked again next time.
@@ -1298,6 +1331,11 @@ mod tests {
         assert!(!rows.stale);
         let names: Vec<&str> = rows.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["reports", "report-2026.pdf", "Report-2025.pdf"]);
+        // The matched text is marked in the name, whatever its case.
+        for row in &rows.rows {
+            assert_eq!(row.name_highlights, [[0, 6]]);
+            assert!(row.path_highlights.is_empty());
+        }
         assert_eq!(rows.rows[1].path, "T:\\docs\\reports");
         assert_eq!(rows.rows[1].size, Some(100));
         assert!(rows.rows[1].modified.unwrap() > 1_600_000_000_000);
@@ -1315,6 +1353,11 @@ mod tests {
         // The empty search lists everything; a drive's full path ends in `\`.
         let all = core.search(&request("", SortKey::Path, false));
         assert_eq!(all.count, 8);
+        let rows = core.rows(all.view_id, 0, 8).rows;
+        assert!(rows.iter().all(|r| r.name_highlights.is_empty()));
+        // Empty highlights are left out of the JSON.
+        let json = serde_json::to_string(&rows[0]).unwrap();
+        assert!(!json.contains("Highlights"), "{json}");
         assert_eq!(core.full_path(all.view_id, 0).unwrap(), "T:\\");
         assert_eq!(core.full_path(all.view_id, 99), None);
     }
@@ -1615,6 +1658,27 @@ mod tests {
         }
         assert!(names(&core, "notes").is_empty());
         assert_eq!(core.status().indexed, 4);
+        // Published with the changed entries as a delta on the scan's sort
+        // data, not a new build.
+        let index = core.index().unwrap();
+        assert!(index.sort.delta_len() > 0);
+        assert_eq!(
+            SortedResults::everything(&index.store, &index.sort, SortColumn::Name, false)
+                .rows(&index.store, 0, 10)
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            SortedResults::everything(
+                &index.store,
+                &SortIndex::build(&index.store),
+                SortColumn::Name,
+                false
+            )
+            .rows(&index.store, 0, 10)
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>()
+        );
 
         // The source going away ends following; the index stays.
         drop(tx);

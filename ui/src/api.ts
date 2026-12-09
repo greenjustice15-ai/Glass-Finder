@@ -33,6 +33,10 @@ export interface Row {
   size: number | null;
   /** Milliseconds since 1970 (UTC). */
   modified: number | null;
+  /** Matched text in `name`: `[start, end)` in UTF-16 code units; absent when none. */
+  nameHighlights?: [number, number][];
+  /** Matched text in `path`. */
+  pathHighlights?: [number, number][];
 }
 
 export interface RowsReply {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Row, SortKey } from "../api";
-import { formatDate, formatSize } from "../format";
+import { formatDate, formatSize, splitHighlights } from "../format";
 import { actions, pendingLatency, rowCache, useUi } from "../store";
 import { scrollToShow, visibleRange } from "../virtual";
 
@@ -63,6 +63,24 @@ function FileIcon() {
   );
 }
 
+/** Text with the matched parts in bold, as Everything shows them. */
+function Highlighted({ text, ranges }: { text: string; ranges: [number, number][] | undefined }) {
+  if (!ranges || ranges.length === 0) return <>{text}</>;
+  return (
+    <>
+      {splitHighlights(text, ranges).map((p, i) =>
+        p.hit ? (
+          <b key={i} className="font-semibold">
+            {p.text}
+          </b>
+        ) : (
+          <span key={i}>{p.text}</span>
+        ),
+      )}
+    </>
+  );
+}
+
 function ResultRow({ row, index, top, selected }: { row: Row | undefined; index: number; top: number; selected: boolean }) {
   return (
     <div
@@ -90,14 +108,14 @@ function ResultRow({ row, index, top, selected }: { row: Row | undefined; index:
           <div className="flex min-w-0 items-center gap-1.5 px-2">
             {row.folder ? <FolderIcon /> : <FileIcon />}
             <span className="truncate" title={row.name}>
-              {row.name}
+              <Highlighted text={row.name} ranges={row.nameHighlights} />
             </span>
           </div>
           <div
             className={`truncate px-2 ${selected ? "" : "text-neutral-600 dark:text-neutral-400"}`}
             title={row.path}
           >
-            {row.path}
+            <Highlighted text={row.path} ranges={row.pathHighlights} />
           </div>
           <div className="truncate px-2 text-right tabular-nums">{formatSize(row.size)}</div>
           <div className="truncate px-2 tabular-nums">{formatDate(row.modified)}</div>

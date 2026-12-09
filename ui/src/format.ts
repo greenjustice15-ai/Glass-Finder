@@ -41,3 +41,29 @@ export function joinPath(path: string, name: string): string {
   if (path === "") return name.endsWith(":") ? `${name}\\` : name;
   return path.endsWith("\\") ? path + name : `${path}\\${name}`;
 }
+
+/** A piece of shown text; `hit` marks matched text. */
+export interface Piece {
+  text: string;
+  hit: boolean;
+}
+
+/**
+ * Splits `text` at the highlighted ranges (`[start, end)` in UTF-16 code
+ * units, sorted, not overlapping, as the engine sends them). Ranges outside
+ * the text are clipped.
+ */
+export function splitHighlights(text: string, ranges: [number, number][] | undefined): Piece[] {
+  if (!ranges || ranges.length === 0) return [{ text, hit: false }];
+  const pieces: Piece[] = [];
+  let at = 0;
+  for (const [s, e] of ranges) {
+    const start = Math.max(at, Math.min(s, text.length));
+    const end = Math.max(start, Math.min(e, text.length));
+    if (start > at) pieces.push({ text: text.slice(at, start), hit: false });
+    if (end > start) pieces.push({ text: text.slice(start, end), hit: true });
+    at = end;
+  }
+  if (at < text.length) pieces.push({ text: text.slice(at), hit: false });
+  return pieces;
+}
