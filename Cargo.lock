@@ -1311,7 +1311,10 @@ name = "gf-service"
 version = "0.1.0"
 dependencies = [
  "gf-build",
+ "gf-engine",
+ "gf-protocol",
  "gf-winapp",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

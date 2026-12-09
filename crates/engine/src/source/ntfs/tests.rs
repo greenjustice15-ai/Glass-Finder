@@ -41,6 +41,23 @@ fn fixups_restore_the_stride_ends() {
     // Everything but the array itself is back as before.
     assert_eq!(&disk[..0x30], &plain[..0x30]);
     assert_eq!(&disk[0x38..], &plain[0x38..]);
+
+    // A record from memory comes fixed up already.
+    let lenient = ParseOptions {
+        fixups_may_be_applied: true,
+        ..ParseOptions::default()
+    };
+    let from_disk = FileRecord::parse(&mut rec.build(), ParseOptions::default()).unwrap();
+    let mut memory = disk.clone();
+    assert_eq!(
+        FileRecord::parse(&mut memory.clone(), ParseOptions::default()),
+        Err(ParseError::FixupMismatch)
+    );
+    assert_eq!(FileRecord::parse(&mut memory, lenient).unwrap(), from_disk);
+    assert_eq!(
+        FileRecord::parse(&mut rec.build(), lenient).unwrap(),
+        from_disk
+    );
 }
 
 #[test]
@@ -157,7 +174,14 @@ fn directories_and_non_resident_data() {
         .build();
     let plain = FileRecord::parse(&mut big.clone(), ParseOptions::default()).unwrap();
     assert!(plain.data_extents.is_empty());
-    let with = FileRecord::parse(&mut big, ParseOptions { data_runs: true }).unwrap();
+    let with = FileRecord::parse(
+        &mut big,
+        ParseOptions {
+            data_runs: true,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap();
     let d = with.data.unwrap();
     assert_eq!(
         (d.size, d.allocated, d.resident),
@@ -1081,11 +1105,11 @@ proptest! {
         if let Ok(b) = UsnBuffer::parse(&bytes) {
             let _ = b.records().count();
         }
-        let _ = FileRecord::parse(&mut bytes.clone(), ParseOptions { data_runs: true });
+        let _ = FileRecord::parse(&mut bytes.clone(), ParseOptions { data_runs: true, ..ParseOptions::default() });
         if bytes.len() >= 4 {
             bytes[..4].copy_from_slice(b"FILE");
         }
-        let _ = FileRecord::parse(&mut bytes, ParseOptions { data_runs: true });
+        let _ = FileRecord::parse(&mut bytes, ParseOptions { data_runs: true, ..ParseOptions::default() });
     }
 
     #[test]
@@ -1112,7 +1136,7 @@ proptest! {
                 b[at] = v;
             }
         }
-        let _ = FileRecord::parse(&mut b, ParseOptions { data_runs: true });
+        let _ = FileRecord::parse(&mut b, ParseOptions { data_runs: true, ..ParseOptions::default() });
     }
 
     #[test]

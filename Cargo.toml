@@ -32,6 +32,8 @@ publish = false
 embed-resource = "3.0.12"
 gf-build = { path = "crates/build" }
 gf-engine = { path = "crates/engine" }
+gf-protocol = { path = "crates/protocol" }
+gf-service = { path = "crates/service" }
 gf-testkit = { path = "crates/testkit" }
 gf-winapp = { path = "crates/winapp" }
 memchr = "2.8"

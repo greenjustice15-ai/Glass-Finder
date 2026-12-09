@@ -47,6 +47,29 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// Where [`MftVolume::read_state_from`] gets single MFT records.
+pub trait RecordSource {
+    /// The bytes of a record, `None` when it is not in use (sources that
+    /// cannot tell return the bytes and the parser decides).
+    ///
+    /// # Errors
+    ///
+    /// When reading fails.
+    fn fetch(&self, record: u64) -> Result<Option<Vec<u8>>, ScanError>;
+
+    /// True when the bytes may come with the fixups already applied (records
+    /// from memory rather than the disk).
+    fn fixups_may_be_applied(&self) -> bool {
+        false
+    }
+}
+
+impl<R: ReadAt + Sync> RecordSource for MftVolume<R> {
+    fn fetch(&self, record: u64) -> Result<Option<Vec<u8>>, ScanError> {
+        self.read_record(record).map(Some)
+    }
+}
+
 /// Reads bytes at an absolute offset. Implemented for files (a volume
 /// handle on Windows, an image file anywhere) and for byte slices (tests).
 pub trait ReadAt {
@@ -365,7 +388,10 @@ impl<R: ReadAt + Sync> MftVolume<R> {
             clusters: rs.div_ceil(cs),
         }];
         let mut raw = self.read_along(&start, 0, rs as usize)?;
-        let options = ParseOptions { data_runs: true };
+        let options = ParseOptions {
+            data_runs: true,
+            ..ParseOptions::default()
+        };
         let rec0 = FileRecord::parse(&mut raw, options)?;
         if !rec0.in_use() || rec0.base.is_some() {
             return Err(bad("$MFT record").into());
@@ -560,8 +586,31 @@ impl<R: ReadAt + Sync> MftVolume<R> {
     ///
     /// When reading fails or the record is torn or corrupt.
     pub fn read_state(&self, record: u64) -> Result<Option<RecordState>, ScanError> {
-        let mut raw = self.read_record(record)?;
-        let base = match FileRecord::parse(&mut raw, ParseOptions::default()) {
+        self.read_state_from(record, self)
+    }
+
+    /// Like [`MftVolume::read_state`], with the records (base and extension)
+    /// taken from `source`; only a non-resident attribute list is read from
+    /// this volume. On Windows the service reads records through
+    /// `FSCTL_GET_NTFS_FILE_RECORD`, which sees changes not yet written to
+    /// the disk.
+    ///
+    /// # Errors
+    ///
+    /// As for [`MftVolume::read_state`].
+    pub fn read_state_from(
+        &self,
+        record: u64,
+        source: &dyn RecordSource,
+    ) -> Result<Option<RecordState>, ScanError> {
+        let options = ParseOptions {
+            fixups_may_be_applied: source.fixups_may_be_applied(),
+            ..ParseOptions::default()
+        };
+        let Some(mut raw) = source.fetch(record)? else {
+            return Ok(None);
+        };
+        let base = match FileRecord::parse(&mut raw, options) {
             Ok(r) => r,
             Err(ParseError::NotAFileRecord) => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -588,8 +637,10 @@ impl<R: ReadAt + Sync> MftVolume<R> {
             others.sort_unstable();
             others.dedup();
             for other in others {
-                let mut raw = self.read_record(other.record)?;
-                let ext = FileRecord::parse(&mut raw, ParseOptions::default())?;
+                let Some(mut raw) = source.fetch(other.record)? else {
+                    continue;
+                };
+                let ext = FileRecord::parse(&mut raw, options)?;
                 let base_ref = FileReference {
                     record,
                     sequence: state.state.sequence,

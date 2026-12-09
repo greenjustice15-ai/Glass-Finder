@@ -62,6 +62,13 @@ pub const ATTRIBUTE_DIRECTORY: u32 = 0x10;
 /// the update sequence number, [`ParseError::Corrupt`] if the array does not
 /// fit the buffer.
 pub fn apply_fixups(buf: &mut [u8]) -> Result<(), ParseError> {
+    fixups(buf, false)
+}
+
+/// [`apply_fixups`]; with `may_be_applied`, a stride end that does not hold
+/// the update sequence number is taken as already fixed up (records that
+/// Windows returns from memory) instead of torn.
+fn fixups(buf: &mut [u8], may_be_applied: bool) -> Result<(), ParseError> {
     let bad = ParseError::Corrupt("update sequence array");
     let usa_offset = usize::from(u16_at(buf, 4).ok_or(bad)?);
     let usa_count = usize::from(u16_at(buf, 6).ok_or(bad)?);
@@ -79,6 +86,9 @@ pub fn apply_fixups(buf: &mut [u8]) -> Result<(), ParseError> {
     for i in 0..strides {
         let pos = i * FIXUP_STRIDE + FIXUP_STRIDE - 2;
         if buf[pos..pos + 2] != usn {
+            if may_be_applied {
+                continue;
+            }
             return Err(ParseError::FixupMismatch);
         }
         let src = usa_offset + 2 + 2 * i;
@@ -95,6 +105,13 @@ pub struct ParseOptions {
     /// [`FileRecord::data_extents`] (needed for `$MFT` itself, not for the
     /// index).
     pub data_runs: bool,
+    /// The record may come with its fixups already applied (from
+    /// `FSCTL_GET_NTFS_FILE_RECORD`, which returns the copy in memory): a
+    /// stride end without the update sequence number is then taken as fixed
+    /// up instead of torn. Should it hold that number by chance (1 in 65 536)
+    /// while the record changed in memory since the last write, its last two
+    /// bytes come out stale.
+    pub fixups_may_be_applied: bool,
 }
 
 /// `$STANDARD_INFORMATION`: the dates and attributes Windows shows.
@@ -294,7 +311,7 @@ impl FileRecord {
         if buf.len() < 0x30 {
             return Err(ParseError::Corrupt("record header"));
         }
-        apply_fixups(buf)?;
+        fixups(buf, options.fixups_may_be_applied)?;
         let buf: &[u8] = buf;
         let bad = ParseError::Corrupt;
         let sequence = u16_at(buf, 0x10).ok_or(bad("record header"))?;
