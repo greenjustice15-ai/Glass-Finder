@@ -70,6 +70,8 @@ pub mod section {
     pub const FLAGS: u32 = 4;
     /// Ids whose names lie outside the ordered region, `u32`, ascending.
     pub const NAMES_OUT_OF_ORDER: u32 = 5;
+    /// MFT sequence numbers, `u16` per entry (stores built from NTFS only).
+    pub const MFT_SEQUENCE: u32 = 6;
     /// Size, `u64` per entry.
     pub const SIZE: u32 = 10;
     /// Date modified, `u64` per entry.
@@ -360,6 +362,9 @@ pub fn save(
     if let Some(col) = store.attributes_column() {
         sections.push((section::ATTRIBUTES, Payload::U32(col)));
     }
+    if let Some(col) = store.mft_sequence_column() {
+        sections.push((section::MFT_SEQUENCE, Payload::U16(col)));
+    }
     if let Some(sort) = sort.filter(|s| s.is_current(store)) {
         let [name_order, name_rank, path_order] = sort.parts();
         sections.push((section::SORT_NAME_ORDER, Payload::U32(name_order)));
@@ -472,6 +477,7 @@ fn section_name(id: u32) -> &'static str {
         section::PARENTS => "parents",
         section::FLAGS => "flags",
         section::NAMES_OUT_OF_ORDER => "renamed entries",
+        section::MFT_SEQUENCE => "MFT sequence",
         section::SIZE => "size",
         section::DATE_MODIFIED => "date modified",
         section::DATE_CREATED => "date created",
@@ -618,6 +624,9 @@ pub fn load(path: &Path) -> Result<Snapshot, SnapshotError> {
             section::PARENTS => parts.parents = u32s()?,
             section::FLAGS => parts.flags = to_vec(bytes, u16::from_le_bytes)?,
             section::NAMES_OUT_OF_ORDER => parts.names_out_of_order = u32s()?,
+            section::MFT_SEQUENCE => {
+                parts.mft_sequence = Some(to_vec(bytes, u16::from_le_bytes)?);
+            }
             section::SIZE => parts.size = Some(u64s()?),
             section::DATE_MODIFIED => parts.date_modified = Some(u64s()?),
             section::DATE_CREATED => parts.date_created = Some(u64s()?),

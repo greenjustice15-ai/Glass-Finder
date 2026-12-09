@@ -19,6 +19,7 @@ pub(crate) struct StoreParts {
     pub(crate) date_created: Option<Vec<u64>>,
     pub(crate) date_accessed: Option<Vec<u64>>,
     pub(crate) attributes: Option<Vec<u32>>,
+    pub(crate) mft_sequence: Option<Vec<u16>>,
     pub(crate) ordered_name_end: usize,
     pub(crate) names_out_of_order: Vec<u32>,
     pub(crate) dead_name_bytes: usize,
@@ -63,6 +64,9 @@ impl Store {
             )
         {
             return Err("optional columns do not match the column settings");
+        }
+        if p.mft_sequence.as_ref().is_some_and(|col| col.len() != n) {
+            return Err("column lengths differ");
         }
         let pool = &p.name_pool;
         if p.ordered_name_end > pool.len() || p.dead_name_bytes > pool.len() {
@@ -118,6 +122,7 @@ impl Store {
                 date_accessed: p.date_accessed,
                 attributes: p.attributes,
             },
+            mft_sequence: p.mft_sequence,
             roots,
             live,
             ordered_name_end: p.ordered_name_end,

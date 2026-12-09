@@ -12,6 +12,7 @@
 //! | date modified | `u64` FILETIME | default on |
 //! | date created, date accessed | `u64` FILETIME | optional |
 //! | attributes | `u32` | optional |
+//! | MFT sequence | `u16` | stores built from NTFS (`source::ntfs`) |
 //!
 //! The name pool is one contiguous byte buffer. Each name is a varint length
 //! (1 byte under 128, else 2) followed by its WTF-8 bytes ([`Name`]).
@@ -58,7 +59,7 @@ mod columns;
 mod name;
 mod parts;
 
-pub use builder::{BuildEntry, BuildReport, StoreBuilder};
+pub use builder::{BuildEntry, BuildReport, MftFields, StoreBuilder};
 pub use columns::{ATTRIBUTE_DIRECTORY, ColumnConfig, Meta, UNKNOWN_ATTRIBUTES, UNKNOWN_U64};
 pub use name::{MAX_NAME_BYTES, MAX_NAME_UNITS, Name, NameBuf, NameError};
 pub(crate) use parts::StoreParts;
@@ -71,10 +72,9 @@ use std::fmt;
 
 /// Bits of the flags column.
 ///
-/// Bits 0 to 3 are used now. Bits 4 to 7 and 12 to 15 are reserved for M1.5:
-/// hard-link secondary names, offline entries and the volume index (16
-/// volumes per store; more use a second store). The MFT sequence column
-/// (`u16`, NTFS volumes only) also arrives with M1.5 as one more plain vector.
+/// Bits 0 to 4 are used. Bits 5 to 7 and 12 to 15 are reserved: offline
+/// entries and the volume index (16 volumes per store; more use a second
+/// store), which arrive with the service (M1.6).
 pub mod flags {
     /// The entry is a folder.
     pub const FOLDER: u16 = 0x0001;
@@ -85,11 +85,14 @@ pub mod flags {
     /// The folder was created only because a file list named something below
     /// it (Everything's "reconstructed folder").
     pub const RECONSTRUCTED: u16 = 0x0008;
-    /// Reserved (M1.5): a secondary hard-link name of another entry's file.
+    /// A further hard-link name of a file (NTFS: one MFT record with several
+    /// names). The entry is a full entry with its own name and parent; the
+    /// flag only says that the same file is also listed under another name,
+    /// the entry without the flag.
     pub const HARD_LINK_SECONDARY: u16 = 0x0010;
-    /// Reserved (M1.5): the entry's volume is offline.
+    /// Reserved (M1.6): the entry's volume is offline.
     pub const OFFLINE: u16 = 0x0020;
-    /// Reserved (M1.5): volume index, bits 12 to 15.
+    /// Reserved (M1.6): volume index, bits 12 to 15.
     pub const VOLUME_MASK: u16 = 0xF000;
     /// Shift of the volume index.
     pub const VOLUME_SHIFT: u32 = 12;
@@ -228,6 +231,8 @@ pub struct StoreMemory {
     pub date_accessed: usize,
     /// Attributes column.
     pub attributes: usize,
+    /// MFT sequence column (stores built from NTFS only).
+    pub mft_sequence: usize,
     /// Root list and out-of-order name list.
     pub bookkeeping: usize,
     /// Lazy children index (CSR), when built.
@@ -246,6 +251,7 @@ impl StoreMemory {
             + self.date_created
             + self.date_accessed
             + self.attributes
+            + self.mft_sequence
             + self.bookkeeping
     }
 
@@ -264,6 +270,9 @@ pub struct Store {
     pub(crate) parents: Vec<u32>,
     pub(crate) flags: Vec<u16>,
     pub(crate) meta: MetaColumns,
+    /// MFT sequence number per entry, in stores built from NTFS; 0 for
+    /// entries inserted later without one.
+    pub(crate) mft_sequence: Option<Vec<u16>>,
     /// Live volume roots, ascending.
     pub(crate) roots: Vec<u32>,
     pub(crate) live: usize,
@@ -297,6 +306,7 @@ impl Store {
             parents: Vec::new(),
             flags: Vec::new(),
             meta: MetaColumns::new(config, 0),
+            mft_sequence: None,
             roots: Vec::new(),
             live: 0,
             ordered_name_end: 0,
@@ -426,6 +436,18 @@ impl Store {
         (a != UNKNOWN_ATTRIBUTES).then_some(a)
     }
 
+    /// True for a further hard-link name of a file ([`flags::HARD_LINK_SECONDARY`]).
+    pub fn is_hard_link_secondary(&self, id: EntryId) -> bool {
+        self.flags(id) & flags::HARD_LINK_SECONDARY != 0
+    }
+
+    /// The MFT record's sequence number, in stores built from NTFS; `None`
+    /// for other stores. It tells a USN file reference to a reused record
+    /// apart from the entry (M1.6). 0 for entries inserted without one.
+    pub fn mft_sequence(&self, id: EntryId) -> Option<u16> {
+        self.mft_sequence.as_ref().map(|col| col[id.index()])
+    }
+
     // ----- raw columns for scanners, rank builders and snapshots ------------
 
     /// The name offset column (`name_offsets()[id]` is the start of the varint).
@@ -500,6 +522,11 @@ impl Store {
         self.meta.attributes.as_deref()
     }
 
+    /// The MFT sequence column, in stores built from NTFS.
+    pub fn mft_sequence_column(&self) -> Option<&[u16]> {
+        self.mft_sequence.as_deref()
+    }
+
     /// Heap bytes per column (capacities, so this is what the process holds).
     pub fn heap_bytes(&self) -> StoreMemory {
         StoreMemory {
@@ -512,6 +539,7 @@ impl Store {
             date_created: opt_vec_bytes(&self.meta.date_created),
             date_accessed: opt_vec_bytes(&self.meta.date_accessed),
             attributes: opt_vec_bytes(&self.meta.attributes),
+            mft_sequence: opt_vec_bytes(&self.mft_sequence),
             bookkeeping: vec_bytes(&self.roots) + vec_bytes(&self.names_out_of_order),
             children_index: self.children.as_ref().map_or(0, ChildIndex::heap_bytes),
         }
@@ -538,6 +566,9 @@ impl Store {
         self.parents.shrink_to_fit();
         self.flags.shrink_to_fit();
         self.meta.shrink_to_fit();
+        if let Some(col) = &mut self.mft_sequence {
+            col.shrink_to_fit();
+        }
         self.roots.shrink_to_fit();
         self.names_out_of_order.shrink_to_fit();
     }
@@ -608,6 +639,9 @@ impl Store {
             m.size = 0;
         }
         self.meta.push(&m);
+        if let Some(col) = &mut self.mft_sequence {
+            col.push(0);
+        }
         self.live += 1;
         Ok(EntryId(id))
     }
@@ -742,6 +776,17 @@ impl Store {
         Ok(())
     }
 
+    /// Sets the MFT sequence number (dropped if the store has no such column,
+    /// that is, was not built from NTFS).
+    pub fn set_mft_sequence(&mut self, id: EntryId, value: u16) -> Result<(), StoreError> {
+        self.touch();
+        self.check_live(id)?;
+        if let Some(c) = &mut self.mft_sequence {
+            c[id.index()] = value;
+        }
+        Ok(())
+    }
+
     /// Clears the reconstructed flag (a file list now names the folder itself).
     pub fn clear_reconstructed(&mut self, id: EntryId) -> Result<(), StoreError> {
         self.touch();
@@ -841,6 +886,9 @@ impl Store {
             new_flags.push(self.flags[o]);
         }
         self.meta = self.meta.permute(&order);
+        if let Some(col) = &self.mft_sequence {
+            self.mft_sequence = Some(order.iter().map(|&old| col[old as usize]).collect());
+        }
         self.ordered_name_end = pool.len();
         self.name_pool = pool;
         self.name_offsets = offsets;
@@ -914,6 +962,7 @@ impl PartialEq for Store {
             && self.parents == other.parents
             && self.flags == other.flags
             && self.meta == other.meta
+            && self.mft_sequence == other.mft_sequence
             && self.roots == other.roots
             && self.live == other.live
             && self.ordered_name_end == other.ordered_name_end
