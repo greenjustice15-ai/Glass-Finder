@@ -123,7 +123,7 @@ cargo run --release -p gf-service --example service_probe -- C: --follow=30   # 
 | M1.4 Sorting and results | Partly done in Phase 2: sorts by name, path, size, date modified and `get_rows`; rank columns with a delta, secondary keys and highlighting open | 2026-12-08 | `71ef83f` |
 | M1.5 NTFS and crawler sources | Done locally: parallel folder crawler (Phase 2); MFT and USN parsers and `DirectNtfs`, tested on hand-built images and on C: (1.48M entries in 2 s, same paths as the crawler). GitHub Actions result not yet checked | 2026-12-09 | `3df7518`, `de2ba4f`, `043ae8c`, plus the docs commit |
 | M1.6 Service | Built locally: `GlassFinderService` (install, pipe, client checks, MFT streaming, USN following), protocol, live updates in the app; all checks pass; live test on C: passed (read in 2.4–2.6 s, changes followed, typing latency as in Phase 2). GitHub Actions result not yet checked | 2026-12-09 | `93dfd7f`, `f9adc52`, `fad0a92`, `73a8728`, `520d4c7`, plus the docs commit |
-| M1.7 Persistence | Partly done: snapshot save and load with checksums and backup, used by the app (load at start, index again in the background, save after every run); with the service the snapshot holds each volume's journal id and checkpoint (M1.6). Replay at start still missing: the store keeps no MFT record numbers | 2026-12-08 | `5b50d6a`, `8b31bf4` |
+| M1.7 Persistence | Done locally: snapshot save and load with checksums and backup (2026-12-08); per-volume journal ids and checkpoints, an MFT record column, replay of the USN journals at start with rescan fallback, saves every 5 minutes and on exit (2026-12-09). Live on C:: searchable and followed 0.43–0.51 s after start instead of 2.6 s. GitHub Actions result not yet checked | 2026-12-09 | `5b50d6a`, `8b31bf4`, `de5aed4`, `15123d6`, plus the docs commit |
 | M1.8 Benchmarks | Not started | | |
 
 ### M1.1 Workspace and CI
@@ -378,7 +378,7 @@ target\release\examples\service_probe.exe C: --follow=30
 
 - ACL filtering (ARCHITECTURE 4): every allowed client sees every name on the volume, as in Everything with "Show all files". The service does not impersonate the client yet.
 - Authenticode signer checks: development builds use the hash allowlist only, so every rebuild of `GlassFinder.exe` needs `GlassFinderService -allow` again (elevated).
-- Replay at start (rest of M1.7): the snapshot stores each volume's journal id and checkpoint, but the store keeps no MFT record numbers, so after a restart the volume map cannot be rebuilt from the snapshot. The app therefore shows the saved index and reads the MFT again (about 2 s per million entries) instead of replaying the journal.
+- ~~Replay at start~~: done in M1.7 (below, "M1.7 Persistence (replay at start)").
 - Volumes without a drive letter, removable drives, ReFS; volumes added or removed while running.
 - The sort data is rebuilt for every publish (about 0.4 s for 1.5 million entries) and the published store is a full copy, so live updates cost a second copy of the store in memory.
 
@@ -417,6 +417,45 @@ Done after Phase 2 (2026-12-08), for crawled roots: the app no longer starts fro
 - The benchmark's scroll frames this time were 17.6 ms p50 (Phase 2: 16.7 ms), every frame just over 16 ms, which looks like the display ran below 60 Hz or the unfocused window was throttled during this run; nothing in this change touches rendering. Not investigated further.
 
 **Not verified here**: a start right after a reboot (file not in the Windows cache), the GitHub Actions run, and the tests on Linux (only clippy for the Linux target ran locally).
+
+### M1.7 Persistence (replay at start)
+
+Built 2026-12-09. Design decisions: ARCHITECTURE 3.5, "Decisions made in M1.7 (replay)".
+
+**Built**
+
+- Engine (`de5aed4`): an MFT record number column in the store (`u32` per entry, like the sequence column: `MftFields::record`, `Store::mft_record`, `set_mft_record`), kept in step on insert, compaction and clone, saved as snapshot section 7 and checked on load. `VolumeMap::apply` sets it for inserted entries. `VolumeMap::from_store(store, roots)` rebuilds one record map per given volume root from it (the volume of an entry is the root above it); `None` for a store without the column. `VolumeMap::records` lists the records with live entries (tests).
+- App (`15123d6`): `VolumeSource::volumes` (was `letters`) also reports each journal's id and its first and next USN. At the first start with a snapshot, when the source serves the same drives, each journal has the saved id and still holds the saved checkpoint, and the store has record numbers, the app keeps the installed snapshot, rebuilds the maps, and follows every journal from its checkpoint: no MFT read. Otherwise it says why on stderr and reads the volumes as before; a `JournalGone` while following does the same. Followers keep each volume's checkpoint next to the changes they applied; the publisher hands the checkpoints to the published index, which is saved every 5 minutes when it changed (not while typing) and when the app exits (`RunEvent::Exit`). The status has `replay`; the status bar says "… from the saved index and the journal in … s".
+
+**Tests**
+
+- Engine (141 in the library, 1 new, 3 extended): the record column through a snapshot and a compaction; parts with a record or sequence column of the wrong length are refused; maps rebuilt from a scanned store, from a two-volume store (each volume, and one volume alone) and from a store loaded from a snapshot equal the scan's maps; the round of changes of M1.6 applied to the loaded store through the rebuilt map gives the rows and metadata of a fresh scan, and after a compaction the map rebuilt again still matches.
+- App core (16, 4 new) with the `FakeSource`: first start reads and saves, a change is published and saved with checkpoint 1001; the next start replays (no scan, follows from 1001, the change is there) and further changes (new file, delete, rename) apply through the rebuilt maps. A new journal id reads the volume again and saves the new id; a checkpoint before the journal's first USN reads it again; `JournalGone` on the first follow reads it again and follows from the new position; a crawled snapshot (no journal) is read through the service.
+
+**Commands and results** (Windows 11, Rust 1.100.1, 12 threads, warm `target`)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0; `gf-engine` library 141, app 16 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npm --prefix ui run typecheck`, `npm --prefix ui test` | Exit 0; 14 tests |
+
+**Live test** (2026-12-09, this machine, C: only; release build, the user added it to the allowlist in an elevated terminal, the runs themselves were unelevated: `GlassFinder.exe --benchmark=<file> --linger=0`)
+
+| Run | Start (`ui.indexAtStart`) | End of the run (`status`) |
+|---|---|---|
+| 1: snapshot from M1.6 without record numbers | stderr "reading the volumes again: the saved index has no MFT record numbers"; MFT read through the service, ready after 2.61 s, 1 532 883 entries; snapshot load 64 ms | 1 540 110 entries, 7 316 live changes; saved on exit (115.2 MB, before 106.2 MB) |
+| 2: replay | `replay: true`, ready and followed after **0.51 s**, 1 540 110 entries; snapshot load 49 ms | 1 540 129 entries, 322 live changes |
+| 3: replay | `replay: true`, ready and followed after **0.43 s**, 1 540 129 entries; snapshot load 59 ms | 1 540 128 entries, 184 live changes |
+
+- Typing (keystroke to painted rows, 3 runs): p50 22.8 / 22.9 / 23.2 ms, p95 35.0 / 36.1 / 36.8 ms, max 61–63 ms; private bytes at the end 364–366 MB, working set 289–291 MB (M1.6: 355 MB private).
+- The replay time is counted from the start of indexing: snapshot load (about 50 ms), the volume list from the service (a pipe connection and its client check), rebuilding the maps and cloning the store. It was not broken down further.
+- The record column costs 4 bytes per entry: about 6 MB per copy of the store for C: (the app holds two copies while following) and the same on disk.
+
+**Not verified**: that a replayed index equals a fresh MFT read of C: entry by entry (the counts of consecutive runs agree; the engine tests check it on volume images); a replay after a long time off (a journal that wrapped, so the fallback ran only in tests); other drives than C:; a start right after a reboot; the GitHub Actions run and the tests on Linux (only clippy for the Linux target ran locally).
 
 ## Phase 2: Tauri shell and plain results list
 
