@@ -179,6 +179,19 @@ Code: `Node::Stem`, `Node::Relation` and the derived `NumberProperty` kinds in `
 - **Live changes.** Nothing is cached between searches: every search computes its passes from the current store, so moves, renames and deletions are reflected at once (test `query::tests::tree_functions_follow_edits`). Caching the counts per store generation is possible if they ever matter.
 - **Refinement.** The new nodes are only narrowed by identical terms (the generic rule); a derived number term narrows another of the same property when its values are a subset, like a column.
 
+#### Decisions made in M3.1 (third part: the rest of the value syntax)
+
+Code: `query::value::parts` (`DatePart`, `LocalOffsets`, `wildcard_date`), `query::value::duration`, `parse_size_with`; `Node::DatePart` and `PNode::DatePart`; `gf_winapp::date_locale`.
+
+- **Date parts are per-entry tests on the date column** (`dmyear:`, `dcdow:`, `datime:` ...). The value is read once per query into a `ValueSet` of part values (years, months, days, weekdays with Sunday = 0, hours, ticks since midnight, days since 1601); each entry's FILETIME is moved to local time and split. Values: PARITY D-044.
+- **Local time without a zone lookup per entry.** The plan builds a `LocalOffsets` table per date-part node: the zone's offsets from 1900 to 2200 from `jiff`'s transitions, with a bucket index of about ten days, so an entry costs one array read, at most a step or two, and 64-bit day arithmetic. Outside the table, `jiff` is asked. A test checks the table against `jiff` every 37 hours from 1850 to 2230 under Central European rules. At 2M: `dmyear:2015..2018` 7.9 ms, `dmdow:saturday;sunday dmtime:9pm..11pm` 5.4 ms p50 (on battery, BENCHMARKS.md); 14 to 17 ms with a `jiff` lookup and 128-bit arithmetic per entry.
+- **Cost class.** A date part costs more than a name scan (class 22 against 20), so `dmyear:2020 report` tests the year only on the `report` matches.
+- **Wildcard dates** (`dm:*-12-25`) resolve to an AND of date parts, so they need no evaluator of their own; a `;` list ORs its items.
+- **Locale.** `SearchOptions` carries `first_day_of_week` and `date_order`; `Query::parse` builds the system `DateContext` with them. The app reads them once from `GetLocaleInfoEx` (`LOCALE_IFIRSTDAYOFWEEK` and the order of `d`, `M`, `y` in `LOCALE_SSHORTDATE`) in `gf-winapp`, so the engine stays free of Win32 code.
+- **`metric:`** is a modifier like `case:` (`Settings::metric`), read by size values only.
+- **Durations** have a parser (`value::parse_duration`, a public `ValueSet` in 100 ns ticks) and tests, but no property yet: `length:` and the other media durations come with the property catalog (M3.1e).
+- **Not built in this part.** Named-size thresholds from the INI (SIZE-006, with the Options in M3.6) and `size-on-disk:` (SIZE-007, FN-011: needs the allocation size, a property to gather in M3.1e/M3.7).
+
 ### 3.4 Memory budget and the WebView2 caveat
 
 The 150 MB idle target fits the engine process with 2 million entries and default columns (about 130 MB index plus about 15 MB of code and caches). WebView2 runs in separate processes that use roughly 80 to 120 MB while a window exists. That cannot fit inside the same 150 MB, so it is measured and reported separately. Two settings bound it:

@@ -634,13 +634,13 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 |---|---|---|
 | M3.1a Values and indexed columns | Comparison and range syntax, sizes, dates, attributes; `size:`, `dm:`, `dc:`, `da:`, `attrib:`, `ext:`, `extension:` | Done locally, 2026-12-09 |
 | M3.1b Names and the tree | `name:`, `stem:`, `full-path:`, `len:`/`name-length:`, `full-path-length:`, `depth:`, `parent:`, `location:`, `ancestor:`, `root:`, `child:`/`descendant:`/`sibling:` and their counts, `empty:`, `file-id:` | Done locally, 2026-12-09 |
-| M3.1c Value syntax, rest | Date parts (`dmyear:` ...), durations, `metric:`, named-size thresholds, `size-on-disk:`, ordinal and wildcard dates, locale order | Open |
+| M3.1c Value syntax, rest | Date parts (`dmyear:` ...), durations, `metric:`, named-size thresholds, `size-on-disk:`, ordinal and wildcard dates, locale order | Done locally, 2026-12-09, without the INI thresholds and `size-on-disk:` (moved to M3.6 and M3.1e) |
 | M3.1d Modifiers, entities, macros, regex options | The remaining modifiers of PARITY 1.4 and 1.5, entities, `$0:` substitution, filters and macros as far as the grammar needs them | Open |
 | M3.1e Property catalog | The property table generated from the ES headers (418 ids, 572 names); every property a function, a column and a sort key; gathering properties that are not indexed (with M3.7) | Open |
 
 | Milestone | Status | Date | Commit |
 |---|---|---|---|
-| M3.1 Full grammar | Parts a (values and the indexed columns) and b (names and the tree) done locally; parts c to e open | 2026-12-09 | the M3.1a and M3.1b commits |
+| M3.1 Full grammar | Parts a (values and the indexed columns), b (names and the tree) and c (the rest of the value syntax) done locally; parts d and e open | 2026-12-09 | the M3.1a, M3.1b and M3.1c commits |
 
 ### M3.1a Values and the indexed columns
 
@@ -718,3 +718,46 @@ The UI is unchanged, so its checks were not run again.
 - `sibling:` without `$stem:` substitution (M3.1d); the 1.5 `len:` modifier form (`len:title:5`, MOD-020) and `fsi:` are open.
 - Counts and relations are computed for every search, not cached; a `descendant-count:` term costs about 9 ms at 2M on each keystroke.
 - Not verified: D-043 against the reference copy (M3.2 oracle); the functions in the app on C:; the GitHub Actions run and the tests on Linux.
+
+### M3.1c The rest of the value syntax
+
+Design: ARCHITECTURE 3.3, "Decisions made in M3.1 (third part)". PARITY items marked "M3.1c" (FN-001 to FN-003 completed, DATE-007, DATE-008, DATE-015, DATE-016 to DATE-019 in part, SIZE-003, MOD-026); decision D-044, D-042 updated.
+
+**Built**
+
+- `query::value::parts`: `DatePart` (year, month, day, day of week, hour, time, date), part values with month and weekday names, `10am`/`2pm`, ordinal days, times of day with their precision; `LocalOffsets` (the zone's offsets from 1900 to 2200 with a bucket index); `wildcard_date`.
+- `query::value::duration`: `parse_duration` (units, clock form, ISO 8601 designators and alternative forms, the five named lengths).
+- `query::lex`: 48 date-part function names (`dmyear`, `date-modified-year`, `dmdow`, `dmdayofweek` ... for `dm`, `dc` and `da`) and the `metric:` modifier.
+- `query::parse`: `Node::DatePart`; wildcard date values resolve to ANDs of parts; `metric:` reaches size values; the system date context takes the week start and date order from `SearchOptions`.
+- `query::plan`, `query::eval`: `PNode::DatePart` (cost class 22, after name scans). `query::naive` splits dates through `jiff`'s calendar instead.
+- `gf-winapp`: `date_locale` and `field_order` (`GetLocaleInfoEx`; feature `Win32_Globalization`); the app passes them in every search's options.
+- `bench_report` measures `dmyear:`, `dmdow:` with `dmtime:`, a wildcard date and `dmyear:` with a term.
+
+**Tests**
+
+- Engine library 189 (10 new): part values and their errors, parts of FILETIMEs in two zones, the offset table against `jiff` (1850 to 2230, Central European rules), wildcard dates, durations, metric sizes; evaluation of every part function, wildcard dates, parts one hour west of UTC and `metric:`, each against the naive evaluator.
+- `gf-winapp` 5 (2 new): date pattern orders; the locale is read on Windows.
+- `query_model` (proptest): 20 more function terms, and random week starts and date orders in the options. 400 cases passed locally.
+
+**Results** (2M synthetic entries, `bench_report`, on battery power, p50 / p95): `dmyear:2015..2018` 7.9 / 9.3 ms, `dmdow:saturday;sunday dmtime:9pm..11pm` 5.4 / 6.2 ms, `dm:*-12-25` 7.8 / 9.0 ms, `dmyear:2020 report` 5.3 / 5.9 ms. Other queries within about 0.5 ms of the table. To be measured again on mains power.
+
+**Commands and results** (Windows 11, Rust 1.100.1, 12 threads, warm `target`)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0; `gf-engine` library 189, `gf-winapp` 5 |
+| `PROPTEST_CASES=400 cargo test -p gf-engine --test query_model` | 4 passed |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+
+The UI is unchanged, so its checks were not run again.
+
+**Limits**
+
+- Named-size thresholds from the INI (SIZE-006) wait for the Options (M3.6); `size-on-disk:` (SIZE-007, FN-011) for the allocation size as a gathered property (M3.1e, M3.7).
+- Durations have no property to search yet (`length:` with M3.1e).
+- The locale is read once when the app starts; a change in the Windows settings takes effect after a restart.
+- The app indexes date modified only, so `dc*:` and `da*:` parts find nothing but `unknown` there (as in M3.1a).
+- Not verified: D-044 against the reference copy (M3.2 oracle); the functions in the app on C:; the benchmark on mains power; the GitHub Actions run and the tests on Linux.

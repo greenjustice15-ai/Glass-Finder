@@ -137,7 +137,7 @@ Search mode
 - [ ] MOD-023 `soundex:` (SQL soundex, prefix, A to Z only)
 - [ ] MOD-024 `to-string:`, `to-integer:`, `to-number:` (`#:`)
 - [ ] MOD-025 `hex-to-number:`
-- [ ] MOD-026 `metric:` / `no-metric:` (1 KB = 1000 instead of 1024)
+- [x] MOD-026 `metric:` / `no-metric:` (1 KB = 1000 instead of 1024) M3.1c: `k`, `kb` ... `eb`; `kib` ... `eib` stay binary, named sizes keep their thresholds (D-044). Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
 - [ ] MOD-027 1.4 modifiers `ascii:` / `noascii:` and `utf8:` (VERIFY meaning; accept them at minimum)
 
 Result management
@@ -177,7 +177,7 @@ Undocumented, found in the 1.5.0.1424b parser's keyword table
 
 - [x] SIZE-001 Plain bytes (`size:65536`) M3.1a.
 - [x] SIZE-002 Units `KB MB GB TB`, case-insensitive, 1 KB = 1024 M3.1a: also `B`, `bytes`, single letters `k m g t p e`, and `PB`, `EB`; decimals need a unit (`1.5mb` = 1.5 MB to 1.6 MB minus one byte).
-- [ ] SIZE-003 `metric:` makes units 1000-based
+- [x] SIZE-003 `metric:` makes units 1000-based M3.1c (MOD-026).
 - [x] SIZE-004 Ranges `size:20mb..30mb` and `size:20mb-30mb` M3.1a.
 - [x] SIZE-005 Named sizes (from the built-in Search Syntax help, 1.5.0.1424b): M3.1a: fixed thresholds (SIZE-006 not yet).
   `empty` = 0 bytes · `tiny` = 0 KB < size ≤ 10 KB · `small` = 10 KB < size ≤ 100 KB · `medium` = 100 KB < size ≤ 1 MB · `large` = 1 MB < size ≤ 16 MB · `huge` = 16 MB < size ≤ 128 MB · `gigantic` = size > 128 MB · `unknown`
@@ -190,7 +190,7 @@ Undocumented, found in the 1.5.0.1424b parser's keyword table
 - [x] DATE-001 Constants: `today`, `yesterday`, `mtd`, `ytd`, `qtd`, `unknown` M3.1a: also `tomorrow` and `now`; `mtd`, `qtd`, `ytd` run from the start of the period to now.
 - [x] DATE-002 Month names, full and 3-letter (`january`, `jan` ...) M3.1a: the month of the current year (D-042).
 - [x] DATE-003 Weekday names, full and 3-letter (`monday`, `mon` ...) M3.1a: the most recent such day, today included (D-042).
-- [~] DATE-004 Relative keywords, exactly as in the built-in Search Syntax help (1.5.0.1424b): M3.1a: every form of the help and the hyphenated, `in-the-last-`, `hrs` and `yrs` spellings; meanings in D-042; ordinal suffixes not yet.
+- [~] DATE-004 Relative keywords, exactly as in the built-in Search Syntax help (1.5.0.1424b): M3.1a: every form of the help and the hyphenated, `in-the-last-`, `hrs` and `yrs` spellings; meanings in D-042; ordinal suffixes only in day values (`dmday:25th`, M3.1c; VERIFY where else Everything reads them).
   - `<last|current|this|coming|next><year|month|week>` (`thisweek`, `lastmonth`)
   - `<last|coming|next><x><years|months|weeks|days|hours|minutes|mins|seconds|secs>` (`last2weeks`, `next3days`)
   - `past[x]<year[s]|month[s]|week[s]|day[s]|hour[s]|minute[s]|min[s]|second[s]|sec[s]>` (`pastweek`, `past3days`)
@@ -198,19 +198,19 @@ Undocumented, found in the 1.5.0.1424b parser's keyword table
   - Also in the parser's token table, not in the help: `tomorrow`, `now`, `qtd`, hyphenated prefixes `last-`, `past-`, `prev-`, `previous-`, `next-`, `coming-`, `this-`, `current-`, `in-the-last-`, unit spellings `hrs`, `yrs`, ordinal suffixes `st nd rd th` (VERIFY each against the reference copy)
 - [x] DATE-005 Relative `N<unit>`: years, months, weeks, days, hours, minutes, seconds, meaning "within the last N" (`dm:7days`) M3.1a: from now minus N units to now.
 - [x] DATE-006 `MM/YYYY` and `YYYY/MM` M3.1a.
-- [~] DATE-007 `DD/MM/YYYY`, `YYYY/MM/DD`, `MM/DD/YYYY`, ordered by the user's locale M3.1a: `/`, `.` and `-` separators; the order is an option of `DateContext` (D/M/Y by default), not yet read from the Windows locale (D-042).
-- [~] DATE-008 ISO 8601 extended `YYYY[-MM[-DD[Thh[:mm[:ss[.sss]]]]]]`, with `*` wildcards M3.1a: without the `*` wildcards; a space works like `T` (quoted).
+- [x] DATE-007 `DD/MM/YYYY`, `YYYY/MM/DD`, `MM/DD/YYYY`, ordered by the user's locale M3.1a: `/`, `.` and `-` separators. M3.1c: the app reads the order from the Windows short date format and the week start from the locale (`gf_winapp::date_locale`, `SearchOptions::date_order`, `first_day_of_week`; D-042).
+- [x] DATE-008 ISO 8601 extended `YYYY[-MM[-DD[Thh[:mm[:ss[.sss]]]]]]`, with `*` wildcards M3.1a: a space works like `T` (quoted). M3.1c: `*` for any field (`dm:2024-*-25`, `dm:*-12-25T10`) fixes the other fields as date parts; not with comparisons (D-044). Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
 - [x] DATE-009 ISO 8601 basic `YYYYMMDD[Thh[mm[ss[.sss]]]]` M3.1a.
 - [x] DATE-010 `YYMMDD`, `YYYY`, `YY` (current century) M3.1a: `YY` = 20YY.
 - [x] DATE-011 Excel serial dates (10000 to 99999) M3.1a.
 - [x] DATE-012 FILETIME (9 or more digits, or `0x` hex) M3.1a.
 - [x] DATE-013 Ranges with `..` and comparisons (`dm:>2024`, `dm:2024-01..2024-03`) M3.1a.
 - [x] DATE-014 Precision: a value covers its whole period (`dm:2024` = all of 2024) M3.1a: down to fractions of a second.
-- [ ] DATE-015 Date-part values: `day:25`, `day-of-week:monday`, `hour:>12`, `month:december`, `time:10am..2pm`, `time:17:30..18:30`, `year:2000..2010`
-- [ ] DATE-016 Durations: unit form `[nh][nm][ns]` (`hours|hour|h`, `minutes|minute|mins|min|m`, `seconds|second|secs|sec|s`)
-- [ ] DATE-017 Durations: clock form `[[[days:]hours:]minutes:]seconds[.ms]`
-- [ ] DATE-018 Durations: ISO 8601 (`P[n]Y[n]M[n]DT[n]H[n]M[n]S`, `P[n]W`, `PYYYYMMDDThhmmss`, `P[YYYY]-[MM]-[DD]T[hh]:[mm]:[ss]`); unit form also accepts `d|day|days`
-- [ ] DATE-019 Duration constants (for `length:` and other durations): `very-short` (under 1 minute), `short` (1 to 5 minutes), `medium` (5 to 30 minutes), `long` (30 to 60 minutes), `very-long` (over 60 minutes), `unknown`
+- [x] DATE-015 Date-part values: `day:25`, `day-of-week:monday`, `hour:>12`, `month:december`, `time:10am..2pm`, `time:17:30..18:30`, `year:2000..2010` M3.1c: as the values of `dmday:` ... (D-044). Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
+- [~] DATE-016 Durations: unit form `[nh][nm][ns]` (`hours|hour|h`, `minutes|minute|mins|min|m`, `seconds|second|secs|sec|s`) M3.1c: the value parser (`query::value::parse_duration`, test `durations`); no duration property yet (`length:`, M3.1e).
+- [~] DATE-017 Durations: clock form `[[[days:]hours:]minutes:]seconds[.ms]` M3.1c: parser (DATE-016).
+- [~] DATE-018 Durations: ISO 8601 (`P[n]Y[n]M[n]DT[n]H[n]M[n]S`, `P[n]W`, `PYYYYMMDDThhmmss`, `P[YYYY]-[MM]-[DD]T[hh]:[mm]:[ss]`); unit form also accepts `d|day|days` M3.1c: parser (DATE-016); a year is 365 days, a month 30 (D-044).
+- [~] DATE-019 Duration constants (for `length:` and other durations): `very-short` (under 1 minute), `short` (1 to 5 minutes), `medium` (5 to 30 minutes), `long` (30 to 60 minutes), `very-long` (over 60 minutes), `unknown` M3.1c: parser (DATE-016).
 
 ### 1.9 Attributes (P3)
 
@@ -227,9 +227,9 @@ Syntax `[modifier:]function:value`. Empty value = any non-zero or non-empty valu
 Functions marked † need the property system (Windows Property System, then built-in handlers, then `.metadata.efu`, then ADS; see IDX-060). Target: core functions P3, † functions P3 to P5.
 
 **Dates**
-- [~] FN-001 `date-modified:` (`dm:`) + parts `-date -day -day-of-week -hour -month -time -year` (`dmdate: dmday: dmdow: dmhour: dmmonth: dmtime: dmyear:`) M3.1a: `dm:`, `date-modified:`; the parts (`dmyear:` ...) not yet. Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
-- [~] FN-002 `date-created:` (`dc:`) + the same parts (`dcdate:` ... `dcyear:`) M3.1a: `dc:`, `date-created:`; parts not yet. The column is off by default, so without it every value is unknown.
-- [~] FN-003 `date-accessed:` (`da:`) + the same parts (`dadate:` ... `dayear:`) M3.1a: as FN-002.
+- [x] FN-001 `date-modified:` (`dm:`) + parts `-date -day -day-of-week -hour -month -time -year` (`dmdate: dmday: dmdow: dmhour: dmmonth: dmtime: dmyear:`) M3.1a: `dm:`, `date-modified:`. M3.1c: the parts, long (`date-modified-year:`) and short, also `dmdayofweek:` (D-044). Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
+- [x] FN-002 `date-created:` (`dc:`) + the same parts (`dcdate:` ... `dcyear:`) M3.1a: `dc:`, `date-created:`. M3.1c: the parts. The column is off by default, so without it every value is unknown.
+- [x] FN-003 `date-accessed:` (`da:`) + the same parts (`dadate:` ... `dayear:`) M3.1a: as FN-002. M3.1c: the parts.
 - [ ] FN-004 `date-changed:` (NTFS change time)
 - [ ] FN-005 `date-recently-changed:` (`rc:`). Needs recent-changes indexing
 - [ ] FN-006 `date-run:` (1.4 `dr:`, VERIFY). Needs run history
@@ -901,7 +901,8 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-040 | Comparisons against a value with a precision (CMP-001 to CMP-004) | Sizes compare against the written value (`size:>1kb` = more than 1024 bytes, `size:1kb..2kb` ends at 2048), but a bare value covers its precision (`size:1kb` = 1024 to 2047). Dates use the whole period: `dm:>2024` = from 2025, `dm:<=2024` = through 2024, `dm:2023..2024` = both years. `f:!v` and `f:!=v` do not match unknown values; `!f:v` does. A value that cannot be read (`size:abc`, `attrib:Q`) matches nothing | VERIFY |
 | D-041 | Extension of dot files and folders (FN-042) | The text after the last `.`: `.gitignore` has the extension `gitignore`, `name.` none. Folders have no extension, so `ext:` alone finds folders and files without one | VERIFY |
 | D-043 | Values of the tree functions (FN-012 to FN-016, FN-033 to FN-041, FN-046) | `parent:`, `ancestor:` compare the whole full path (a trailing `\` ignored), `parent-name:`, `ancestor-name:`, `child:`, `descendant:`, `sibling:` a whole name, with wildcards and the term's case and diacritics settings; `location:` is a substring of the parent's path. An empty value means any entry (`child:` = folders with children, `parent:` = all but the drives). Child and descendant counts are unknown for files; `empty:` = folders without children; `sibling:` never matches the entry itself. `file-id:` is the NTFS file reference number, sequence number << 48 \| record number | VERIFY |
-| D-042 | Meaning of relative dates and the locale (DATE-002 to DATE-004, DATE-007) | `this<unit>` = the calendar unit containing now; `last[N]<unit>` / `prev` / `previous` = the N whole units before it; `next` / `coming` = the N after it; `past[N]<unit>`, `in-the-last-`, `N<unit>` = from now minus N units to now. A month name is that month of this year, a weekday the most recent one (today included). Weeks start on Monday and `a/b/c` dates are day-month-year until the Windows locale is read (Options, M3.6) | VERIFY |
+| D-042 | Meaning of relative dates and the locale (DATE-002 to DATE-004, DATE-007) | `this<unit>` = the calendar unit containing now; `last[N]<unit>` / `prev` / `previous` = the N whole units before it; `next` / `coming` = the N after it; `past[N]<unit>`, `in-the-last-`, `N<unit>` = from now minus N units to now. A month name is that month of this year, a weekday the most recent one (today included). The app takes the week start and the `a/b/c` order from the Windows locale (M3.1c, read once at start); without it (tests, other platforms) weeks start on Monday and dates are day-month-year | VERIFY |
+| D-044 | Date parts, wildcard dates, durations, `metric:` (FN-001 to FN-003, DATE-008, DATE-015 to DATE-019, MOD-026) | Parts are read in local time at the instant's own offset. `dmdow:` numbers run from 0 (Sunday) to 6; `dmhour:` takes `10am`, `12am` = 0; `dmtime:` and `dmdate:` values cover their precision (`dmtime:17:30` is one minute), the others are exact; `dmday:` takes ordinal suffixes. Dates from the year 10000 have no parts. A wildcard date fixes the fields it writes as parts (`*-12-25T10:30` = month, day and that minute); a wildcard in the hour with fixed minutes, or a comparison, matches nothing. Durations cover the precision of their last field (`5m` = 5:00 to 5:59), a year is 365 days and a month 30. `metric:` makes `k` to `eb` powers of 1000 but leaves `kib` to `eib` and the named sizes alone | VERIFY |
 | D-039 | What exactly is highlighted (Highlighting page: "matched text") | Every occurrence of each term's literal text, with the term's case and diacritic folding, for terms outside a NOT; for a wildcard term each literal piece between the wildcards (anchored pieces only at the anchor); whole-word terms only at word edges; `regex:` terms their matches. Name terms in the name column, path terms (`path:`, text with `\`) in both columns. Shown bold | VERIFY |
 
 ## 16. Not implemented (N/A)
