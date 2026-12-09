@@ -28,20 +28,29 @@
 
 mod attr;
 mod date;
+mod duration;
 mod ext;
+mod parts;
 mod size;
 
 pub use attr::AttrTest;
 pub(crate) use attr::parse_attributes;
 pub(crate) use date::parse_date;
 pub use date::{DateContext, DateOrder};
+pub use duration::parse_duration;
 pub use ext::{ExtTest, extension_of};
-pub(crate) use size::parse_size;
+pub use parts::DatePart;
+#[cfg(test)]
+use parts::part_of;
+pub(crate) use parts::{LocalOffsets, parse_part, wildcard_date};
+#[cfg(test)]
+use size::parse_size;
+pub(crate) use size::parse_size_with;
 
 /// The stored value of an unknown number (`UNKNOWN_U64` of the store).
 pub const UNKNOWN: u64 = u64::MAX;
 /// The largest known value.
-const MAX_KNOWN: u64 = u64::MAX - 1;
+pub(crate) const MAX_KNOWN: u64 = u64::MAX - 1;
 
 /// How comparisons and range ends treat a scalar's precision (see the
 /// module docs).
@@ -109,7 +118,7 @@ impl ValueSet {
                 .all(|&(a, b)| other.ranges.iter().any(|&(c, d)| c <= a && b <= d))
     }
 
-    fn from_ranges(mut ranges: Vec<(u64, u64)>, unknown: bool) -> Self {
+    pub(crate) fn from_ranges(mut ranges: Vec<(u64, u64)>, unknown: bool) -> Self {
         ranges.retain(|&(a, b)| a <= b);
         ranges.sort_unstable();
         let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());

@@ -126,6 +126,7 @@ fn collect(node: &Node, out: &mut Vec<Term>) {
         | Node::Attributes(_)
         | Node::Extension(_)
         | Node::Stem(_)
+        | Node::DatePart { .. }
         | Node::Relation { .. } => {}
     }
 }

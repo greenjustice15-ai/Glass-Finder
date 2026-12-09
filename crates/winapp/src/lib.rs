@@ -7,7 +7,8 @@
 //!
 //! For the desktop app: [`fixed_drives`] (what to index), [`shell_open`] and
 //! [`reveal_in_explorer`] (open a result, open its folder), and
-//! [`process_memory`] (for the status and measurements).
+//! [`process_memory`] (for the status and measurements), and [`date_locale`]
+//! (how date values are read).
 //!
 //! Windows-only behaviour in a crate that builds everywhere: elsewhere the
 //! functions do nothing.
@@ -73,6 +74,52 @@ pub fn reveal_in_explorer(path: &str) {
     let _ = path;
 }
 
+/// The order of day, month and year in the user's short date format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateFieldOrder {
+    /// `31.12.2024`.
+    DayMonthYear,
+    /// `12/31/2024`.
+    MonthDayYear,
+    /// `2024-12-31`.
+    YearMonthDay,
+}
+
+/// The user's first day of the week (0 = Monday ... 6 = Sunday) and short
+/// date order, from the Windows locale (`LOCALE_IFIRSTDAYOFWEEK`,
+/// `LOCALE_SSHORTDATE`), as Everything reads them for date values. `None`
+/// when they cannot be read or not on Windows.
+pub fn date_locale() -> Option<(u8, DateFieldOrder)> {
+    #[cfg(windows)]
+    {
+        let (day, pattern) = win::date_locale()?;
+        Some((day, field_order(&pattern)))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// The order of the day, month and year fields in a Windows date pattern
+/// (`dd.MM.yyyy`, `M/d/yyyy`, `yyyy-MM-dd`); quoted text is skipped.
+pub fn field_order(pattern: &str) -> DateFieldOrder {
+    let mut quoted = false;
+    let mut seen = Vec::new();
+    for c in pattern.chars() {
+        match c {
+            '\'' => quoted = !quoted,
+            'd' | 'M' | 'y' if !quoted && !seen.contains(&c) => seen.push(c),
+            _ => {}
+        }
+    }
+    match seen.as_slice() {
+        ['M', ..] => DateFieldOrder::MonthDayYear,
+        ['y', ..] => DateFieldOrder::YearMonthDay,
+        _ => DateFieldOrder::DayMonthYear,
+    }
+}
+
 /// This process's memory: `(working set, private bytes)`, or `None` when it
 /// cannot be read or not on Windows.
 pub fn process_memory() -> Option<(u64, u64)> {
@@ -89,6 +136,9 @@ pub fn process_memory() -> Option<(u64, u64)> {
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "Win32 FFI")]
 mod win {
+    use windows_sys::Win32::Globalization::{
+        GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_NUMBER, LOCALE_SSHORTDATE,
+    };
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
     use windows_sys::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -214,6 +264,41 @@ mod win {
         unsafe { ILFree(pidl) };
     }
 
+    /// The user locale's first day of the week (0 = Monday) and short date
+    /// pattern.
+    pub fn date_locale() -> Option<(u8, String)> {
+        let mut day: u32 = 0;
+        // SAFETY: a null name is the user's default locale; with
+        // LOCALE_RETURN_NUMBER the API writes one u32 into the buffer, whose
+        // size is passed in UTF-16 units (2 for 4 bytes).
+        let n = unsafe {
+            GetLocaleInfoEx(
+                std::ptr::null(),
+                LOCALE_IFIRSTDAYOFWEEK | LOCALE_RETURN_NUMBER,
+                (&raw mut day).cast::<u16>(),
+                2,
+            )
+        };
+        if n == 0 || day > 6 {
+            return None;
+        }
+        let mut buf = [0u16; 128];
+        // SAFETY: a writable buffer and its length in UTF-16 units; the API
+        // writes at most that many, including the terminating zero.
+        let n = unsafe {
+            GetLocaleInfoEx(
+                std::ptr::null(),
+                LOCALE_SSHORTDATE,
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+            )
+        };
+        let len = usize::try_from(n)
+            .ok()
+            .filter(|&n| n > 0 && n <= buf.len())?;
+        Some((day as u8, String::from_utf16_lossy(&buf[..len - 1])))
+    }
+
     pub fn process_memory() -> Option<(u64, u64)> {
         let mut counters = PROCESS_MEMORY_COUNTERS_EX {
             cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
@@ -263,6 +348,25 @@ mod tests {
         let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         let letter = system.chars().next().unwrap();
         assert!(fixed_drives().contains(&letter), "{:?}", fixed_drives());
+    }
+
+    #[test]
+    fn date_field_orders() {
+        assert_eq!(field_order("dd.MM.yyyy"), DateFieldOrder::DayMonthYear);
+        assert_eq!(field_order("M/d/yyyy"), DateFieldOrder::MonthDayYear);
+        assert_eq!(field_order("yyyy-MM-dd"), DateFieldOrder::YearMonthDay);
+        assert_eq!(
+            field_order("'day' d 'of' MMMM yyyy"),
+            DateFieldOrder::DayMonthYear
+        );
+        assert_eq!(field_order(""), DateFieldOrder::DayMonthYear);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_locale_is_read_on_windows() {
+        let (day, _) = date_locale().expect("locale");
+        assert!(day <= 6);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Search options passed with every query (PARITY section 1.4).
 
+use super::value::DateOrder;
+
 /// How space (AND) and `|` (OR) bind when both appear without `< >`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Precedence {
@@ -38,6 +40,13 @@ pub struct SearchOptions {
     /// ("Allow literal operators", SYN-010; INI `allow_literal_operators`).
     /// Default off.
     pub allow_literal_operators: bool,
+    /// The first day of the week for week values (`thisweek`): 0 = Monday
+    /// ... 6 = Sunday. Everything takes it from the Windows locale; the app
+    /// does too. Default Monday.
+    pub first_day_of_week: u8,
+    /// The order of `a/b/c` dates (DATE-007), from the Windows locale in
+    /// the app. Default day-month-year.
+    pub date_order: DateOrder,
 }
 
 impl SearchOptions {
@@ -51,6 +60,8 @@ impl SearchOptions {
         match_whole_filename_with_wildcards: true,
         precedence: Precedence::OrFirst,
         allow_literal_operators: false,
+        first_day_of_week: 0,
+        date_order: DateOrder::DayMonthYear,
     };
 }
 

@@ -378,3 +378,195 @@ fn date_comparisons() {
         )])
     );
 }
+
+// ----- date parts, wildcard dates, durations, metric sizes (M3.1c) ------------
+
+const S: u64 = 10_000_000;
+const MIN: u64 = 60 * S;
+const HR: u64 = 60 * MIN;
+const D: u64 = 24 * HR;
+
+fn part(text: &str, p: DatePart) -> Vec<(u64, u64)> {
+    ranges(&parse_part(text, p, &ctx()))
+}
+
+fn day_number(y: i16, m: i8, d: i8) -> u64 {
+    let since = jiff::civil::date(y, m, d).duration_since(jiff::civil::date(1601, 1, 1));
+    u64::try_from(since.as_secs() / 86_400).expect("after 1601")
+}
+
+#[test]
+fn date_part_values() {
+    // DATE-015, D-044
+    use DatePart::*;
+    assert_eq!(part("2024", Year), [(2024, 2024)]);
+    assert_eq!(part("2000..2010", Year), [(2000, 2010)]);
+    assert_eq!(part(">2020", Year), [(2021, MAX_KNOWN)]);
+    assert_eq!(part("december", Month), [(12, 12)]);
+    assert_eq!(part("dec;1", Month), [(1, 1), (12, 12)]);
+    assert!(parse_part("13", Month, &ctx()).is_none());
+    assert_eq!(part("25th", Day), [(25, 25)]);
+    assert_eq!(part("1st", Day), [(1, 1)]);
+    assert!(parse_part("32", Day, &ctx()).is_none());
+    assert!(parse_part("th", Day, &ctx()).is_none());
+    assert_eq!(part("monday..friday", DayOfWeek), [(1, 5)]);
+    assert_eq!(part("sun", DayOfWeek), [(0, 0)]);
+    assert_eq!(part("6", DayOfWeek), [(6, 6)]);
+    assert!(parse_part("7", DayOfWeek, &ctx()).is_none());
+    assert_eq!(part(">12", Hour), [(13, MAX_KNOWN)]);
+    assert_eq!(part("12am", Hour), [(0, 0)]);
+    assert_eq!(part("12pm", Hour), [(12, 12)]);
+    assert_eq!(part("2pm", Hour), [(14, 14)]);
+    assert!(parse_part("13pm", Hour, &ctx()).is_none());
+    assert_eq!(
+        part("17:30", Time),
+        [(17 * HR + 30 * MIN, 17 * HR + 31 * MIN - 1)]
+    );
+    assert_eq!(part("10am..2pm", Time), [(10 * HR, 15 * HR - 1)]);
+    assert_eq!(part("9am", Time), [(9 * HR, 10 * HR - 1)]);
+    assert_eq!(
+        part("2:30pm", Time),
+        [(14 * HR + 30 * MIN, 14 * HR + 31 * MIN - 1)]
+    );
+    assert_eq!(
+        part("17:30:15.5", Time),
+        [(
+            17 * HR + 30 * MIN + 155 * S / 10,
+            17 * HR + 30 * MIN + 156 * S / 10 - 1
+        )]
+    );
+    assert!(parse_part("24:00", Time, &ctx()).is_none());
+    let dec9 = day_number(2026, 12, 9);
+    assert_eq!(part("2026-12-09", Date), [(dec9, dec9)]);
+    assert_eq!(part("today", Date), [(dec9, dec9)]);
+    assert_eq!(
+        part("2026", Date),
+        [(day_number(2026, 1, 1), day_number(2026, 12, 31))]
+    );
+    assert_eq!(part(">=yesterday", Date), [(dec9 - 1, MAX_KNOWN)]);
+}
+
+#[test]
+fn date_parts_of_a_filetime() {
+    use DatePart::*;
+    let utc = TimeZone::UTC;
+    let t = ft(2026, 12, 9, 15, 30, 7);
+    assert_eq!(part_of(&utc, t, Year), 2026);
+    assert_eq!(part_of(&utc, t, Month), 12);
+    assert_eq!(part_of(&utc, t, Day), 9);
+    assert_eq!(part_of(&utc, t, DayOfWeek), 3);
+    assert_eq!(part_of(&utc, t, Hour), 15);
+    assert_eq!(part_of(&utc, t, Time), 15 * HR + 30 * MIN + 7 * S);
+    assert_eq!(part_of(&utc, t, Date), day_number(2026, 12, 9));
+    // One hour west of UTC it is still 8 December, 23:00, a Tuesday.
+    let west = TimeZone::fixed(Offset::constant(-1));
+    let t = ft(2026, 12, 9, 0, 0, 0);
+    assert_eq!(part_of(&west, t, Day), 8);
+    assert_eq!(part_of(&west, t, Hour), 23);
+    assert_eq!(part_of(&west, t, DayOfWeek), 2);
+    assert_eq!(part_of(&utc, UNKNOWN, Year), UNKNOWN);
+    assert_eq!(part_of(&utc, MAX_KNOWN, Year), UNKNOWN);
+    assert_eq!(part_of(&utc, 0, Date), 0);
+}
+
+#[test]
+fn wildcard_dates() {
+    // DATE-008
+    use DatePart::*;
+    let w = |s: &str| {
+        wildcard_date(s).map(|v| {
+            v.into_iter()
+                .map(|(p, s)| (p, s.lo, s.hi))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        w("2024-*-25"),
+        Some(vec![(Year, 2024, 2024), (Day, 25, 25)])
+    );
+    assert_eq!(
+        w("*-12-25T10"),
+        Some(vec![(Month, 12, 12), (Day, 25, 25), (Hour, 10, 10)])
+    );
+    assert_eq!(
+        w("2024-*-* 10:30"),
+        Some(vec![
+            (Year, 2024, 2024),
+            (Time, 10 * HR + 30 * MIN, 10 * HR + 31 * MIN - 1)
+        ])
+    );
+    assert_eq!(w("*-*-*t*:*:*"), Some(vec![]));
+    assert_eq!(w("*"), Some(vec![]));
+    assert_eq!(w("2024-12-25"), None);
+    assert_eq!(w("2024-*-25T*:30"), None);
+    assert_eq!(w("2024-13-*"), None);
+    assert_eq!(w("*-*-*-*"), None);
+    assert_eq!(w("2024-*T10"), None);
+}
+
+fn dur(text: &str) -> Vec<(u64, u64)> {
+    ranges(&parse_duration(text))
+}
+
+#[test]
+fn durations() {
+    // DATE-016 to DATE-019, D-044
+    assert_eq!(dur("1h30m"), [(90 * MIN, 91 * MIN - 1)]);
+    assert_eq!(dur("90s"), [(90 * S, 91 * S - 1)]);
+    assert_eq!(dur("2min"), [(2 * MIN, 3 * MIN - 1)]);
+    assert_eq!(dur("1day"), [(D, 2 * D - 1)]);
+    assert_eq!(dur("1d2hours"), [(26 * HR, 27 * HR - 1)]);
+    assert_eq!(dur("3:20"), [(200 * S, 201 * S - 1)]);
+    assert_eq!(
+        dur("1:02:03.5"),
+        [(3723 * S + S / 2, 3723 * S + 6 * S / 10 - 1)]
+    );
+    assert_eq!(dur("2:00:00:00"), [(2 * D, 2 * D + S - 1)]);
+    assert_eq!(dur("PT1H30M"), [(90 * MIN, 91 * MIN - 1)]);
+    assert_eq!(dur("P2W"), [(14 * D, 21 * D - 1)]);
+    assert_eq!(dur("P1DT2H"), [(26 * HR, 27 * HR - 1)]);
+    let alt = 365 * D + 60 * D + 3 * D + 4 * HR + 5 * MIN + 6 * S;
+    assert_eq!(dur("P0001-02-03T04:05:06"), [(alt, alt + S - 1)]);
+    assert_eq!(dur("P00010203T040506"), [(alt, alt + S - 1)]);
+    assert_eq!(dur("short"), [(MIN, 5 * MIN - 1)]);
+    assert_eq!(dur("very-short;very-long"), [(0, MIN - 1), (HR, MAX_KNOWN)]);
+    assert_eq!(dur(">5m"), [(6 * MIN, MAX_KNOWN)]);
+    assert_eq!(dur("1m..2m"), [(MIN, 3 * MIN - 1)]);
+    for bad in ["1m1h", "abc", "PT", "P1H", "1x", "1:2:3:4:5", "P1Y2"] {
+        assert!(parse_duration(bad).is_none(), "{bad:?}");
+    }
+}
+
+#[test]
+fn metric_sizes() {
+    // SIZE-003, MOD-026, D-044
+    let m = |t: &str| parse_size_with(t, true).map(|s| (s.lo, s.hi));
+    assert_eq!(m("1kb"), Some((1000, 1999)));
+    assert_eq!(m("1.5k"), Some((1500, 1599)));
+    assert_eq!(m("2mb"), Some((2_000_000, 2_999_999)));
+    assert_eq!(m("1kib"), Some((1024, 2047)));
+    assert_eq!(m("tiny"), Some((1, 10 * KB)));
+    assert_eq!(m("65536"), Some((65536, 65536)));
+}
+
+#[test]
+fn offset_table_agrees_with_the_zone() {
+    // Central European rules: DST from the last Sunday of March, 02:00,
+    // to the last Sunday of October, 03:00.
+    let zone = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").expect("valid rule");
+    let table = LocalOffsets::new(&zone);
+    let first = ft(1850, 1, 1, 0, 0, 0);
+    let step = 37 * HR + 17 * MIN + 3 * S;
+    // 1850 to about 2230: both ends of the table.
+    for i in 0..90_000u64 {
+        let t = first + i * step;
+        for p in [DatePart::Hour, DatePart::Day, DatePart::Date] {
+            assert_eq!(table.part(t, p), part_of(&zone, t, p), "{t} {p:?}");
+        }
+    }
+    // Around a change: 2026-03-29 01:00 UTC is 03:00 summer time.
+    let change = ft(2026, 3, 29, 1, 0, 0);
+    assert_eq!(table.part(change - 1, DatePart::Hour), 1);
+    assert_eq!(table.part(change, DatePart::Hour), 3);
+    assert_eq!(table.part(UNKNOWN, DatePart::Hour), UNKNOWN);
+}

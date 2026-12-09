@@ -7,6 +7,8 @@
 //! of the query literal (SYN-016). Nothing here fails: text that does not form
 //! a known construct is literal text.
 
+use super::value::DatePart;
+
 /// What a modifier changes. M3.1 adds the rest of PARITY section 1.5 here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModifierKind {
@@ -34,6 +36,8 @@ pub enum ModifierKind {
     Folder,
     /// The `!` operator; only its disabled form `no-!:` is spelled (SYN-012).
     ExclOperator,
+    /// `metric:` (MOD-026, SIZE-003): size units are powers of 1000.
+    Metric,
 }
 
 /// A modifier as written: its kind and whether it enables (`case:`) or
@@ -63,6 +67,7 @@ const MODIFIERS: &[(&str, ModifierKind)] = &[
     ("folder", ModifierKind::Folder),
     ("folderonly", ModifierKind::Folder),
     ("folders", ModifierKind::Folder),
+    ("metric", ModifierKind::Metric),
     ("path", ModifierKind::Path),
     ("regex", ModifierKind::Regex),
     ("startwith", ModifierKind::StartWith),
@@ -128,10 +133,24 @@ pub enum Function {
     ChildCount(Kinds),
     /// `descendant-count:` and the file and folder forms (FN-015).
     DescendantCount(Kinds),
+    /// `dmyear:`, `date-modified-year:` ... (FN-001 to FN-003, DATE-015):
+    /// a part of a date.
+    DatePart(DateColumn, DatePart),
     /// `file-id:`, `frn:` (FN-046).
     FileId,
     /// `parent-file-id:`, `parentfrn:` (FN-046).
     ParentFileId,
+}
+
+/// The date column a date-part function reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DateColumn {
+    /// Date modified.
+    Modified,
+    /// Date created.
+    Created,
+    /// Date accessed.
+    Accessed,
 }
 
 /// Which entries a tree function counts or tests.
@@ -159,10 +178,170 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("childfolder", Function::Child(Kinds::Folders)),
     ("childfoldercount", Function::ChildCount(Kinds::Folders)),
     ("da", Function::DateAccessed),
+    (
+        "dadate",
+        Function::DatePart(DateColumn::Accessed, DatePart::Date),
+    ),
+    (
+        "daday",
+        Function::DatePart(DateColumn::Accessed, DatePart::Day),
+    ),
+    (
+        "dadayofweek",
+        Function::DatePart(DateColumn::Accessed, DatePart::DayOfWeek),
+    ),
+    (
+        "dadow",
+        Function::DatePart(DateColumn::Accessed, DatePart::DayOfWeek),
+    ),
+    (
+        "dahour",
+        Function::DatePart(DateColumn::Accessed, DatePart::Hour),
+    ),
+    (
+        "damonth",
+        Function::DatePart(DateColumn::Accessed, DatePart::Month),
+    ),
     ("dateaccessed", Function::DateAccessed),
+    (
+        "dateaccesseddate",
+        Function::DatePart(DateColumn::Accessed, DatePart::Date),
+    ),
+    (
+        "dateaccessedday",
+        Function::DatePart(DateColumn::Accessed, DatePart::Day),
+    ),
+    (
+        "dateaccesseddayofweek",
+        Function::DatePart(DateColumn::Accessed, DatePart::DayOfWeek),
+    ),
+    (
+        "dateaccesseddow",
+        Function::DatePart(DateColumn::Accessed, DatePart::DayOfWeek),
+    ),
+    (
+        "dateaccessedhour",
+        Function::DatePart(DateColumn::Accessed, DatePart::Hour),
+    ),
+    (
+        "dateaccessedmonth",
+        Function::DatePart(DateColumn::Accessed, DatePart::Month),
+    ),
+    (
+        "dateaccessedtime",
+        Function::DatePart(DateColumn::Accessed, DatePart::Time),
+    ),
+    (
+        "dateaccessedyear",
+        Function::DatePart(DateColumn::Accessed, DatePart::Year),
+    ),
     ("datecreated", Function::DateCreated),
+    (
+        "datecreateddate",
+        Function::DatePart(DateColumn::Created, DatePart::Date),
+    ),
+    (
+        "datecreatedday",
+        Function::DatePart(DateColumn::Created, DatePart::Day),
+    ),
+    (
+        "datecreateddayofweek",
+        Function::DatePart(DateColumn::Created, DatePart::DayOfWeek),
+    ),
+    (
+        "datecreateddow",
+        Function::DatePart(DateColumn::Created, DatePart::DayOfWeek),
+    ),
+    (
+        "datecreatedhour",
+        Function::DatePart(DateColumn::Created, DatePart::Hour),
+    ),
+    (
+        "datecreatedmonth",
+        Function::DatePart(DateColumn::Created, DatePart::Month),
+    ),
+    (
+        "datecreatedtime",
+        Function::DatePart(DateColumn::Created, DatePart::Time),
+    ),
+    (
+        "datecreatedyear",
+        Function::DatePart(DateColumn::Created, DatePart::Year),
+    ),
     ("datemodified", Function::DateModified),
+    (
+        "datemodifieddate",
+        Function::DatePart(DateColumn::Modified, DatePart::Date),
+    ),
+    (
+        "datemodifiedday",
+        Function::DatePart(DateColumn::Modified, DatePart::Day),
+    ),
+    (
+        "datemodifieddayofweek",
+        Function::DatePart(DateColumn::Modified, DatePart::DayOfWeek),
+    ),
+    (
+        "datemodifieddow",
+        Function::DatePart(DateColumn::Modified, DatePart::DayOfWeek),
+    ),
+    (
+        "datemodifiedhour",
+        Function::DatePart(DateColumn::Modified, DatePart::Hour),
+    ),
+    (
+        "datemodifiedmonth",
+        Function::DatePart(DateColumn::Modified, DatePart::Month),
+    ),
+    (
+        "datemodifiedtime",
+        Function::DatePart(DateColumn::Modified, DatePart::Time),
+    ),
+    (
+        "datemodifiedyear",
+        Function::DatePart(DateColumn::Modified, DatePart::Year),
+    ),
+    (
+        "datime",
+        Function::DatePart(DateColumn::Accessed, DatePart::Time),
+    ),
+    (
+        "dayear",
+        Function::DatePart(DateColumn::Accessed, DatePart::Year),
+    ),
     ("dc", Function::DateCreated),
+    (
+        "dcdate",
+        Function::DatePart(DateColumn::Created, DatePart::Date),
+    ),
+    (
+        "dcday",
+        Function::DatePart(DateColumn::Created, DatePart::Day),
+    ),
+    (
+        "dcdayofweek",
+        Function::DatePart(DateColumn::Created, DatePart::DayOfWeek),
+    ),
+    (
+        "dcdow",
+        Function::DatePart(DateColumn::Created, DatePart::DayOfWeek),
+    ),
+    (
+        "dchour",
+        Function::DatePart(DateColumn::Created, DatePart::Hour),
+    ),
+    (
+        "dcmonth",
+        Function::DatePart(DateColumn::Created, DatePart::Month),
+    ),
+    (
+        "dctime",
+        Function::DatePart(DateColumn::Created, DatePart::Time),
+    ),
+    (
+        "dcyear",
+        Function::DatePart(DateColumn::Created, DatePart::Year),
+    ),
     ("depth", Function::Depth),
     ("descendant", Function::Descendant(Kinds::All)),
     ("descendantcount", Function::DescendantCount(Kinds::All)),
@@ -177,6 +356,38 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Function::DescendantCount(Kinds::Folders),
     ),
     ("dm", Function::DateModified),
+    (
+        "dmdate",
+        Function::DatePart(DateColumn::Modified, DatePart::Date),
+    ),
+    (
+        "dmday",
+        Function::DatePart(DateColumn::Modified, DatePart::Day),
+    ),
+    (
+        "dmdayofweek",
+        Function::DatePart(DateColumn::Modified, DatePart::DayOfWeek),
+    ),
+    (
+        "dmdow",
+        Function::DatePart(DateColumn::Modified, DatePart::DayOfWeek),
+    ),
+    (
+        "dmhour",
+        Function::DatePart(DateColumn::Modified, DatePart::Hour),
+    ),
+    (
+        "dmmonth",
+        Function::DatePart(DateColumn::Modified, DatePart::Month),
+    ),
+    (
+        "dmtime",
+        Function::DatePart(DateColumn::Modified, DatePart::Time),
+    ),
+    (
+        "dmyear",
+        Function::DatePart(DateColumn::Modified, DatePart::Year),
+    ),
     ("empty", Function::Empty),
     ("ext", Function::Ext),
     ("extension", Function::Extension),

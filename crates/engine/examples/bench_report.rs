@@ -42,6 +42,13 @@ const QUERIES: &[(&str, &str)] = &[
     ("`child:` name", "child:*.mp3"),
     ("`descendant-count:`", "descendant-count:>1000"),
     ("`depth:` + term", "depth:4 report"),
+    ("`dmyear:`", "dmyear:2015..2018"),
+    (
+        "`dmdow:` + `dmtime:`",
+        "dmdow:saturday;sunday dmtime:9pm..11pm",
+    ),
+    ("Wildcard date", "dm:*-12-25"),
+    ("`dmyear:` + term", "dmyear:2020 report"),
     ("`regex:`", "regex:^report.*\\.pdf$"),
 ];
 

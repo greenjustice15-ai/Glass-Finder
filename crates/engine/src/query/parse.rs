@@ -26,13 +26,14 @@
 //! applies the options and the inherited modifiers, gives every term its
 //! final settings and reads function values ([`super::value`]).
 
-use super::lex::{self, Cursor, Function, Kinds, Modifier, ModifierKind, TextMode};
+use super::lex::{self, Cursor, DateColumn, Function, Kinds, Modifier, ModifierKind, TextMode};
 use super::options::{Precedence, SearchOptions};
 use super::value::{
-    self, AttrTest, Bounds, DateContext, ExtTest, ValueSet, parse_attributes, parse_date,
-    parse_number, parse_size,
+    self, AttrTest, Bounds, DateContext, DatePart, ExtTest, ValueSet, parse_attributes, parse_date,
+    parse_number, parse_part, parse_size_with, wildcard_date,
 };
 use crate::index::store::{EntryId, Store};
+use jiff::tz::TimeZone;
 use std::cell::OnceCell;
 
 /// Deepest `< >` nesting; deeper `<` characters are literal.
@@ -513,6 +514,17 @@ pub enum Node {
     Attributes(AttrTest),
     /// `ext:`, `extension:`.
     Extension(ExtTest),
+    /// A part of a date (`dmyear:` ...) read in `zone`.
+    DatePart {
+        /// The date column.
+        property: NumberProperty,
+        /// Which part.
+        part: DatePart,
+        /// The accepted part values.
+        values: ValueSet,
+        /// The time zone dates are read in.
+        zone: TimeZone,
+    },
     /// A text term on the stem: the name without its extension (folders:
     /// the whole name).
     Stem(TextSpec),
@@ -583,6 +595,7 @@ struct Settings {
     end: Option<bool>,
     regex: Option<bool>,
     wildcards: Option<bool>,
+    metric: Option<bool>,
 }
 
 impl Settings {
@@ -597,6 +610,7 @@ impl Settings {
             ModifierKind::EndWith => &mut self.end,
             ModifierKind::Regex => &mut self.regex,
             ModifierKind::Wildcards => &mut self.wildcards,
+            ModifierKind::Metric => &mut self.metric,
             // Filters are applied where they are written; `!` is lexing only.
             ModifierKind::File | ModifierKind::Folder | ModifierKind::ExclOperator => return,
         };
@@ -627,7 +641,7 @@ impl Settings {
 /// Date values are read against the system's date context, created only
 /// when the query has one; [`resolve_at`] takes a given context.
 pub fn resolve(ast: &Ast, options: &SearchOptions) -> Node {
-    resolve_with(ast, options, &Dates::System(OnceCell::new()))
+    resolve_with(ast, options, &Dates::System(OnceCell::new(), *options))
 }
 
 /// [`resolve`] with date values read against `dates`.
@@ -638,14 +652,20 @@ pub fn resolve_at(ast: &Ast, options: &SearchOptions, dates: &DateContext) -> No
 /// The date context, made on first use.
 enum Dates<'a> {
     Given(&'a DateContext),
-    System(OnceCell<DateContext>),
+    /// The machine's clock and zone, with the week start and date order
+    /// of the options.
+    System(OnceCell<DateContext>, SearchOptions),
 }
 
 impl Dates<'_> {
     fn get(&self) -> &DateContext {
         match self {
             Self::Given(c) => c,
-            Self::System(cell) => cell.get_or_init(DateContext::system),
+            Self::System(cell, o) => cell.get_or_init(|| {
+                DateContext::system()
+                    .with_first_day_of_week(o.first_day_of_week)
+                    .with_date_order(o.date_order)
+            }),
         }
     }
 }
@@ -712,6 +732,9 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
         values.map_or(Node::Nothing, |values| Node::Number { property, values })
     };
     let date = |property| {
+        if f.value.contains('*') {
+            return wildcard_dates(&f.value, property, dates.get());
+        }
         number(
             property,
             value::parse_values(&f.value, |v| parse_date(v, dates.get()), Bounds::Period),
@@ -723,7 +746,11 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
     match f.function {
         Function::Size => number(
             NumberProperty::Size,
-            value::parse_values(&f.value, parse_size, Bounds::Exact),
+            value::parse_values(
+                &f.value,
+                |v| parse_size_with(v, s.metric.unwrap_or(false)),
+                Bounds::Exact,
+            ),
         ),
         Function::DateModified => date(NumberProperty::DateModified),
         Function::DateCreated => date(NumberProperty::DateCreated),
@@ -757,6 +784,20 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
         Function::Sibling(k) => {
             relation(Relation::Sibling, of_kind(k, exact(&f.value, s, o, false)))
         }
+        Function::DatePart(column, part) => {
+            let property = match column {
+                DateColumn::Modified => NumberProperty::DateModified,
+                DateColumn::Created => NumberProperty::DateCreated,
+                DateColumn::Accessed => NumberProperty::DateAccessed,
+            };
+            let ctx = dates.get();
+            parse_part(&f.value, part, ctx).map_or(Node::Nothing, |values| Node::DatePart {
+                property,
+                part,
+                values,
+                zone: ctx.zone().clone(),
+            })
+        }
         Function::Root => counted(NumberProperty::Depth, "0"),
         Function::Empty => counted(NumberProperty::ChildCount(Kinds::All), "0"),
         Function::NameLength => counted(NumberProperty::NameLength, &f.value),
@@ -766,6 +807,47 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
         Function::DescendantCount(k) => counted(NumberProperty::DescendantCount(k), &f.value),
         Function::FileId => counted(NumberProperty::FileId, &f.value),
         Function::ParentFileId => counted(NumberProperty::ParentFileId, &f.value),
+    }
+}
+
+/// A date value with `*` fields (`dm:2024-*-25`, DATE-008): the parts it
+/// fixes, ANDed; a `;` list ORs its items. A comparison or a value that
+/// is not such a date matches nothing.
+fn wildcard_dates(text: &str, property: NumberProperty, ctx: &DateContext) -> Node {
+    let mut items = Vec::new();
+    for item in text.split(';') {
+        let item = item.trim();
+        let node = if item.contains('*') {
+            match wildcard_date(item) {
+                Some(parts) if parts.is_empty() => Node::Number {
+                    property,
+                    values: ValueSet::from_ranges(vec![(0, value::MAX_KNOWN)], false),
+                },
+                Some(parts) => Node::And(
+                    parts
+                        .into_iter()
+                        .map(|(part, span)| Node::DatePart {
+                            property,
+                            part,
+                            values: ValueSet::from_ranges(vec![(span.lo, span.hi)], false),
+                            zone: ctx.zone().clone(),
+                        })
+                        .collect(),
+                ),
+                None => return Node::Nothing,
+            }
+        } else {
+            match value::parse_values(item, |v| parse_date(v, ctx), Bounds::Period) {
+                Some(values) => Node::Number { property, values },
+                None => return Node::Nothing,
+            }
+        };
+        items.push(node);
+    }
+    if items.len() == 1 {
+        items.pop().unwrap_or(Node::Nothing)
+    } else {
+        Node::Or(items)
     }
 }
 

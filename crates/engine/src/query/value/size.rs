@@ -45,7 +45,15 @@ const UNITS: &[(&str, u32)] = &[
 /// Reads one size: `65536`, `1kb`, `1.5 MB`, `tiny` ... A number with a unit
 /// covers one step of its last digit (`1kb` = 1024 to 2047, `1.5mb` = 1.5 to
 /// 1.6 MB minus one byte); plain bytes are exact. Decimals need a unit.
+#[cfg(test)]
 pub(crate) fn parse_size(text: &str) -> Option<Span> {
+    parse_size_with(text, false)
+}
+
+/// [`parse_size`]; with `metric` (`metric:`, SIZE-003) `k`, `kb` ... `eb`
+/// are powers of 1000. `kib` ... `eib` stay powers of 1024, and the named
+/// sizes keep their thresholds (D-044).
+pub(crate) fn parse_size_with(text: &str, metric: bool) -> Option<Span> {
     let lower = text.trim().to_ascii_lowercase();
     if let Some(&(_, lo, hi)) = NAMED.iter().find(|(n, ..)| *n == lower) {
         return Some(Span { lo, hi });
@@ -63,7 +71,12 @@ pub(crate) fn parse_size(text: &str) -> Option<Span> {
     if !frac.bytes().all(|b| b.is_ascii_digit()) || (power == 0 && number.contains('.')) {
         return None;
     }
-    let unit = 1024u128.pow(power);
+    let base: u128 = if metric && !unit.ends_with("ib") {
+        1000
+    } else {
+        1024
+    };
+    let unit = base.pow(power);
     let scale = 10u128.checked_pow(u32::try_from(frac.len()).ok()?)?;
     let int: u128 = int.parse().ok()?;
     let frac: u128 = if frac.is_empty() {

@@ -32,7 +32,7 @@
 
 use gf_engine::index::snapshot::{self, VolumeRecord};
 use gf_engine::index::store::{ColumnConfig, EntryId, Store};
-use gf_engine::query::{Query, SearchEpoch, SearchOptions, SearchOutcome, Searcher};
+use gf_engine::query::{DateOrder, Query, SearchEpoch, SearchOptions, SearchOutcome, Searcher};
 use gf_engine::results::{
     Highlighter, Range16, Row, SortColumn, SortIndex, SortedResults, delta_limit,
 };
@@ -252,9 +252,28 @@ impl SearchRequest {
             match_whole_word: self.match_whole_word,
             match_path: self.match_path,
             match_diacritics: self.match_diacritics,
+            first_day_of_week: date_locale().0,
+            date_order: date_locale().1,
             ..SearchOptions::DEFAULT
         }
     }
+}
+
+/// The Windows locale's week start and date order, read once (M3.1c);
+/// Everything's defaults when it cannot be read.
+fn date_locale() -> (u8, DateOrder) {
+    static LOCALE: std::sync::OnceLock<(u8, DateOrder)> = std::sync::OnceLock::new();
+    *LOCALE.get_or_init(|| match gf_winapp::date_locale() {
+        Some((day, order)) => (
+            day,
+            match order {
+                gf_winapp::DateFieldOrder::DayMonthYear => DateOrder::DayMonthYear,
+                gf_winapp::DateFieldOrder::MonthDayYear => DateOrder::MonthDayYear,
+                gf_winapp::DateFieldOrder::YearMonthDay => DateOrder::YearMonthDay,
+            },
+        ),
+        None => (0, DateOrder::DayMonthYear),
+    })
 }
 
 /// What a search answers (also the `results_changed` payload).

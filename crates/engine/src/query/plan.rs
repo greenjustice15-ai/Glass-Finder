@@ -25,7 +25,7 @@
 
 use super::parse::{KindFilter, Node, NumberProperty, Relation, TextSpec};
 use super::text::{Folding, Pattern, Token, fold_str};
-use super::value::{AttrTest, ExtTest, ValueSet, extension_of};
+use super::value::{AttrTest, DatePart, ExtTest, LocalOffsets, ValueSet, extension_of};
 use crate::index::store::flags;
 use memchr::memmem;
 use std::sync::Arc;
@@ -56,6 +56,13 @@ pub(crate) enum PNode {
     Attributes(Arc<AttrTest>),
     /// `ext:`: files whose extension matches one of the patterns.
     Extension(Arc<ExtMatcher>),
+    /// A part of a date column (`dmyear:` ...).
+    DatePart {
+        property: NumberProperty,
+        part: DatePart,
+        values: Arc<ValueSet>,
+        offsets: Arc<LocalOffsets>,
+    },
     /// `stem:`: a matcher on the name without its extension.
     Stem(Arc<StemTerm>),
     /// The bitset a [`Prep::Relation`] pass computed.
@@ -432,6 +439,17 @@ fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
             property: *property,
             values: Arc::new(values.clone()),
         },
+        Node::DatePart {
+            property,
+            part,
+            values,
+            zone,
+        } => PNode::DatePart {
+            property: *property,
+            part: *part,
+            values: Arc::new(values.clone()),
+            offsets: Arc::new(LocalOffsets::new(zone)),
+        },
         Node::Stem(spec) if spec.regex => PNode::Stem(Arc::new(StemTerm::new(spec))),
         // A stem match is a name match without the end anchor (the stem is
         // a prefix of the name, followed by `.`): scan the names first.
@@ -632,6 +650,7 @@ pub(crate) fn cost(n: &PNode) -> u32 {
             _ => 2,
         },
         PNode::Attributes(_) | PNode::Bits(_) | PNode::Derived { .. } => 2,
+        PNode::DatePart { .. } => 22,
         PNode::Extension(_) => 15,
         PNode::Stem(_) => 25,
         PNode::Name(t) if t.exact => 10,

@@ -267,3 +267,144 @@ fn number_terms_refine() {
     assert!(!q("dm:2024").narrows(&q("size:>1mb")));
     assert!(q("size:abc").narrows(&q("anything")));
 }
+
+// ----- M3.1c: date parts, wildcard dates, metric sizes ----------------------
+
+/// Every entry with a modification date.
+const DATED: &[&str] = &[
+    "Docs",
+    "report.pdf",
+    "notes.TXT",
+    "empty.txt",
+    "README",
+    "folder.txt",
+    "photo.JPG",
+    "archive.tar.gz",
+    "clip.jpeg",
+];
+
+#[test]
+fn date_part_functions() {
+    // FN-001 to FN-003, DATE-015
+    expect("dmyear:2025", &["Docs", "README"]);
+    expect("date-modified-year:<2026", &["Docs", "README"]);
+    expect("dmmonth:11", &["Docs", "empty.txt"]);
+    expect("dmmonth:nov", &["Docs", "empty.txt"]);
+    expect("dmday:9", &["report.pdf", "README", "empty.txt"]);
+    expect("dmday:9th", &["report.pdf", "README", "empty.txt"]);
+    expect("dmdow:sunday", &["archive.tar.gz"]);
+    expect("dmdayofweek:0", &["archive.tar.gz"]);
+    expect(
+        "dmdow:monday..tuesday",
+        &[
+            "Docs",
+            "notes.TXT",
+            "empty.txt",
+            "README",
+            "folder.txt",
+            "photo.JPG",
+        ],
+    );
+    expect("dmhour:12", &["report.pdf"]);
+    expect("dmhour:12pm", &["report.pdf"]);
+    expect("dmhour:>0", &["report.pdf"]);
+    expect("dmtime:11am..1pm", &["report.pdf"]);
+    let midnight: Vec<&str> = DATED
+        .iter()
+        .copied()
+        .filter(|n| *n != "report.pdf")
+        .collect();
+    expect("dmtime:00:00:00", &midnight);
+    expect("dmhour:0", &midnight);
+    expect("dmdate:2026-12-09", &["report.pdf"]);
+    expect("dmdate:today", &["report.pdf"]);
+    expect("dmdate:yesterday", &["notes.TXT"]);
+    expect(
+        "dmdate:>=2026-12-08",
+        &["report.pdf", "notes.TXT", "clip.jpeg"],
+    );
+    expect("dcyear:2025", &["Docs", "README"]);
+    expect(
+        "date-created-month:12 file:",
+        &[
+            "report.pdf",
+            "notes.TXT",
+            "README",
+            "photo.JPG",
+            "archive.tar.gz",
+            "clip.jpeg",
+        ],
+    );
+    expect("dayear:2025", &[]);
+    assert_eq!(names(&build(), "dayear:unknown").len(), TREE.len());
+    expect("dmyear:unknown", &["C:", ".gitignore"]);
+    expect("!dmyear:2026", &["C:", ".gitignore", "Docs", "README"]);
+    expect("dmyear:!2026", &["Docs", "README"]);
+    expect("dmmonth:13", &[]);
+    expect("dmyear:", DATED);
+}
+
+#[test]
+fn wildcard_date_values() {
+    // DATE-008
+    expect("dm:*-12-09", &["report.pdf", "README"]);
+    expect(
+        "dm:2026-12-*",
+        &[
+            "report.pdf",
+            "notes.TXT",
+            "folder.txt",
+            "photo.JPG",
+            "archive.tar.gz",
+            "clip.jpeg",
+        ],
+    );
+    expect("dm:2026-*-09", &["report.pdf", "empty.txt"]);
+    expect("dm:*-*-*T12", &["report.pdf"]);
+    expect("dm:*-12-09;2026-11", &["report.pdf", "README", "empty.txt"]);
+    expect("dm:*", DATED);
+    expect("dm:>*-12", &[]);
+    expect("dm:*-13-*", &[]);
+}
+
+#[test]
+fn date_parts_in_a_time_zone() {
+    // One hour west of UTC every midnight entry moves to the day before, 23:00.
+    let store = build();
+    let o = SearchOptions::default();
+    let west = DateContext::fixed(ctx().now(), -3600);
+    let run = |text: &str| {
+        let fast = Query::parse_at(text, &o, &west)
+            .search(&store, &CancelToken::never())
+            .expect("not cancelled")
+            .to_ids();
+        assert_eq!(
+            fast,
+            naive::evaluate_at(&store, text, &o, &west),
+            "{text:?}"
+        );
+        let mut v: Vec<String> = fast
+            .iter()
+            .map(|&id| store.name(EntryId::new(id)).to_string())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(run("dmday:7"), ["notes.TXT"]);
+    assert_eq!(run("dmhour:11"), ["report.pdf"]);
+    assert_eq!(run("dmdow:saturday"), ["archive.tar.gz"]);
+    assert_eq!(run("dm:*-12-08"), ["README"]);
+}
+
+#[test]
+fn metric_modifier() {
+    // MOD-026, SIZE-003
+    expect("size:=1kb", &["README"]);
+    expect("metric:size:=1kb", &[]);
+    expect("metric:size:=1000", &[]);
+    expect("metric:size:1.5kb", &["notes.TXT"]);
+    expect("size:1.5kb", &[]);
+    expect("metric:size:2mb", &["report.pdf"]);
+    expect("metric:size:1kib", &["README", "notes.TXT"]);
+    expect("nometric:size:=1kb", &["README"]);
+}

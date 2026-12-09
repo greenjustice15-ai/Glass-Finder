@@ -9,7 +9,7 @@ use gf_engine::index::store::{
     UNKNOWN_U64,
 };
 use gf_engine::query::{
-    CancelToken, Precedence, Query, SearchOptions, SearchOutcome, Searcher, naive,
+    CancelToken, DateOrder, Precedence, Query, SearchOptions, SearchOutcome, Searcher, naive,
 };
 use gf_testkit::synth::SynthSpec;
 use proptest::prelude::*;
@@ -175,6 +175,26 @@ const FUNCTIONS: &[&str] = &[
     "parent-file-id:5",
     "parentfrn:>1000",
     "depth:abc",
+    "dmyear:2010..2015",
+    "dmmonth:dec;jan",
+    "dmday:1st",
+    "dmdow:saturday;sunday",
+    "dmhour:>=18",
+    "dmtime:9am..5pm",
+    "dmdate:2020-02-29",
+    "dcyear:<2008",
+    "dcdow:3",
+    "datime:unknown",
+    "dm:*-06-*",
+    "dm:2015-*-01",
+    "dm:*-*-*T00",
+    "dc:*-12-25;2020",
+    "dm:>*-1",
+    "metric:size:1mb",
+    "metric:size:<10kb",
+    "dmmonth:abc",
+    "dm:1/2/2015",
+    "dm:3.4.10..5/2020",
 ];
 
 const MODIFIERS: &[&str] = &[
@@ -245,19 +265,27 @@ fn query() -> impl Strategy<Value = String> {
 }
 
 fn options() -> impl Strategy<Value = SearchOptions> {
-    (any::<[bool; 7]>(), any::<bool>()).prop_map(|(b, and_first)| SearchOptions {
-        match_case: b[0],
-        match_whole_word: b[1],
-        match_path: b[2],
-        match_diacritics: b[3],
-        wildcards: b[4] || b[6],
-        match_whole_filename_with_wildcards: b[5] || b[6],
-        precedence: if and_first {
-            Precedence::AndFirst
-        } else {
-            Precedence::OrFirst
-        },
-        allow_literal_operators: b[6],
+    (any::<[bool; 7]>(), any::<bool>(), 0u8..7, 0u8..3).prop_map(|(b, and_first, day, order)| {
+        SearchOptions {
+            match_case: b[0],
+            match_whole_word: b[1],
+            match_path: b[2],
+            match_diacritics: b[3],
+            wildcards: b[4] || b[6],
+            match_whole_filename_with_wildcards: b[5] || b[6],
+            precedence: if and_first {
+                Precedence::AndFirst
+            } else {
+                Precedence::OrFirst
+            },
+            allow_literal_operators: b[6],
+            first_day_of_week: day,
+            date_order: match order {
+                0 => DateOrder::DayMonthYear,
+                1 => DateOrder::MonthDayYear,
+                _ => DateOrder::YearMonthDay,
+            },
+        }
     })
 }
 

@@ -14,6 +14,7 @@ use super::parse::{
 };
 use super::plan::{compile_regex, regex_fallback};
 use super::text::{Folding, fold_bytes, fold_char, is_word_char};
+use super::value::DatePart;
 use super::value::{DateContext, ExtTest, UNKNOWN, extension_of};
 use crate::index::store::{EntryId, Store};
 use std::collections::HashMap;
@@ -91,6 +92,12 @@ fn matches(store: &Store, id: EntryId, node: &Node, cache: &mut Cache) -> bool {
         Node::Number { property, values } => {
             values.contains(property.get(store, id).unwrap_or(UNKNOWN))
         }
+        Node::DatePart {
+            property,
+            part,
+            values,
+            zone,
+        } => values.contains(date_part(zone, property.get(store, id), *part)),
         Node::Stem(spec) => {
             let name = store.name(id).as_bytes();
             let stem = if store.is_folder(id) {
@@ -192,6 +199,35 @@ fn target(store: &Store, id: EntryId, path: bool) -> Vec<u8> {
         v
     } else {
         store.name(id).as_bytes().to_vec()
+    }
+}
+
+/// A part of a date, through jiff's calendar.
+fn date_part(zone: &jiff::tz::TimeZone, ticks: Option<u64>, part: DatePart) -> u64 {
+    let Some(t) = ticks else {
+        return UNKNOWN;
+    };
+    let ns = (i128::from(t) - 116_444_736_000_000_000) * 100;
+    let Ok(ts) = jiff::Timestamp::from_nanosecond(ns) else {
+        return UNKNOWN;
+    };
+    let dt = zone.to_datetime(ts);
+    let n = |v: i64| v.max(0) as u64;
+    match part {
+        DatePart::Year => n(i64::from(dt.year())),
+        DatePart::Month => n(i64::from(dt.month())),
+        DatePart::Day => n(i64::from(dt.day())),
+        DatePart::DayOfWeek => n(i64::from(dt.weekday().to_sunday_zero_offset())),
+        DatePart::Hour => n(i64::from(dt.hour())),
+        DatePart::Time => {
+            let secs =
+                i64::from(dt.hour()) * 3600 + i64::from(dt.minute()) * 60 + i64::from(dt.second());
+            n(secs * 10_000_000 + i64::from(dt.subsec_nanosecond()) / 100)
+        }
+        DatePart::Date => {
+            let since = dt.date().duration_since(jiff::civil::date(1601, 1, 1));
+            n(since.as_secs().div_euclid(86_400))
+        }
     }
 }
 

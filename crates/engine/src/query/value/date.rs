@@ -26,9 +26,9 @@ use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
 
 /// FILETIME ticks (100 ns since 1601 UTC) at 1970-01-01 UTC.
-const UNIX_EPOCH_TICKS: i128 = 116_444_736_000_000_000;
-const NS_PER_SECOND: i128 = 1_000_000_000;
-const NS_PER_DAY: i128 = 86_400 * NS_PER_SECOND;
+pub(super) const UNIX_EPOCH_TICKS: i128 = 116_444_736_000_000_000;
+pub(super) const NS_PER_SECOND: i128 = 1_000_000_000;
+pub(super) const NS_PER_DAY: i128 = 86_400 * NS_PER_SECOND;
 
 /// The order of day, month and year in `a/b/c` dates (DATE-007).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -92,6 +92,21 @@ impl DateContext {
     /// Now, as a FILETIME.
     pub fn now(&self) -> u64 {
         self.now
+    }
+
+    /// The time zone dates are read in.
+    pub(crate) fn zone(&self) -> &TimeZone {
+        &self.tz
+    }
+
+    /// The first day of the week: 0 = Monday ... 6 = Sunday.
+    pub fn first_day_of_week(&self) -> u8 {
+        self.week_start
+    }
+
+    /// The order of `a/b/c` dates.
+    pub fn date_order(&self) -> DateOrder {
+        self.order
     }
 
     /// Local time of a FILETIME, as local nanoseconds.
@@ -158,7 +173,7 @@ fn to_ticks(ts: Timestamp) -> u64 {
 // ----- civil calendar ---------------------------------------------------------
 
 /// Days since 1970-01-01 of a proleptic Gregorian date.
-fn days_from_civil(y: i64, m: u8, d: u8) -> i64 {
+pub(super) fn days_from_civil(y: i64, m: u8, d: u8) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -169,7 +184,7 @@ fn days_from_civil(y: i64, m: u8, d: u8) -> i64 {
 }
 
 /// The date of a day number from [`days_from_civil`].
-fn civil_from_days(z: i64) -> (i64, u8, u8) {
+pub(super) fn civil_from_days(z: i64) -> (i64, u8, u8) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -200,7 +215,7 @@ fn local_of(y: i64, m: u8, d: u8, secs: i64, ns: i64) -> i128 {
 
 /// Calendar units of relative dates and of precision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Unit {
+pub(super) enum Unit {
     Year,
     Quarter,
     Month,
@@ -212,7 +227,7 @@ enum Unit {
 }
 
 impl Unit {
-    fn fixed_ns(self) -> Option<i128> {
+    pub(super) fn fixed_ns(self) -> Option<i128> {
         match self {
             Self::Week => Some(7 * NS_PER_DAY),
             Self::Day => Some(NS_PER_DAY),
@@ -274,7 +289,7 @@ fn add(unit: Unit, t: i128, n: i64) -> i128 {
 
 // ----- parsing ------------------------------------------------------------------
 
-const MONTHS: &[&str] = &[
+pub(super) const MONTHS: &[&str] = &[
     "january",
     "february",
     "march",
@@ -288,7 +303,7 @@ const MONTHS: &[&str] = &[
     "november",
     "december",
 ];
-const WEEKDAYS: &[&str] = &[
+pub(super) const WEEKDAYS: &[&str] = &[
     "monday",
     "tuesday",
     "wednesday",
@@ -339,7 +354,7 @@ pub(crate) fn parse_date(text: &str, ctx: &DateContext) -> Option<Span> {
 }
 
 /// Full names and their 3-letter forms.
-fn name_index(names: &[&str], s: &str) -> Option<usize> {
+pub(super) fn name_index(names: &[&str], s: &str) -> Option<usize> {
     names
         .iter()
         .position(|n| *n == s || (s.len() == 3 && n.starts_with(s)))
@@ -479,7 +494,7 @@ fn absolute(s: &str, ctx: &DateContext) -> Option<Span> {
     Some(ctx.period(start, end))
 }
 
-fn num(s: &str) -> Option<i64> {
+pub(super) fn num(s: &str) -> Option<i64> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -514,7 +529,7 @@ fn separated(date: &str, order: DateOrder) -> Option<(i64, i64, i64, Unit)> {
 
 /// `hh[:mm[:ss[.fff]]]` or `hh[mm[ss[.fff]]]`: seconds of the day,
 /// nanoseconds and (for a fraction) its step, and the precision unit.
-fn clock(t: &str) -> Option<(i64, (i64, Option<i128>), Unit)> {
+pub(super) fn clock(t: &str) -> Option<(i64, (i64, Option<i128>), Unit)> {
     let (main, frac) = match t.split_once('.') {
         Some((m, f)) => (m, Some(f)),
         None => (t, None),

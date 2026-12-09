@@ -553,6 +553,18 @@ impl Ctx<'_> {
                 Some(col) => self.per_entry(dom, |id| t.matches(known_attributes(col[id]))),
                 None => self.zeros(),
             },
+            PNode::DatePart {
+                property,
+                part,
+                values,
+                offsets,
+            } => match property.column(self.store) {
+                Some(col) => {
+                    self.per_entry(dom, |id| values.contains(offsets.part(col[id], *part)))
+                }
+                None if values.matches_unknown() => dom.to_vec(),
+                None => self.zeros(),
+            },
             PNode::Stem(t) => {
                 let fl = self.store.flags_column();
                 self.per_entry(dom, |id| {
