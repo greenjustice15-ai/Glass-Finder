@@ -120,7 +120,7 @@ cargo run --release -p gf-service --example service_probe -- C: --follow=30   # 
 | M1.1 Workspace and CI | Done locally; GitHub Actions result not yet checked | 2026-12-06 | `acb39f0`, `c994c4d`, `1c754fd` |
 | M1.2 Entry store | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `bbeb273`, `3772b40`, `236db99`, `0dd557f`, plus the docs commit |
 | M1.3 Query core v1 | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `c328a2c`, `dc2d73b`, `486748d`, `ff0ed82`, plus the docs commit |
-| M1.4 Sorting and results | Done locally: sorts by name, path, size, date modified and `get_rows` (Phase 2, 2026-12-08); saved orders for size and date, total tie orders, a delta for live changes, highlighting (2026-12-09). Not tested in the app on C: yet. GitHub Actions result not yet checked | 2026-12-09 | `71ef83f`, `cc42e7c`, `33d20f8`, plus the docs commit |
+| M1.4 Sorting and results | Done locally: sorts by name, path, size, date modified and `get_rows` (Phase 2, 2026-12-08); saved orders for size and date, total tie orders, a delta for live changes, highlighting (2026-12-09). Live on C:: replayed start 0.19–0.27 s, typing p95 36–38 ms on mains power. GitHub Actions result not yet checked | 2026-12-09 | `71ef83f`, `cc42e7c`, `33d20f8`, `bd52acf`, plus the live-test docs commit |
 | M1.5 NTFS and crawler sources | Done locally: parallel folder crawler (Phase 2); MFT and USN parsers and `DirectNtfs`, tested on hand-built images and on C: (1.48M entries in 2 s, same paths as the crawler). GitHub Actions result not yet checked | 2026-12-09 | `3df7518`, `de2ba4f`, `043ae8c`, plus the docs commit |
 | M1.6 Service | Built locally: `GlassFinderService` (install, pipe, client checks, MFT streaming, USN following), protocol, live updates in the app; all checks pass; live test on C: passed (read in 2.4–2.6 s, changes followed, typing latency as in Phase 2). GitHub Actions result not yet checked | 2026-12-09 | `93dfd7f`, `f9adc52`, `fad0a92`, `73a8728`, `520d4c7`, plus the docs commit |
 | M1.7 Persistence | Done locally: snapshot save and load with checksums and backup (2026-12-08); per-volume journal ids and checkpoints, an MFT record column, replay of the USN journals at start with rescan fallback, saves every 5 minutes and on exit (2026-12-09). Live on C:: searchable and followed 0.43–0.51 s after start instead of 2.6 s. GitHub Actions result not yet checked | 2026-12-09 | `5b50d6a`, `8b31bf4`, `de5aed4`, `15123d6`, plus the docs commit |
@@ -298,7 +298,22 @@ Built 2026-12-09 (the part Phase 2 did not need). Design decisions: ARCHITECTURE
 | `cargo run --release -p gf-engine --example bench_report` | Tables in BENCHMARKS.md |
 | `cargo bench -p gf-engine -- "build\|sort_switch"` | Criterion rows in BENCHMARKS.md |
 
-**Not verified**: the app on C: after M1.4 (a release build changes the executable's hash, so the service's allowlist needs the elevated step again): the first start loads the M1.7 snapshot without sort data and builds it once, publishing with the delta under C:'s real change pattern, typing latency with highlighted rows, and how the highlighting looks; the tie orders and the highlighting rules against Everything (D-038, D-039, VERIFY); the GitHub Actions run and the tests on Linux.
+**Live test** (2026-12-09, this machine, C: only; release build, the user added it to the service's allowlist in an elevated terminal, the runs themselves were unelevated: `GlassFinder.exe --benchmark=<file> --linger=0`)
+
+| Run | Power | Start (`ui.indexAtStart`) | Keystroke to painted rows p50 / p95 / max | End of the run |
+|---|---|---|---|---|
+| 1 | battery | stderr "the USN journal of C: no longer holds the saved position" (the M1.7 snapshot was hours old): MFT read through the service, ready after 2.43 s, 1 541 184 entries; snapshot load 455 ms (the old file has no M1.4 sort sections, so the sort data was built) | 35.0 / 55.8 / 102.8 ms | 81 live changes, 381 MB private |
+| 2 | battery | `replay: true`, ready and followed after 0.35 s; snapshot load 114 ms | 33.7 / 53.9 / 100.8 ms | 184 live changes, 377 MB |
+| 3 | battery | `replay: true`, 0.38 s; load 115 ms | 32.3 / 48.9 / 81.2 ms | 158 live changes, 379 MB |
+| 4 | mains | `replay: true`, **0.27 s**; load 52 ms | 25.2 / **38.1** / 59.2 ms | 273 live changes, 377 MB |
+| 5 | mains | `replay: true`, **0.19 s**; load 55 ms | 25.0 / **36.4** / 63.9 ms | 183 live changes, 378 MB |
+
+- On mains power typing is as in M1.7 (p50 22.8–23.2, p95 35–37 ms): the search for `rep` took 3.3–3.5 ms in the app (M1.7: 4.0), the sort 0.3–0.4 ms. On battery every search and sort in the app took about twice as long, code M1.4 did not touch included (`rep`: 10.6 against 4.0 ms), while `bench_report` at the same time measured the engine unchanged (`rep` at 2M 3.5–3.9 ms): with 80 ms between keys the CPU clocks down on battery. Typing measurements are therefore compared on mains power only.
+- The replayed start (0.19–0.38 s) is shorter than in M1.7 (0.43–0.51 s); not broken down (the snapshot file is 127.4 MB, 115.2 MB before).
+- Private bytes at the end 377–378 MB (M1.7: 364–366 MB): about 12 MB for the size and date orders of the published index (8 bytes × 1.54M).
+- Scrolling: 60 Hz frames, p95 17.1–17.2 ms in every run.
+
+**Not verified**: that the app publishes C:'s changes as a delta rather than a build (the status does not show which; the core test checks it with the fake source); how the highlighting looks in the window (no screenshot taken); the tie orders and the highlighting rules against Everything (D-038, D-039, VERIFY); the GitHub Actions run and the tests on Linux.
 
 ### M1.5 NTFS source
 

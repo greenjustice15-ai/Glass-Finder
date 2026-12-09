@@ -197,10 +197,10 @@ The query means are up to 40% above the `bench_report` medians of the same opera
 
 | Measure | Result | Source |
 |---|---|---|
-| Start with the saved index and the journal (C:, 1.54M entries) | searchable and followed 0.43–0.51 s after indexing starts; snapshot load 49–59 ms | M1.7 replay |
+| Start with the saved index and the journal (C:, 1.54M entries) | searchable and followed 0.19–0.27 s after indexing starts, snapshot load 52–55 ms (M1.7: 0.43–0.51 s, 49–59 ms) | M1.4 live test (mains power) |
 | Start reading the MFT through the service (C:) | 2.4–2.6 s | M1.6, M1.7 |
-| Keystroke to painted rows (built-in benchmark, C:) | p50 22.8–23.2 ms, p95 35–37 ms | M1.7 replay |
-| Scrolling | 16.7 ms frames (60 Hz display) | Phase 2, M1.7 |
+| Keystroke to painted rows (built-in benchmark, C:) | p50 25.0–25.2 ms, p95 36.4–38.1 ms with highlighted rows (M1.7: p50 22.8–23.2, p95 35–37 ms). On battery about 1.5 times that: the CPU clocks down between keys | M1.4 live test |
+| Scrolling | 16.7 ms frames (60 Hz display) | Phase 2, M1.7, M1.4 |
 | Private bytes while following C: | 364–366 MB (two copies of the store, sort data, WebView not included) | M1.7 replay |
 
 ## Not measured yet
