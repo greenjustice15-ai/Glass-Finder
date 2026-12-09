@@ -2,6 +2,7 @@
 //! volume images (`fixture`).
 
 use super::boot::BootSector;
+use super::entries::{ApplyStats, ROOT_RECORD, RecordChange, RecordState};
 use super::fixture::{self, Layout, Rec, fref, ft};
 use super::record::{
     AttributeList, FileRecord, Namespace, ParseOptions, apply_fixups, parse_attribute_list,
@@ -812,6 +813,244 @@ fn bad_volumes_are_errors() {
         &AtomicBool::new(false),
     );
     assert!(matches!(err, Err(super::volume::ScanError::Io(_))));
+}
+
+// ----- single records and live changes (M1.6) -------------------------------------------
+
+/// `base` with some records replaced (or added); an empty vector makes the
+/// record unused.
+fn replace(base: Vec<(u32, Vec<u8>)>, with: Vec<(u32, Vec<u8>)>) -> Vec<(u32, Vec<u8>)> {
+    let mut out: Vec<(u32, Vec<u8>)> = base
+        .into_iter()
+        .filter(|(n, _)| !with.iter().any(|(m, _)| m == n))
+        .collect();
+    out.extend(with.into_iter().filter(|(_, b)| !b.is_empty()));
+    out
+}
+
+/// The test volume after a round of changes: a rename with a new hard link,
+/// a move, a hard link removed, a folder and its file deleted, the file's
+/// record reused, new files and changed attributes.
+fn changed_records() -> Vec<(u32, Vec<u8>)> {
+    let root = fref(5, 5);
+    let users = fref(30, 1);
+    let pf = fref(31, 1);
+    replace(
+        test_records(RS),
+        vec![
+            (
+                30,
+                Rec::new(30, RS)
+                    .dir()
+                    .si(1, 0x2)
+                    .name(root, 3, "Users")
+                    .build(),
+            ),
+            (
+                32,
+                Rec::new(32, RS)
+                    .seq(4)
+                    .si(3, 0x20)
+                    .name(root, 3, "README.md")
+                    .name(users, 0, "readme-link")
+                    .data(100)
+                    .build(),
+            ),
+            (
+                33,
+                Rec::new(33, RS)
+                    .si(4, 0x20)
+                    .name(pf, 3, "big.bin")
+                    .data_runs(0, 244, 1_000_000, 245 * 4096, &[run(1000, 245)])
+                    .build(),
+            ),
+            (
+                34,
+                Rec::new(34, RS)
+                    .si(5, 0x20)
+                    .name(users, 1, "linked file.txt")
+                    .name(users, 2, "LINKED~1.TXT")
+                    .data(42)
+                    .build(),
+            ),
+            (41, Vec::new()),
+            (
+                42,
+                Rec::new(42, RS)
+                    .seq(10)
+                    .si(9, 0)
+                    .name(users, 3, "fresh.txt")
+                    .data(3)
+                    .build(),
+            ),
+            (
+                45,
+                Rec::new(45, RS)
+                    .si(0, 0)
+                    .name(root, 3, "was-nameless.txt")
+                    .data(5)
+                    .build(),
+            ),
+            (
+                50,
+                Rec::new(50, RS)
+                    .si(10, 0x20)
+                    .name(users, 3, "new.log")
+                    .data(7)
+                    .build(),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn reads_single_record_states() {
+    let image = fixture::volume(&fragmented(), &test_records(RS));
+    let v = MftVolume::open(&image[..]).unwrap();
+    let names = |s: &RecordState| -> Vec<(u64, String)> {
+        s.names
+            .iter()
+            .map(|n| {
+                (
+                    n.parent.record,
+                    n.name.as_name().to_string_lossy().into_owned(),
+                )
+            })
+            .collect()
+    };
+    let linked = v.read_state(34).unwrap().unwrap();
+    assert_eq!(
+        names(&linked),
+        [
+            (30, "linked file.txt".to_owned()),
+            (31, "Link.txt".to_owned())
+        ]
+    );
+    assert_eq!(
+        (linked.meta.size, linked.folder, linked.sequence),
+        (42, false, 1)
+    );
+    // Attributes in an extension record are merged in.
+    let spill = v.read_state(35).unwrap().unwrap();
+    assert_eq!(names(&spill), [(31, "spill.dat".to_owned())]);
+    assert_eq!((spill.meta.size, spill.sequence), (5000, 3));
+    let users = v.read_state(30).unwrap().unwrap();
+    assert!(users.folder);
+    assert_eq!(users.meta.size, 0);
+    for nothing in [11, 36, 37, 44] {
+        assert_eq!(v.read_state(nothing).unwrap(), None, "record {nothing}");
+    }
+    assert!(v.read_state(39).is_err(), "torn record");
+    assert!(v.read_state(64).is_err(), "past the MFT");
+    // `scan_records` hands out the same states.
+    let mut all = Vec::new();
+    v.scan_records(
+        4096,
+        &ScanProgress::default(),
+        &AtomicBool::new(false),
+        &mut |s| {
+            all.push(s);
+        },
+    )
+    .unwrap();
+    assert!(all.contains(&linked) && all.contains(&spill) && all.contains(&users));
+    assert_eq!(all.len(), 14, "root and 13 user records with a base record");
+}
+
+#[test]
+fn the_volume_map_finds_every_name() {
+    let scan = scan_image(&fixture::volume(&fragmented(), &test_records(RS)), 1 << 20);
+    let (s, map) = (&scan.store, &scan.map);
+    let path = |id: EntryId| s.full_path(id);
+    assert_eq!(path(map.entry(s, ROOT_RECORD).unwrap()), "C:");
+    assert_eq!(path(map.entry(s, 30).unwrap()), "C:\\Users");
+    let linked: Vec<String> = map.entries(s, 34).into_iter().map(path).collect();
+    assert_eq!(
+        linked,
+        ["C:\\Users\\linked file.txt", "C:\\Program Files\\Link.txt"]
+    );
+    assert_eq!(map.entry(s, 40), None, "orphan");
+    assert_eq!(map.entry(s, 26), None, "below $Extend");
+    assert_eq!(map.entry(s, 1 << 40), None);
+    assert!(map.heap_bytes() >= 4 * 43);
+}
+
+#[test]
+fn applied_changes_match_a_fresh_scan() {
+    let before = fixture::volume(&fragmented(), &test_records(RS));
+    let after = fixture::volume(&fragmented(), &changed_records());
+    let mut scan = scan_image(&before, 1 << 20);
+    let v = MftVolume::open(&after[..]).unwrap();
+    let state = |r: u64| RecordChange::Upsert(v.read_state(r).unwrap().unwrap());
+    let changes = [
+        state(32),
+        state(33),
+        RecordChange::Remove(fref(42, 9)),
+        RecordChange::Remove(fref(41, 1)),
+        state(42),
+        state(50),
+        state(34),
+        state(45),
+        state(30),
+        // Stale: the index holds record 33 under sequence 1.
+        RecordChange::Remove(fref(33, 7)),
+        // System records never become entries.
+        RecordChange::Upsert(RecordState {
+            record: 11,
+            sequence: 11,
+            folder: true,
+            meta: Meta::UNKNOWN,
+            names: Vec::new(),
+        }),
+    ];
+    let mut stats = ApplyStats::default();
+    for c in &changes {
+        scan.map.apply(&mut scan.store, c, &mut stats);
+    }
+    assert_eq!(
+        stats,
+        ApplyStats {
+            inserted: 4,
+            renamed: 1,
+            moved: 1,
+            updated: 1,
+            deleted: 3,
+            unresolved: 0,
+            ignored: 2,
+        }
+    );
+    let fresh = scan_image(&after, 1 << 20);
+    assert_eq!(rows(&scan.store), rows(&fresh.store));
+    let meta = |s: &Store| -> BTreeMap<String, Meta> {
+        s.iter().map(|id| (s.full_path(id), s.meta(id))).collect()
+    };
+    assert_eq!(meta(&scan.store), meta(&fresh.store));
+    assert_eq!(scan.map.entries(&scan.store, 32).len(), 2);
+    assert!(
+        scan.store
+            .is_hard_link_secondary(scan.map.entries(&scan.store, 32)[1])
+    );
+
+    // A compaction keeps the map in step.
+    let ids = scan.store.compact();
+    scan.map.remap(&ids);
+    assert_eq!(rows(&scan.store), rows(&fresh.store));
+    for r in [5, 30, 32, 33, 34, 42, 45, 50] {
+        let got: Vec<String> = scan
+            .map
+            .entries(&scan.store, r)
+            .into_iter()
+            .map(|id| scan.store.full_path(id))
+            .collect();
+        let want: Vec<String> = fresh
+            .map
+            .entries(&fresh.store, r)
+            .into_iter()
+            .map(|id| fresh.store.full_path(id))
+            .collect();
+        assert_eq!(got, want, "record {r}");
+    }
+    assert_eq!(scan.map.entry(&scan.store, 41), None);
 }
 
 // ----- random input never panics ------------------------------------------------------

@@ -163,6 +163,19 @@ impl StoreBuilder {
 
     /// Resolves parents, drops orphans and emits the store.
     pub fn build(self) -> (Store, BuildReport) {
+        let (store, report, _) = self.build_inner(false);
+        (store, report)
+    }
+
+    /// Like [`StoreBuilder::build`], and also returns every entry's key in id
+    /// order (`keys[id]`), so the caller can map its keys (MFT record numbers)
+    /// to entry ids.
+    pub fn build_with_keys(self) -> (Store, BuildReport, Vec<u64>) {
+        let (store, report, keys) = self.build_inner(true);
+        (store, report, keys.unwrap_or_default())
+    }
+
+    fn build_inner(self, with_keys: bool) -> (Store, BuildReport, Option<Vec<u64>>) {
         let n = self.keys.len();
         let mut report = BuildReport::default();
 
@@ -273,6 +286,7 @@ impl StoreBuilder {
             new_id[s as usize] = id as u32;
         }
         let data_order: Vec<u32> = order.iter().map(|&s| data[s as usize]).collect();
+        let keys_by_id = with_keys.then(|| order.iter().map(|&s| self.keys[s as usize]).collect());
         let mut pool = Vec::with_capacity(self.names.len() + order.len() * 2);
         let mut offsets = Vec::with_capacity(order.len());
         let mut parents = Vec::with_capacity(order.len());
@@ -325,6 +339,6 @@ impl StoreBuilder {
                 .parent(e)
                 .is_none_or(|p: EntryId| p.as_u32() < e.as_u32())
         }));
-        (store, report)
+        (store, report, keys_by_id)
     }
 }

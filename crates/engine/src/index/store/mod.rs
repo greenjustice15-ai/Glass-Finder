@@ -787,6 +787,22 @@ impl Store {
         Ok(())
     }
 
+    /// Sets or clears [`flags::HARD_LINK_SECONDARY`] on a file.
+    pub fn set_hard_link_secondary(&mut self, id: EntryId, on: bool) -> Result<(), StoreError> {
+        self.touch();
+        self.check_live(id)?;
+        if self.is_folder(id) {
+            return Err(StoreError::IsAFolder(id));
+        }
+        let f = &mut self.flags[id.index()];
+        if on {
+            *f |= flags::HARD_LINK_SECONDARY;
+        } else {
+            *f &= !flags::HARD_LINK_SECONDARY;
+        }
+        Ok(())
+    }
+
     /// Clears the reconstructed flag (a file list now names the folder itself).
     pub fn clear_reconstructed(&mut self, id: EntryId) -> Result<(), StoreError> {
         self.touch();

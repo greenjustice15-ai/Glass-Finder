@@ -20,10 +20,16 @@
 //! needs administrator rights. Tests run the same code over in-memory volume
 //! images.
 //!
+//! [`entries`] turns record states (a base record merged with its extension
+//! records) into index entries: in bulk for a whole scan, and one change at a
+//! time through a [`VolumeMap`](entries::VolumeMap) from record numbers to
+//! entry ids, which is how the index follows the USN journal (M1.6).
+//!
 //! None of these parsers panics on bad input: every offset and length read
 //! from the disk is checked, and a record that does not fit is an error.
 
 pub mod boot;
+pub mod entries;
 pub mod record;
 pub mod runs;
 pub mod usn;

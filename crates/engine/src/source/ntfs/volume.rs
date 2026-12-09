@@ -28,29 +28,24 @@
 //!   the records come in.
 
 use super::boot::{BOOT_READ_BYTES, BootSector};
+use super::entries::{
+    FIRST_USER_RECORD, LinkName, NtfsBuilder, RecordState, VolumeMap, is_system_record,
+};
 use super::record::{
     ATTRIBUTE_DIRECTORY, AttributeList, DataExtent, FileRecord, ParseOptions, attr,
     parse_attribute_list,
 };
 use super::runs::{DataRun, total_clusters};
 use super::{FileReference, ParseError};
-use crate::index::store::{
-    BuildEntry, BuildReport, ColumnConfig, Kind, Meta, MftFields, NameBuf, Store, StoreBuilder,
-    UNKNOWN_U64,
-};
+use crate::index::store::BuildReport;
+use crate::index::store::{ColumnConfig, Meta, NameBuf, Store, UNKNOWN_U64};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-
-/// Record number of the root folder.
-pub const ROOT_RECORD: u64 = 5;
-
-/// Records below this number are NTFS system files.
-pub const FIRST_USER_RECORD: u64 = 16;
 
 /// Reads bytes at an absolute offset. Implemented for files (a volume
 /// handle on Windows, an image file anywhere) and for byte slices (tests).
@@ -227,11 +222,34 @@ pub struct ScanReport {
     pub read_time: Duration,
 }
 
+/// What [`MftVolume::scan_records`] counted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordScanReport {
+    /// MFT records read.
+    pub records: u64,
+    /// Records in use (base and extension records).
+    pub in_use: u64,
+    /// Extension records.
+    pub extension_records: u64,
+    /// Unreadable records marked as FILE records.
+    pub bad_records: u64,
+    /// System records (0 to 15 except the root) left out.
+    pub system_records: u64,
+    /// Extension records whose base record is missing or was reused.
+    pub stray_extensions: u64,
+    /// Bytes read from the volume.
+    pub bytes_read: u64,
+    /// Time spent waiting for reads.
+    pub read_time: Duration,
+}
+
 /// A finished scan.
 #[derive(Debug)]
 pub struct NtfsScan {
     /// The index.
     pub store: Store,
+    /// Record numbers to entries, for applying changes later.
+    pub map: VolumeMap,
     /// Counts.
     pub report: ScanReport,
     /// Time from the start of the scan to the built store.
@@ -436,14 +454,57 @@ impl<R: ReadAt + Sync> MftVolume<R> {
         cancel: &AtomicBool,
     ) -> Result<NtfsScan, ScanError> {
         let start = Instant::now();
+        let capacity = usize::try_from(self.records).unwrap_or(0).min(1 << 26);
+        let mut builder = NtfsBuilder::new(&options.root_name, options.columns, capacity);
+        let records = self.scan_records(options.chunk_bytes, progress, cancel, &mut |s| {
+            builder.add(&s)
+        })?;
+        let built = builder.finish();
+        let report = ScanReport {
+            records: records.records,
+            in_use: records.in_use,
+            extension_records: records.extension_records,
+            bad_records: records.bad_records,
+            hard_link_names: built.hard_link_names,
+            system_skipped: records.system_records + built.below_system,
+            nameless: built.nameless,
+            stray_extensions: records.stray_extensions,
+            orphans: built.orphans,
+            build: built.report,
+            bytes_read: records.bytes_read,
+            read_time: records.read_time,
+        };
+        Ok(NtfsScan {
+            store: built.store,
+            map: built.map,
+            report,
+            elapsed: start.elapsed(),
+        })
+    }
+
+    /// Reads and parses the whole MFT and hands every file and folder to
+    /// `on_state` (base records merged with their extension records; system
+    /// records other than the root are left out). This is what the service
+    /// streams to the app; [`MftVolume::scan`] builds a store from it.
+    ///
+    /// # Errors
+    ///
+    /// As for [`MftVolume::scan`].
+    pub fn scan_records(
+        &self,
+        chunk_bytes: usize,
+        progress: &ScanProgress,
+        cancel: &AtomicBool,
+        on_state: &mut dyn FnMut(RecordState),
+    ) -> Result<RecordScanReport, ScanError> {
         let rs = self.boot.record_size as usize;
         let cs = self.boot.cluster_size as usize;
         let unit = rs.max(cs);
-        let chunk = options.chunk_bytes.max(unit).next_multiple_of(unit);
+        let chunk = chunk_bytes.max(unit).next_multiple_of(unit);
         let total = self.records * rs as u64;
 
         let (tx, rx) = mpsc::sync_channel::<io::Result<(u64, Vec<u8>)>>(2);
-        let mut collector = Collector::new(options, self.records);
+        let mut collector = Merger::new(self.records, on_state);
         let mut read_time = Duration::ZERO;
         std::thread::scope(|s| -> Result<(), ScanError> {
             let reader = s.spawn(|| {
@@ -484,14 +545,61 @@ impl<R: ReadAt + Sync> MftVolume<R> {
         if cancel.load(Ordering::Relaxed) {
             return Err(ScanError::Cancelled);
         }
-        let (store, mut report) = collector.finish();
+        let mut report = collector.finish();
         report.bytes_read = progress.bytes();
         report.read_time = read_time;
-        Ok(NtfsScan {
-            store,
-            report,
-            elapsed: start.elapsed(),
-        })
+        Ok(report)
+    }
+
+    /// The current state of one record, read and parsed on its own (with its
+    /// extension records): what the service sends when the USN journal
+    /// reports a change. `None` when the record is not a listed file or
+    /// folder now (unused, an extension record, a system record).
+    ///
+    /// # Errors
+    ///
+    /// When reading fails or the record is torn or corrupt.
+    pub fn read_state(&self, record: u64) -> Result<Option<RecordState>, ScanError> {
+        let mut raw = self.read_record(record)?;
+        let base = match FileRecord::parse(&mut raw, ParseOptions::default()) {
+            Ok(r) => r,
+            Err(ParseError::NotAFileRecord) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let Some(mut state) = base_state(record, &base) else {
+            return Ok(None);
+        };
+        if let Some(list) = &base.attribute_list {
+            let entries = match list {
+                AttributeList::Resident(e) => e.clone(),
+                AttributeList::NonResident { runs, size } => {
+                    let size = usize::try_from(*size)
+                        .ok()
+                        .filter(|&s| s <= 1 << 24)
+                        .ok_or(ParseError::Corrupt("attribute list size"))?;
+                    parse_attribute_list(&self.read_along(runs, 0, size)?)?
+                }
+            };
+            let mut others: Vec<FileReference> = entries
+                .iter()
+                .map(|e| e.record)
+                .filter(|r| r.record != record)
+                .collect();
+            others.sort_unstable();
+            others.dedup();
+            for other in others {
+                let mut raw = self.read_record(other.record)?;
+                let ext = FileRecord::parse(&mut raw, ParseOptions::default())?;
+                let base_ref = FileReference {
+                    record,
+                    sequence: state.state.sequence,
+                };
+                if ext.in_use() && ext.base == Some(base_ref) {
+                    state.absorb(&ext);
+                }
+            }
+        }
+        Ok(Some(state.finish()))
     }
 
     /// The reading thread: sends chunks of whole records in MFT order.
@@ -594,43 +702,88 @@ enum Parsed {
     /// A system record (0 to 15) other than the root.
     System,
     /// A base record.
-    Base(Box<BaseRecord>),
+    Base(Box<PartialState>),
     /// An extension record holding attributes of another record.
-    Extension(Box<ExtensionRecord>),
+    Extension(Box<ExtensionPart>),
 }
 
-struct NameOf {
-    parent: FileReference,
-    name: NameBuf,
-}
-
-struct BaseRecord {
-    record: u64,
-    sequence: u16,
-    folder: bool,
-    meta: Meta,
-    /// From the unnamed `$DATA`'s first extent, if in this record.
+/// A base record's state, before its extension records are merged in.
+struct PartialState {
+    state: RecordState,
+    /// From the unnamed `$DATA`'s first extent, once found.
     size: Option<u64>,
-    names: Vec<NameOf>,
     /// The record has an attribute list: wait for its extension records.
     extended: bool,
 }
 
-struct ExtensionRecord {
+impl PartialState {
+    fn absorb(&mut self, ext: &FileRecord) {
+        self.add(names_of(ext), ext.data.map(|d| d.size));
+    }
+
+    fn add(&mut self, names: Vec<LinkName>, size: Option<u64>) {
+        self.state.names.extend(names);
+        if self.size.is_none() {
+            self.size = size;
+        }
+    }
+
+    fn finish(mut self) -> RecordState {
+        dedupe_names(&mut self.state.names);
+        self.state.meta.size = if self.state.folder {
+            0
+        } else {
+            self.size.unwrap_or(0)
+        };
+        self.state
+    }
+}
+
+struct ExtensionPart {
     base: FileReference,
-    names: Vec<NameOf>,
+    names: Vec<LinkName>,
     size: Option<u64>,
 }
 
-fn names_of(rec: &FileRecord) -> Vec<NameOf> {
+fn names_of(rec: &FileRecord) -> Vec<LinkName> {
     rec.listed_names()
         .filter_map(|n| {
-            Some(NameOf {
+            Some(LinkName {
                 parent: n.parent,
                 name: NameBuf::from_utf16(&n.name).ok()?,
             })
         })
         .collect()
+}
+
+/// The state of an in-use base record that is not a system record.
+fn base_state(number: u64, rec: &FileRecord) -> Option<PartialState> {
+    if !rec.in_use() || rec.base.is_some() || is_system_record(number) {
+        return None;
+    }
+    let folder = rec.is_directory();
+    let meta = match rec.standard {
+        Some(si) => Meta {
+            size: UNKNOWN_U64,
+            date_modified: si.modified,
+            date_created: si.created,
+            date_accessed: si.accessed,
+            attributes: (si.attributes & !0x3000_0000)
+                | if folder { ATTRIBUTE_DIRECTORY } else { 0 },
+        },
+        None => Meta::UNKNOWN,
+    };
+    Some(PartialState {
+        state: RecordState {
+            record: number,
+            sequence: rec.sequence,
+            folder,
+            meta,
+            names: names_of(rec),
+        },
+        size: rec.data.map(|d| d.size),
+        extended: rec.attribute_list.is_some(),
+    })
 }
 
 fn parse_one(number: u64, buf: &mut [u8]) -> Parsed {
@@ -647,69 +800,41 @@ fn parse_one(number: u64, buf: &mut [u8]) -> Parsed {
         return Parsed::Bad;
     }
     if let Some(base) = rec.base {
-        return Parsed::Extension(Box::new(ExtensionRecord {
+        return Parsed::Extension(Box::new(ExtensionPart {
             base,
             names: names_of(&rec),
             size: rec.data.map(|d| d.size),
         }));
     }
-    if number < FIRST_USER_RECORD && number != ROOT_RECORD {
+    if is_system_record(number) {
         return Parsed::System;
     }
-    let folder = rec.is_directory();
-    let meta = match rec.standard {
-        Some(si) => Meta {
-            size: UNKNOWN_U64,
-            date_modified: si.modified,
-            date_created: si.created,
-            date_accessed: si.accessed,
-            attributes: (si.attributes & !0x3000_0000)
-                | if folder { ATTRIBUTE_DIRECTORY } else { 0 },
-        },
-        None => Meta::UNKNOWN,
-    };
-    Parsed::Base(Box::new(BaseRecord {
-        record: number,
-        sequence: rec.sequence,
-        folder,
-        meta,
-        size: rec.data.map(|d| d.size),
-        names: names_of(&rec),
-        extended: rec.attribute_list.is_some(),
-    }))
+    base_state(number, &rec).map_or(Parsed::Unused, |s| Parsed::Base(Box::new(s)))
 }
 
-// ----- collecting (calling thread) ----------------------------------------------
+// ----- merging (calling thread) ---------------------------------------------------
 
-struct Collector {
-    builder: StoreBuilder,
-    root_name: NameBuf,
-    report: ScanReport,
+/// Hands out record states, holding back those whose attributes spill into
+/// extension records until the scan ends.
+struct Merger<'a> {
+    on_state: &'a mut dyn FnMut(RecordState),
+    report: RecordScanReport,
     /// Base records waiting for their extension records.
-    waiting: HashMap<u64, BaseRecord>,
+    waiting: HashMap<u64, PartialState>,
     /// Extension records by base record number.
-    extensions: HashMap<u64, Vec<ExtensionRecord>>,
-    /// Keys of entries whose parent is a system record (the `$Extend` tree).
-    below_system: HashSet<u64>,
+    extensions: HashMap<u64, Vec<ExtensionPart>>,
 }
 
-impl Collector {
-    fn new(options: &ScanOptions, records: u64) -> Self {
-        let root_name = NameBuf::new(&options.root_name)
-            .unwrap_or_else(|_| NameBuf::new("?").expect("a one-character name is valid"));
+impl<'a> Merger<'a> {
+    fn new(records: u64, on_state: &'a mut dyn FnMut(RecordState)) -> Self {
         Self {
-            builder: StoreBuilder::with_capacity(
-                options.columns,
-                usize::try_from(records).unwrap_or(0).min(1 << 26),
-            ),
-            root_name,
-            report: ScanReport {
+            on_state,
+            report: RecordScanReport {
                 records,
-                ..ScanReport::default()
+                ..RecordScanReport::default()
             },
             waiting: HashMap::new(),
             extensions: HashMap::new(),
-            below_system: HashSet::new(),
         }
     }
 
@@ -719,7 +844,7 @@ impl Collector {
             Parsed::Bad => self.report.bad_records += 1,
             Parsed::System => {
                 self.report.in_use += 1;
-                self.report.system_skipped += 1;
+                self.report.system_records += 1;
             }
             Parsed::Extension(e) => {
                 self.report.in_use += 1;
@@ -729,84 +854,26 @@ impl Collector {
             Parsed::Base(b) => {
                 self.report.in_use += 1;
                 if b.extended {
-                    self.waiting.insert(b.record, *b);
+                    self.waiting.insert(b.state.record, *b);
                 } else {
-                    self.add(*b);
+                    (self.on_state)(b.finish());
                 }
             }
         }
     }
 
-    fn add(&mut self, b: BaseRecord) {
-        let mft = |secondary| MftFields {
-            sequence: b.sequence,
-            hard_link_secondary: secondary,
-        };
-        let mut meta = b.meta;
-        meta.size = if b.folder { 0 } else { b.size.unwrap_or(0) };
-        if b.record == ROOT_RECORD {
-            // Only fails past 4 billion entries or a 4 GiB name pool.
-            let _ = self.builder.add_mft(
-                BuildEntry {
-                    key: ROOT_RECORD,
-                    parent: None,
-                    name: self.root_name.as_name(),
-                    kind: Kind::Folder,
-                    meta,
-                    reconstructed: false,
-                },
-                mft(false),
-            );
-            return;
-        }
-        if b.names.is_empty() {
-            self.report.nameless += 1;
-            return;
-        }
-        let links = if b.folder { 1 } else { b.names.len() };
-        for (i, n) in b.names.iter().take(links).enumerate() {
-            let key = b.record | ((i as u64) << 48);
-            let parent = n.parent.record;
-            if parent < FIRST_USER_RECORD && parent != ROOT_RECORD {
-                self.below_system.insert(key);
-            }
-            if i > 0 {
-                self.report.hard_link_names += 1;
-            }
-            let _ = self.builder.add_mft(
-                BuildEntry {
-                    key,
-                    parent: Some(parent),
-                    name: n.name.as_name(),
-                    kind: if b.folder { Kind::Folder } else { Kind::File },
-                    meta,
-                    reconstructed: false,
-                },
-                mft(i > 0),
-            );
-        }
-    }
-
-    fn finish(mut self) -> (Store, ScanReport) {
-        // Complete the records whose attributes spilled into extension records.
-        let mut waiting: Vec<BaseRecord> = self.waiting.drain().map(|(_, b)| b).collect();
-        waiting.sort_unstable_by_key(|b| b.record);
+    fn finish(mut self) -> RecordScanReport {
+        let mut waiting: Vec<PartialState> = self.waiting.drain().map(|(_, b)| b).collect();
+        waiting.sort_unstable_by_key(|b| b.state.record);
         for mut b in waiting {
-            for e in self.extensions.remove(&b.record).unwrap_or_default() {
-                if e.base.sequence != b.sequence {
+            for e in self.extensions.remove(&b.state.record).unwrap_or_default() {
+                if e.base.sequence == b.state.sequence {
+                    b.add(e.names, e.size);
+                } else {
                     self.report.stray_extensions += 1;
-                    continue;
-                }
-                b.names.extend(e.names);
-                if b.size.is_none() {
-                    b.size = e.size;
                 }
             }
-            if b.record < FIRST_USER_RECORD && b.record != ROOT_RECORD {
-                continue;
-            }
-            dedupe_names(&mut b.names);
-            self.add(b);
+            (self.on_state)(b.finish());
         }
         // Extensions of records without an attribute list are of no use;
         // those of system records are expected.
@@ -816,28 +883,15 @@ impl Collector {
             .filter(|&(&base, _)| base >= FIRST_USER_RECORD)
             .map(|(_, v)| v.len() as u64)
             .sum::<u64>();
-
-        let (store, build) = self.builder.build();
-        self.report.orphans = build
-            .orphans
-            .iter()
-            .copied()
-            .filter(|k| !self.below_system.contains(k))
-            .collect();
-        self.report.system_skipped += self.below_system.len() as u64;
-        self.report.build = build;
-        (store, self.report)
+        self.report
     }
 }
 
 /// Drops repeated (parent, name) pairs, keeping the first.
-fn dedupe_names(names: &mut Vec<NameOf>) {
+fn dedupe_names(names: &mut Vec<LinkName>) {
     let mut i = 0;
     while i < names.len() {
-        let dup = names[..i]
-            .iter()
-            .any(|m| m.parent == names[i].parent && m.name.as_bytes() == names[i].name.as_bytes());
-        if dup {
+        if names[..i].contains(&names[i]) {
             names.remove(i);
         } else {
             i += 1;
