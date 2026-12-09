@@ -163,49 +163,49 @@ Undocumented, found in the 1.5.0.1424b parser's keyword table
 
 ### 1.6 Comparison and range syntax (P3)
 
-- [ ] CMP-001 `f:value` = equal within the value's precision (`size:1kb` = 1024 to 2047 bytes)
-- [ ] CMP-002 `f:=value` and `f:==value` = exact
-- [ ] CMP-003 `f:<v`, `f:<=v`, `f:>v`, `f:>=v`
-- [ ] CMP-004 `f:!=v` = not exactly. `f:!v` = not within precision
-- [ ] CMP-005 Ranges `f:a..b` and `f:a-b` (inclusive)
-- [ ] CMP-006 `f:unknown` = value not indexed or not gathered
-- [ ] CMP-007 `f:` with an empty value = any non-zero number or non-empty text
-- [ ] CMP-008 `;` lists are OR (`width:1920;3840`)
-- [ ] CMP-009 `!f:value` negation
+- [x] CMP-001 `f:value` = equal within the value's precision (`size:1kb` = 1024 to 2047 bytes) M3.1a: sizes and dates. Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
+- [x] CMP-002 `f:=value` and `f:==value` = exact M3.1a.
+- [x] CMP-003 `f:<v`, `f:<=v`, `f:>v`, `f:>=v` M3.1a: for sizes against the written value (`size:>1kb` = more than 1024 bytes), for dates against the period (`dm:>2024` = from 2025) (D-040).
+- [x] CMP-004 `f:!=v` = not exactly. `f:!v` = not within precision M3.1a: neither matches unknown values (D-040).
+- [x] CMP-005 Ranges `f:a..b` and `f:a-b` (inclusive) M3.1a: reversed ends are swapped; `a-b` when the whole text is not one value (`dm:2023-2024`).
+- [x] CMP-006 `f:unknown` = value not indexed or not gathered M3.1a: also every value of a column that is not indexed.
+- [x] CMP-007 `f:` with an empty value = any non-zero number or non-empty text M3.1a.
+- [x] CMP-008 `;` lists are OR (`width:1920;3840`) M3.1a: each item may carry its own operator (`size:<10;>100`).
+- [x] CMP-009 `!f:value` negation M3.1a: unlike `f:!v`, it also matches unknown values.
 
 ### 1.7 Size syntax (P3)
 
-- [ ] SIZE-001 Plain bytes (`size:65536`)
-- [ ] SIZE-002 Units `KB MB GB TB`, case-insensitive, 1 KB = 1024
+- [x] SIZE-001 Plain bytes (`size:65536`) M3.1a.
+- [x] SIZE-002 Units `KB MB GB TB`, case-insensitive, 1 KB = 1024 M3.1a: also `B`, `bytes`, single letters `k m g t p e`, and `PB`, `EB`; decimals need a unit (`1.5mb` = 1.5 MB to 1.6 MB minus one byte).
 - [ ] SIZE-003 `metric:` makes units 1000-based
-- [ ] SIZE-004 Ranges `size:20mb..30mb` and `size:20mb-30mb`
-- [ ] SIZE-005 Named sizes (from the built-in Search Syntax help, 1.5.0.1424b):
+- [x] SIZE-004 Ranges `size:20mb..30mb` and `size:20mb-30mb` M3.1a.
+- [x] SIZE-005 Named sizes (from the built-in Search Syntax help, 1.5.0.1424b): M3.1a: fixed thresholds (SIZE-006 not yet).
   `empty` = 0 bytes · `tiny` = 0 KB < size ≤ 10 KB · `small` = 10 KB < size ≤ 100 KB · `medium` = 100 KB < size ≤ 1 MB · `large` = 1 MB < size ≤ 16 MB · `huge` = 16 MB < size ≤ 128 MB · `gigantic` = size > 128 MB · `unknown`
 - [ ] SIZE-006 INI thresholds for named sizes (`size_tiny` .. `size_huge`) (VERIFY)
 - [ ] SIZE-007 `size-on-disk:` uses the same units, rounded to cluster size
-- [ ] SIZE-008 IEC prefixes `ki mi gi ti pi ei` (`KiB` ...): present in the parser's unit table, so accepted, 1024-based (VERIFY exact spellings)
+- [~] SIZE-008 IEC prefixes `ki mi gi ti pi ei` (`KiB` ...): present in the parser's unit table, so accepted, 1024-based (VERIFY exact spellings) M3.1a: `kib` to `eib` accepted (other spellings VERIFY).
 
 ### 1.8 Date and duration syntax (P3)
 
-- [ ] DATE-001 Constants: `today`, `yesterday`, `mtd`, `ytd`, `qtd`, `unknown`
-- [ ] DATE-002 Month names, full and 3-letter (`january`, `jan` ...)
-- [ ] DATE-003 Weekday names, full and 3-letter (`monday`, `mon` ...)
-- [ ] DATE-004 Relative keywords, exactly as in the built-in Search Syntax help (1.5.0.1424b):
+- [x] DATE-001 Constants: `today`, `yesterday`, `mtd`, `ytd`, `qtd`, `unknown` M3.1a: also `tomorrow` and `now`; `mtd`, `qtd`, `ytd` run from the start of the period to now.
+- [x] DATE-002 Month names, full and 3-letter (`january`, `jan` ...) M3.1a: the month of the current year (D-042).
+- [x] DATE-003 Weekday names, full and 3-letter (`monday`, `mon` ...) M3.1a: the most recent such day, today included (D-042).
+- [~] DATE-004 Relative keywords, exactly as in the built-in Search Syntax help (1.5.0.1424b): M3.1a: every form of the help and the hyphenated, `in-the-last-`, `hrs` and `yrs` spellings; meanings in D-042; ordinal suffixes not yet.
   - `<last|current|this|coming|next><year|month|week>` (`thisweek`, `lastmonth`)
   - `<last|coming|next><x><years|months|weeks|days|hours|minutes|mins|seconds|secs>` (`last2weeks`, `next3days`)
   - `past[x]<year[s]|month[s]|week[s]|day[s]|hour[s]|minute[s]|min[s]|second[s]|sec[s]>` (`pastweek`, `past3days`)
   - `<prev|previous>[x]<year[s]|month[s]|week[s]>` (`prevmonth`, `previous2weeks`)
   - Also in the parser's token table, not in the help: `tomorrow`, `now`, `qtd`, hyphenated prefixes `last-`, `past-`, `prev-`, `previous-`, `next-`, `coming-`, `this-`, `current-`, `in-the-last-`, unit spellings `hrs`, `yrs`, ordinal suffixes `st nd rd th` (VERIFY each against the reference copy)
-- [ ] DATE-005 Relative `N<unit>`: years, months, weeks, days, hours, minutes, seconds, meaning "within the last N" (`dm:7days`)
-- [ ] DATE-006 `MM/YYYY` and `YYYY/MM`
-- [ ] DATE-007 `DD/MM/YYYY`, `YYYY/MM/DD`, `MM/DD/YYYY`, ordered by the user's locale
-- [ ] DATE-008 ISO 8601 extended `YYYY[-MM[-DD[Thh[:mm[:ss[.sss]]]]]]`, with `*` wildcards
-- [ ] DATE-009 ISO 8601 basic `YYYYMMDD[Thh[mm[ss[.sss]]]]`
-- [ ] DATE-010 `YYMMDD`, `YYYY`, `YY` (current century)
-- [ ] DATE-011 Excel serial dates (10000 to 99999)
-- [ ] DATE-012 FILETIME (9 or more digits, or `0x` hex)
-- [ ] DATE-013 Ranges with `..` and comparisons (`dm:>2024`, `dm:2024-01..2024-03`)
-- [ ] DATE-014 Precision: a value covers its whole period (`dm:2024` = all of 2024)
+- [x] DATE-005 Relative `N<unit>`: years, months, weeks, days, hours, minutes, seconds, meaning "within the last N" (`dm:7days`) M3.1a: from now minus N units to now.
+- [x] DATE-006 `MM/YYYY` and `YYYY/MM` M3.1a.
+- [~] DATE-007 `DD/MM/YYYY`, `YYYY/MM/DD`, `MM/DD/YYYY`, ordered by the user's locale M3.1a: `/`, `.` and `-` separators; the order is an option of `DateContext` (D/M/Y by default), not yet read from the Windows locale (D-042).
+- [~] DATE-008 ISO 8601 extended `YYYY[-MM[-DD[Thh[:mm[:ss[.sss]]]]]]`, with `*` wildcards M3.1a: without the `*` wildcards; a space works like `T` (quoted).
+- [x] DATE-009 ISO 8601 basic `YYYYMMDD[Thh[mm[ss[.sss]]]]` M3.1a.
+- [x] DATE-010 `YYMMDD`, `YYYY`, `YY` (current century) M3.1a: `YY` = 20YY.
+- [x] DATE-011 Excel serial dates (10000 to 99999) M3.1a.
+- [x] DATE-012 FILETIME (9 or more digits, or `0x` hex) M3.1a.
+- [x] DATE-013 Ranges with `..` and comparisons (`dm:>2024`, `dm:2024-01..2024-03`) M3.1a.
+- [x] DATE-014 Precision: a value covers its whole period (`dm:2024` = all of 2024) M3.1a: down to fractions of a second.
 - [ ] DATE-015 Date-part values: `day:25`, `day-of-week:monday`, `hour:>12`, `month:december`, `time:10am..2pm`, `time:17:30..18:30`, `year:2000..2010`
 - [ ] DATE-016 Durations: unit form `[nh][nm][ns]` (`hours|hour|h`, `minutes|minute|mins|min|m`, `seconds|second|secs|sec|s`)
 - [ ] DATE-017 Durations: clock form `[[[days:]hours:]minutes:]seconds[.ms]`
@@ -214,10 +214,10 @@ Undocumented, found in the 1.5.0.1424b parser's keyword table
 
 ### 1.9 Attributes (P3)
 
-- [ ] ATTR-001 Letters: A archive, C compressed, D directory, E encrypted, H hidden, I not content indexed, L reparse point, M recall on data access, N normal, O offline, P pinned, R read-only, S system, T temporary, U unpinned, V integrity stream, X no scrub data
-- [ ] ATTR-002 Every listed letter must match (`attrib:RASH`)
-- [ ] ATTR-003 Decimal or `0x` hex value (`attrib:0x200` = sparse)
-- [ ] ATTR-004 Aliases `attributes:`, `attrib:`, `attr:`
+- [x] ATTR-001 Letters: A archive, C compressed, D directory, E encrypted, H hidden, I not content indexed, L reparse point, M recall on data access, N normal, O offline, P pinned, R read-only, S system, T temporary, U unpinned, V integrity stream, X no scrub data M3.1a: letters in any case.
+- [x] ATTR-002 Every listed letter must match (`attrib:RASH`) M3.1a: `!` in front negates; `attrib:` alone = any attribute set.
+- [x] ATTR-003 Decimal or `0x` hex value (`attrib:0x200` = sparse) M3.1a: the value's bits must all be set.
+- [x] ATTR-004 Aliases `attributes:`, `attrib:`, `attr:` M3.1a.
 
 ### 1.10 Search functions
 
@@ -227,9 +227,9 @@ Syntax `[modifier:]function:value`. Empty value = any non-zero or non-empty valu
 Functions marked † need the property system (Windows Property System, then built-in handlers, then `.metadata.efu`, then ADS; see IDX-060). Target: core functions P3, † functions P3 to P5.
 
 **Dates**
-- [ ] FN-001 `date-modified:` (`dm:`) + parts `-date -day -day-of-week -hour -month -time -year` (`dmdate: dmday: dmdow: dmhour: dmmonth: dmtime: dmyear:`)
-- [ ] FN-002 `date-created:` (`dc:`) + the same parts (`dcdate:` ... `dcyear:`)
-- [ ] FN-003 `date-accessed:` (`da:`) + the same parts (`dadate:` ... `dayear:`)
+- [~] FN-001 `date-modified:` (`dm:`) + parts `-date -day -day-of-week -hour -month -time -year` (`dmdate: dmday: dmdow: dmhour: dmmonth: dmtime: dmyear:`) M3.1a: `dm:`, `date-modified:`; the parts (`dmyear:` ...) not yet. Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
+- [~] FN-002 `date-created:` (`dc:`) + the same parts (`dcdate:` ... `dcyear:`) M3.1a: `dc:`, `date-created:`; parts not yet. The column is off by default, so without it every value is unknown.
+- [~] FN-003 `date-accessed:` (`da:`) + the same parts (`dadate:` ... `dayear:`) M3.1a: as FN-002.
 - [ ] FN-004 `date-changed:` (NTFS change time)
 - [ ] FN-005 `date-recently-changed:` (`rc:`). Needs recent-changes indexing
 - [ ] FN-006 `date-run:` (1.4 `dr:`, VERIFY). Needs run history
@@ -237,7 +237,7 @@ Functions marked † need the property system (Windows Property System, then bui
 - [ ] FN-008 † `date-taken:`, `date-acquired:`, `date-encoded:` (`date-media-created:`), `date-released:`, `date-content-created:`, `date-printed:`, `date-saved:`, `date-received:`, `date-sent:`, `digital-signature-timestamp:`
 
 **Size and counts**
-- [ ] FN-010 `size:`
+- [x] FN-010 `size:` M3.1a: folder sizes for folders. Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
 - [ ] FN-011 `size-on-disk:`
 - [ ] FN-012 `name-length:` (`namelen:`)
 - [ ] FN-013 `full-path-length:` (`fullpathlen:`)
@@ -263,8 +263,8 @@ Functions marked † need the property system (Windows Property System, then bui
 - [ ] FN-039 `descendant:`, `descendant-file:`, `descendant-folder:` (any depth)
 - [ ] FN-040 `sibling:`, `sibling-file:`, `sibling-folder:` (supports `$stem:` and wildcards)
 - [ ] FN-041 `empty:` (empty folders, from the index)
-- [ ] FN-042 `ext:` (`;` list; leading `.`, `*` and `*.` are stripped; wildcards allowed; `ext:` alone = no extension)
-- [ ] FN-043 `extension:` (single value)
+- [x] FN-042 `ext:` (`;` list; leading `.`, `*` and `*.` are stripped; wildcards allowed; `ext:` alone = no extension) M3.1a: folders have no extension; `.gitignore` has `gitignore` (D-041). With `case:`, `diacritics:` and `no-wildcards:`. Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
+- [x] FN-043 `extension:` (single value) M3.1a.
 - [ ] FN-044 `type:` (registry type name; slow)
 - [ ] FN-045 † `kind:` (multi-value), `perceived-type:`
 - [ ] FN-046 `file-id:` (`frn:`; decimal or `0x` hex), `parent-file-id:` (`parentfrn:`)
@@ -275,7 +275,7 @@ Functions marked † need the property system (Windows Property System, then bui
 - [ ] FN-051 `hard-link-filenames:` (`hardlink-filename:`), `alternate-data-stream-names:` (`adsnames:`, `adsname:`)
 
 **Attributes and status**
-- [ ] FN-060 `attributes:` (`attrib:`, `attr:`)
+- [~] FN-060 `attributes:` (`attrib:`, `attr:`) M3.1a: on the indexed attributes column (off by default, as in Everything). Everything reads attributes from disk when the column is not indexed; Glass Finder treats them as unknown until property gathering (M3.7).
 - [ ] FN-061 `online:`, `offline:`, † `offline-availability:`, † `offline-status:`, † `status:` (sync state)
 - [ ] FN-062 † `owner:`, † `shared-with:`, † `computer:`, `volume-label:`
 - [ ] FN-063 `network-index-host:` (only meaningful with network indexes, see N/A-06)
@@ -898,6 +898,9 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-036 | 1.4 `nofileonly:` / `nofolderonly:` (MOD-005, MOD-006) | `no` disables any modifier, so these switch the filter off (`fileonly:` / `folderonly:` switch it on) | VERIFY |
 | D-037 | What "match whole filename when using wildcards" anchors for a path term | The whole full path: `c:\windows\*.exe` matches files directly in `C:\Windows`, `\*\hosts` matches nothing, `**\hosts` matches any `hosts` | proposed |
 | D-038 | Tie order of the sort columns (the docs name only "Name, then Path" as the default, SORT-002) | Every order is total: name, then folder path, then entry id; path: folder path folder by folder, then name; size and date modified: the value (unknown last), then the name order. Descending reverses the whole order, ties included. Check against the reference copy with D-018 | VERIFY |
+| D-040 | Comparisons against a value with a precision (CMP-001 to CMP-004) | Sizes compare against the written value (`size:>1kb` = more than 1024 bytes, `size:1kb..2kb` ends at 2048), but a bare value covers its precision (`size:1kb` = 1024 to 2047). Dates use the whole period: `dm:>2024` = from 2025, `dm:<=2024` = through 2024, `dm:2023..2024` = both years. `f:!v` and `f:!=v` do not match unknown values; `!f:v` does. A value that cannot be read (`size:abc`, `attrib:Q`) matches nothing | VERIFY |
+| D-041 | Extension of dot files and folders (FN-042) | The text after the last `.`: `.gitignore` has the extension `gitignore`, `name.` none. Folders have no extension, so `ext:` alone finds folders and files without one | VERIFY |
+| D-042 | Meaning of relative dates and the locale (DATE-002 to DATE-004, DATE-007) | `this<unit>` = the calendar unit containing now; `last[N]<unit>` / `prev` / `previous` = the N whole units before it; `next` / `coming` = the N after it; `past[N]<unit>`, `in-the-last-`, `N<unit>` = from now minus N units to now. A month name is that month of this year, a weekday the most recent one (today included). Weeks start on Monday and `a/b/c` dates are day-month-year until the Windows locale is read (Options, M3.6) | VERIFY |
 | D-039 | What exactly is highlighted (Highlighting page: "matched text") | Every occurrence of each term's literal text, with the term's case and diacritic folding, for terms outside a NOT; for a wildcard term each literal piece between the wildcards (anchored pieces only at the anchor); whole-word terms only at word edges; `regex:` terms their matches. Name terms in the name column, path terms (`path:`, text with `\`) in both columns. Shown bold | VERIFY |
 
 ## 16. Not implemented (N/A)

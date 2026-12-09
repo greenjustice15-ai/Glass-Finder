@@ -87,6 +87,7 @@ cargo run --release -p gf-service --example service_probe -- C: --follow=30   # 
 - Current entries (M1.3): runtime dependencies of `gf-engine`: `memchr` 2.8 (SIMD byte and substring search), `rayon` 1.12 (parallel evaluation), `regex` 1.13 (`regex:` terms), `unicode-normalization` 0.1.26 (canonical decompositions for diacritic folding). Dev-dependencies (M1.2): `gf-testkit` (path) and `proptest` 1.12 with `default-features = false, features = ["std"]` (no fork or timeout support, so no `tempfile`/`rusty-fork`). Both are dev-dependencies of `gf-engine`.
 - Phase 2 entries: `gf-engine` (path; used by `glass-finder`), `serde` 1.0.229 with `derive` (command and event types), `serde_json` 1.0.157 (the benchmark report; a dev-dependency for tests), and, Windows-only in `glass-finder`, `tauri` 2.13 with `tray-icon`, `tauri-plugin-global-shortcut` 2.4 and `tauri-plugin-single-instance` 2.5; `tauri-build` 2.8 as its build dependency. Tauri 3 exists only as alphas. `gf-winapp` gained `windows-sys` features for drives, COM, the shell and process memory.
 - M1.7 entry: `twox-hash` 2.1.5 (MIT) with `default-features = false, features = ["std", "xxhash3_64"]` for the snapshot checksums (XXH3-64, as ARCHITECTURE 3.5 names). `xxhash-rust` was not taken because its licence (BSL-1.0) is not on the allow list.
+- M3.1a entry: `jiff` 1.1 (MIT or Unlicense) for time zones and the system clock in date values; Tauri already pulled it in, so the lock file gained no new crate.
 - `deny.toml` has one licence exception: `target-lexicon` (`Apache-2.0 WITH LLVM-exception`), a build dependency of Tauri's Linux GTK stack through `cfg-expr` and `system-deps`. cargo-deny checks every platform's dependencies, so it appears although Windows builds never compile it. With Tauri, `cargo deny` also reports duplicate versions (`windows-sys`, `syn`, `thiserror`, `hashbrown` and others) as warnings.
 - UI packages (`ui/package.json`, exact versions in `package-lock.json`): `react` and `react-dom` 19.3, `zustand` 5.1, `@tauri-apps/api` 2.13; dev: `typescript` 7.0, `vite` 8.4, `@vitejs/plugin-react` 6.3, `tailwindcss` and `@tailwindcss/vite` 4.3, `vitest` 5.1, `@tauri-apps/cli` 2.13 (used for `tauri icon`).
 - `[profile.dev.package.gf-testkit]` sets `opt-level = 3`: the generator runs in the default test run (1M entries for the pinned hash, under a second this way).
@@ -624,3 +625,58 @@ Brought forward ahead of M1.4 to M1.8 at the user's request (2026-12-08), togeth
 - Without the service, the index does not follow changes after the crawl: every start crawls again (about 8–10 s warm, 40 s or more after a reboot), and **Rebuild index** picks up changes. Since M1.7 the start shows the saved index while that crawl runs. With the service installed (M1.6) the app reads the MFTs and follows changes live.
 - Escape hides the window when the search box is empty (and clears it otherwise).
 - The crawler uses 2 × CPUs threads; on this NVMe disk 12 threads were slightly faster warm, while the cold case benefits from more outstanding I/O. Not tuned further.
+
+## Phase 3: Full Everything parity
+
+Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, about 200 open PARITY items in section 1) is split into parts, each with its own tests and commit:
+
+| Part | Scope | Status |
+|---|---|---|
+| M3.1a Values and indexed columns | Comparison and range syntax, sizes, dates, attributes; `size:`, `dm:`, `dc:`, `da:`, `attrib:`, `ext:`, `extension:` | Done locally, 2026-12-09 |
+| M3.1b Names and the tree | `name:`, `stem:`, `full-path:`, `len:`/`name-length:`, `full-path-length:`, `depth:`, `parent:`, `location:`, `ancestor:`, `root:`, `child:`/`descendant:`/`sibling:` and their counts, `empty:`, `file-id:` | Open |
+| M3.1c Value syntax, rest | Date parts (`dmyear:` ...), durations, `metric:`, named-size thresholds, `size-on-disk:`, ordinal and wildcard dates, locale order | Open |
+| M3.1d Modifiers, entities, macros, regex options | The remaining modifiers of PARITY 1.4 and 1.5, entities, `$0:` substitution, filters and macros as far as the grammar needs them | Open |
+| M3.1e Property catalog | The property table generated from the ES headers (418 ids, 572 names); every property a function, a column and a sort key; gathering properties that are not indexed (with M3.7) | Open |
+
+| Milestone | Status | Date | Commit |
+|---|---|---|---|
+| M3.1 Full grammar | Part a done locally (values and the indexed columns); parts b to e open | 2026-12-09 | the M3.1a commit |
+
+### M3.1a Values and the indexed columns
+
+Design: ARCHITECTURE 3.3, "Decisions made in M3.1 (first part)". PARITY items marked "M3.1a" (CMP, SIZE, DATE, ATTR, FN-001 to FN-003, FN-010, FN-042, FN-043, FN-060); decisions D-040 (comparisons), D-041 (extensions), D-042 (relative dates and the locale).
+
+**Built**
+
+- `query::lex`: a function table (`size`, `dm`/`date-modified`, `dc`/`date-created`, `da`/`date-accessed`, `attrib`/`attributes`/`attr`, `ext`, `extension`), `scan_function`, and `scan_value` (leading `<`, `>`, `=`, `!` belong to the value; `<` is literal in it).
+- `query::parse`: `Expr::Function(FunctionTerm)`; `Node::Number { property, values }`, `Node::Attributes`, `Node::Extension`, `Node::Nothing`; `resolve_at` with a `DateContext` (`resolve` creates the system context only when a date value needs it).
+- `query::value`: `ValueSet` and the comparison syntax (`=`, `==`, `<`, `<=`, `>`, `>=`, `!=`, `!`, `a..b`, `a-b`, `;` lists, `unknown`, empty = non-zero); sizes (bytes, `KB` to `EB`, `KiB` to `EiB`, single letters, decimals with a unit, named sizes); dates in local time (constants, month and weekday names, `this`/`last`/`prev`/`next`/`coming`/`past`/`in-the-last` with an optional count and hyphens, `N<unit>`, ISO extended and basic, `YYMMDD`, `YYYY`, `YY`, `MM/YYYY`, `a/b/c` by date order, Excel serials, FILETIMEs, times to fractions of a second); attributes (17 letters, decimal and hex, `!`, `;`); extensions.
+- `query::plan`, `query::eval`: number and attribute nodes scan the column (cost class 2); `ext:` compares ASCII extensions byte by byte. `Nothing` folds away. A number term narrows another of the same property when its values are a subset.
+- `query::naive` evaluates the new nodes from the store's per-entry getters and its own regex for `ext:`; `naive::evaluate_at` and `Query::parse_at` take a fixed date context.
+- `bench_report` measures `size:`, `dm:`, `ext:` and a combination.
+- Dependency: `jiff` 1.1 (MIT or Unlicense; time zones; already in the lock file through Tauri), declared in `[workspace.dependencies]`.
+
+**Tests**
+
+- Engine library 174 (21 new): value parsing (units and precision, named sizes, every comparison, ranges, lists, unknown, invalid values, subsets; attributes; extensions; date constants and names, relative dates including a Sunday week start, absolute forms and invalid ones, a UTC+1 zone around midnight, date comparisons), the lexer's function and value scanning, parsing and resolving function terms, and evaluation over a store with sizes, dates and attributes, each query checked against the naive evaluator (`query::function_tests`).
+- `query_model` (proptest): random queries now include 33 function terms and the stores index every column; 400 cases passed locally (64 by default).
+
+**Results** (2M synthetic entries, `bench_report --runs=30`, mains power): `size:>1mb` 0.9 / 1.0 ms p50 / p95, `dm:2020..2021-06` 1.5 / 1.7 ms, `ext:jpg;png;gif` 5.7 / 5.9 ms (12.2 ms before the ASCII comparison), `ext:pdf size:>100kb report` 4.0 / 4.2 ms. Other queries unchanged.
+
+**Commands and results** (Windows 11, Rust 1.100.1, Node 26.13, 12 threads, warm `target`)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0; `gf-engine` library 174 |
+| `PROPTEST_CASES=400 cargo test -p gf-engine --test query_model` | 4 passed |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npm --prefix ui run typecheck`, `npm --prefix ui test` | Exit 0; 15 tests |
+
+**Limits**
+
+- The app indexes size and date modified only (`ColumnConfig::DEFAULT`, as Everything's defaults), so in the app `dc:`, `da:` and `attrib:` find nothing but `unknown`. Everything reads such values from disk when asked; Glass Finder will with property gathering (M3.1e, M3.7).
+- Week start and date order are fixed (Monday, day-month-year) until the Options read the Windows locale (M3.6).
+- Not verified: every meaning marked VERIFY (D-040 to D-042) against the reference copy (M3.2 oracle); the functions in the app on C:; the GitHub Actions run and the tests on Linux.

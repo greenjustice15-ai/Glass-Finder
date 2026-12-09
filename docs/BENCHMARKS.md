@@ -97,6 +97,12 @@ Release build, 12 threads, 100 timed runs per row after 3 warm-up runs; p50 / p9
 | `case:` | `case:Report` | 7 660 | 2.6 / 2.7 / 2.8 ms |
 | `file:` + term | `file:config` | 31 711 | 3.9 / 4.1 / 4.2 ms |
 | `regex:` | `regex:^report.*\.pdf$` | 170 | 20.2 / 24.3 / 25.1 ms |
+| `size:` (M3.1a) | `size:>1mb` | 130 494 | 0.9 / 1.0 / 1.1 ms |
+| `dm:` range (M3.1a) | `dm:2020..2021-06` | 207 213 | 1.5 / 1.7 / 1.9 ms |
+| `ext:` list (M3.1a) | `ext:jpg;png;gif` | 317 550 | 5.7 / 5.9 / 6.0 ms |
+| `ext:` + `size:` + term (M3.1a) | `ext:pdf size:>100kb report` | 51 | 4.0 / 4.2 / 4.3 ms |
+
+The four M3.1a rows were measured after the others (same machine, mains power, `--runs=30`, 2026-12-09); the 1M and 5M sections do not have them yet. The first `ext:` run, before the ASCII byte comparison, took 12.2 ms p50.
 | Refinement | `repo` → `repor` | | 0.9 / 0.9 / 1.0 ms |
 
 | Sort switch to | Everything (2 000 000 results) | `rep` (17 664 results) |
