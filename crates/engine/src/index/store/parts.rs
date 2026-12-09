@@ -135,6 +135,7 @@ impl Store {
             parent_order_breaks: breaks,
             children: None,
             generation: next_generation(),
+            changes: None,
         })
     }
 }

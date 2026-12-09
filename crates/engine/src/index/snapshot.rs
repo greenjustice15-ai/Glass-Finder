@@ -31,7 +31,7 @@
 //! skipped, so a later version can add sections without a format change.
 
 use crate::index::store::{ColumnConfig, Store, StoreParts};
-use crate::results::SortIndex;
+use crate::results::{SortIndex, SortParts};
 use crate::source::crawler::filetime;
 use std::fmt;
 use std::fs::{self, File};
@@ -85,12 +85,20 @@ pub mod section {
     pub const DATE_ACCESSED: u32 = 13;
     /// Attributes, `u32` per entry.
     pub const ATTRIBUTES: u32 = 14;
+    // Sections 20 to 22 held the sort data before M1.4 (name ties by id, no
+    // size or date order). They are skipped as unknown: such a file loads
+    // without sort data, which is then built once.
     /// Sort data: live ids in name order, `u32`.
-    pub const SORT_NAME_ORDER: u32 = 20;
+    pub const SORT_NAME_ORDER: u32 = 30;
     /// Sort data: name rank per entry, `u32`.
-    pub const SORT_NAME_RANK: u32 = 21;
+    pub const SORT_NAME_RANK: u32 = 31;
     /// Sort data: live ids in path order, `u32`.
-    pub const SORT_PATH_ORDER: u32 = 22;
+    pub const SORT_PATH_ORDER: u32 = 32;
+    /// Sort data: live ids in size order, `u32` (stores with a size column).
+    pub const SORT_SIZE_ORDER: u32 = 33;
+    /// Sort data: live ids in date-modified order, `u32` (stores with that
+    /// column).
+    pub const SORT_DATE_ORDER: u32 = 34;
 }
 
 /// What the snapshot records about one indexed volume or crawled root. The
@@ -371,11 +379,24 @@ pub fn save(
     if let Some(col) = store.mft_record_column() {
         sections.push((section::MFT_RECORD, Payload::U32(col)));
     }
-    if let Some(sort) = sort.filter(|s| s.is_current(store)) {
-        let [name_order, name_rank, path_order] = sort.parts();
-        sections.push((section::SORT_NAME_ORDER, Payload::U32(name_order)));
-        sections.push((section::SORT_NAME_RANK, Payload::U32(name_rank)));
-        sections.push((section::SORT_PATH_ORDER, Payload::U32(path_order)));
+    // Sort data with a delta is saved merged.
+    let merged = sort
+        .filter(|s| s.is_current(store) && s.delta_len() > 0)
+        .map(|s| s.rebased(store));
+    if let Some(sort) = merged
+        .as_ref()
+        .or_else(|| sort.filter(|s| s.is_current(store)))
+    {
+        let p = sort.parts();
+        sections.push((section::SORT_NAME_ORDER, Payload::U32(p.name_order)));
+        sections.push((section::SORT_NAME_RANK, Payload::U32(p.name_rank)));
+        sections.push((section::SORT_PATH_ORDER, Payload::U32(p.path_order)));
+        if let Some(o) = p.size_order {
+            sections.push((section::SORT_SIZE_ORDER, Payload::U32(o)));
+        }
+        if let Some(o) = p.date_order {
+            sections.push((section::SORT_DATE_ORDER, Payload::U32(o)));
+        }
     }
 
     let saved = filetime(SystemTime::now());
@@ -490,9 +511,11 @@ fn section_name(id: u32) -> &'static str {
         section::DATE_CREATED => "date created",
         section::DATE_ACCESSED => "date accessed",
         section::ATTRIBUTES => "attributes",
-        section::SORT_NAME_ORDER | section::SORT_NAME_RANK | section::SORT_PATH_ORDER => {
-            "sort data"
-        }
+        section::SORT_NAME_ORDER
+        | section::SORT_NAME_RANK
+        | section::SORT_PATH_ORDER
+        | section::SORT_SIZE_ORDER
+        | section::SORT_DATE_ORDER => "sort data",
         _ => "a section",
     }
 }
@@ -597,7 +620,7 @@ pub fn load(path: &Path) -> Result<Snapshot, SnapshotError> {
             .map_err(|_| SnapshotError::Corrupt("name pool bookkeeping"))?,
         ..StoreParts::default()
     };
-    let mut sort: [Option<Vec<u32>>; 3] = [None, None, None];
+    let mut sort: [Option<Vec<u32>>; 5] = Default::default();
     let mut seen: Vec<u32> = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
     for row in &table {
@@ -643,6 +666,8 @@ pub fn load(path: &Path) -> Result<Snapshot, SnapshotError> {
             section::SORT_NAME_ORDER => sort[0] = Some(u32s()?),
             section::SORT_NAME_RANK => sort[1] = Some(u32s()?),
             section::SORT_PATH_ORDER => sort[2] = Some(u32s()?),
+            section::SORT_SIZE_ORDER => sort[3] = Some(u32s()?),
+            section::SORT_DATE_ORDER => sort[4] = Some(u32s()?),
             _ => {}
         }
     }
@@ -661,11 +686,26 @@ pub fn load(path: &Path) -> Result<Snapshot, SnapshotError> {
     }
     let store = Store::from_parts(parts).map_err(SnapshotError::Corrupt)?;
     let sort = match sort {
-        [Some(name_order), Some(name_rank), Some(path_order)] => Some(
-            SortIndex::from_parts(&store, name_order, name_rank, path_order)
-                .ok_or(SnapshotError::Corrupt("sort data does not fit the entries"))?,
+        [
+            Some(name_order),
+            Some(name_rank),
+            Some(path_order),
+            size_order,
+            date_order,
+        ] => Some(
+            SortIndex::from_parts(
+                &store,
+                SortParts {
+                    name_order,
+                    name_rank,
+                    path_order,
+                    size_order,
+                    date_order,
+                },
+            )
+            .ok_or(SnapshotError::Corrupt("sort data does not fit the entries"))?,
         ),
-        [None, None, None] => None,
+        [None, None, None, None, None] => None,
         _ => return Err(SnapshotError::Corrupt("sort data incomplete")),
     };
     Ok(Snapshot {

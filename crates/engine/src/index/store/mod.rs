@@ -55,11 +55,13 @@
 //! `Send + Sync`.
 
 mod builder;
+mod changes;
 mod columns;
 mod name;
 mod parts;
 
 pub use builder::{BuildEntry, BuildReport, MftFields, StoreBuilder};
+pub use changes::ChangeLog;
 pub use columns::{ATTRIBUTE_DIRECTORY, ColumnConfig, Meta, UNKNOWN_ATTRIBUTES, UNKNOWN_U64};
 pub use name::{MAX_NAME_BYTES, MAX_NAME_UNITS, Name, NameBuf, NameError};
 pub(crate) use parts::StoreParts;
@@ -295,6 +297,9 @@ pub struct Store {
     pub(crate) children: Option<ChildIndex>,
     /// Content version, unique in the process (see [`Store::generation`]).
     pub(crate) generation: u64,
+    /// Entries changed since a baseline, while tracking is on
+    /// ([`Store::track_changes`]).
+    pub(crate) changes: Option<Box<ChangeLog>>,
 }
 
 impl Default for Store {
@@ -323,6 +328,7 @@ impl Store {
             parent_order_breaks: 0,
             children: Some(ChildIndex::empty()),
             generation: next_generation(),
+            changes: None,
         }
     }
 
@@ -561,7 +567,9 @@ impl Store {
             attributes: opt_vec_bytes(&self.meta.attributes),
             mft_sequence: opt_vec_bytes(&self.mft_sequence),
             mft_record: opt_vec_bytes(&self.mft_record),
-            bookkeeping: vec_bytes(&self.roots) + vec_bytes(&self.names_out_of_order),
+            bookkeeping: vec_bytes(&self.roots)
+                + vec_bytes(&self.names_out_of_order)
+                + self.changes.as_ref().map_or(0, |c| c.heap_bytes()),
             children_index: self.children.as_ref().map_or(0, ChildIndex::heap_bytes),
         }
     }
@@ -579,6 +587,37 @@ impl Store {
     /// Marks the content as changed (see [`Store::generation`]).
     pub(crate) fn touch(&mut self) {
         self.generation = next_generation();
+    }
+
+    /// Starts tracking changes from the current content (the baseline), or
+    /// starts again from it: the change log is cleared. See [`ChangeLog`].
+    pub fn track_changes(&mut self) {
+        self.changes = Some(Box::new(ChangeLog::new(self.len(), self.generation)));
+    }
+
+    /// Stops tracking changes.
+    pub fn stop_tracking_changes(&mut self) {
+        self.changes = None;
+    }
+
+    /// The changes since the baseline, while tracking is on.
+    pub fn changes(&self) -> Option<&ChangeLog> {
+        self.changes.as_deref()
+    }
+
+    /// Marks an entry whose place in the name and path orders may have
+    /// changed (inserted, deleted, renamed, moved).
+    fn mark_placed(&mut self, id: u32) {
+        if let Some(c) = &mut self.changes {
+            c.mark_placed(id);
+        }
+    }
+
+    /// Marks an entry whose size or date modified changed.
+    fn mark_value(&mut self, id: u32) {
+        if let Some(c) = &mut self.changes {
+            c.mark_value(id);
+        }
     }
 
     pub fn shrink_to_fit(&mut self) {
@@ -604,6 +643,7 @@ impl Store {
         self.touch();
         let id = self.push_entry(NO_PARENT, name, flags::FOLDER | flags::ROOT, meta)?;
         self.roots.push(id.0);
+        self.mark_placed(id.0);
         Ok(id)
     }
 
@@ -626,6 +666,7 @@ impl Store {
             Kind::Folder => flags::FOLDER,
         };
         let id = self.push_entry(parent.0, name, f, meta)?;
+        self.mark_placed(id.0);
         if kind == Kind::File {
             let size = self.file_size_contribution(id);
             self.add_to_ancestors(parent.0, size);
@@ -692,6 +733,12 @@ impl Store {
         let old_len = pool_slot_len(&self.name_pool, old_offset);
         let new_offset = self.append_name(name)?;
         self.name_offsets[id.index()] = new_offset;
+        self.mark_placed(id.0);
+        if self.is_folder(id)
+            && let Some(c) = &mut self.changes
+        {
+            c.folder_restructured(id.0);
+        }
         self.dead_name_bytes += old_len;
         let is_last = id.index() + 1 == self.len();
         if self.names_out_of_order.is_empty() && is_last {
@@ -730,6 +777,12 @@ impl Store {
         if old_parent == new_parent.0 {
             return Ok(());
         }
+        self.mark_placed(id.0);
+        if self.is_folder(id)
+            && let Some(c) = &mut self.changes
+        {
+            c.folder_restructured(id.0);
+        }
         let contribution = self.size_contribution(id);
         self.add_to_ancestors(old_parent, contribution.wrapping_neg());
         self.add_to_ancestors(new_parent.0, contribution);
@@ -759,6 +812,9 @@ impl Store {
         };
         let old = std::mem::replace(&mut col[id.index()], size);
         let delta = known_or_zero(size).wrapping_sub(known_or_zero(old));
+        if old != size {
+            self.mark_value(id.0);
+        }
         self.add_to_ancestors(self.parents[id.index()], delta);
         Ok(())
     }
@@ -767,8 +823,10 @@ impl Store {
     pub fn set_date_modified(&mut self, id: EntryId, value: u64) -> Result<(), StoreError> {
         self.touch();
         self.check_live(id)?;
-        if let Some(c) = &mut self.meta.date_modified {
-            c[id.index()] = value;
+        if let Some(c) = &mut self.meta.date_modified
+            && std::mem::replace(&mut c[id.index()], value) != value
+        {
+            self.mark_value(id.0);
         }
         Ok(())
     }
@@ -865,6 +923,7 @@ impl Store {
         let contribution = self.size_contribution(id);
         self.add_to_ancestors(self.parents[id.index()], contribution.wrapping_neg());
         self.tombstone(id.0);
+        self.mark_placed(id.0);
         Ok(())
     }
 
@@ -886,6 +945,7 @@ impl Store {
         }
         for &e in &doomed {
             self.tombstone(e);
+            self.mark_placed(e);
         }
         Ok(doomed.len())
     }
@@ -910,6 +970,9 @@ impl Store {
     /// with no dead space). Returns the old-to-new id map.
     pub fn compact(&mut self) -> IdMap {
         self.touch();
+        if let Some(c) = &mut self.changes {
+            c.set_restructured();
+        }
         self.ensure_children();
         let order = crate::index::tree::bfs_order(&self.roots, |p, out| {
             if let Some(c) = self.children(EntryId(p)) {
@@ -1004,6 +1067,9 @@ impl Store {
         let mut p = start;
         while p != NO_PARENT {
             col[p as usize] = col[p as usize].wrapping_add(delta);
+            if let Some(c) = &mut self.changes {
+                c.mark_value(p);
+            }
             p = self.parents[p as usize];
         }
     }
@@ -1011,7 +1077,8 @@ impl Store {
 
 impl PartialEq for Store {
     /// Compares content: every column, the pool and the order bookkeeping. The
-    /// lazy children index and spare capacity are not compared.
+    /// lazy children index, the change log and spare capacity are not
+    /// compared.
     fn eq(&self, other: &Self) -> bool {
         self.config == other.config
             && self.name_offsets == other.name_offsets

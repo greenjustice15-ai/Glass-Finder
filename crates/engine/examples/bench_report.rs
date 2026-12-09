@@ -1,7 +1,8 @@
 //! M1.8 report: the numbers of `docs/BENCHMARKS.md` as Markdown tables.
 //! Build rate, bytes per entry in memory and on disk, snapshot save and load,
-//! the ten benchmark queries, refinement and sort switches, each timed
-//! repeatedly with p50, p95 and p99, on the synthetic trees.
+//! the ten benchmark queries, refinement, sort switches and live changes
+//! (the sort data's delta, M1.4), each timed repeatedly with p50, p95 and
+//! p99, on the synthetic trees.
 //!
 //! ```text
 //! cargo run --release -p gf-engine --example bench_report                 # 1M, 2M, 5M
@@ -13,10 +14,10 @@
 
 use gf_engine::index::snapshot;
 use gf_engine::index::store::{
-    BuildEntry, ColumnConfig, Kind, Meta, Name, Store, StoreBuilder, UNKNOWN_U64,
+    BuildEntry, ColumnConfig, EntryId, Kind, Meta, Name, Store, StoreBuilder, UNKNOWN_U64,
 };
 use gf_engine::query::{CancelToken, Query, SearchOptions, SearchOutcome, Searcher};
-use gf_engine::results::{SortColumn, SortIndex, SortedResults};
+use gf_engine::results::{SortColumn, SortIndex, SortedResults, delta_limit};
 use gf_testkit::synth::{SynthSpec, SynthTree};
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -41,6 +42,98 @@ const COLUMNS: &[(&str, SortColumn)] = &[
     ("Size", SortColumn::Size),
     ("Date modified", SortColumn::DateModified),
 ];
+
+/// Live changes: a copy of the store with change tracking, changed until the
+/// change log holds 1 000 entries and then the rebase limit; for each, the
+/// delta update, the sorts with that delta, and the rebase.
+fn live_changes(store: &Store, sort: &SortIndex, runs: usize) {
+    let limit = delta_limit(store.len());
+    println!(
+        "
+| Live changes (delta) | {} changed entries | {} changed entries (the rebase limit) |
+|---|---|---|",
+        count(1000),
+        count(limit)
+    );
+    let files: Vec<EntryId> = store.iter().filter(|&e| !store.is_folder(e)).collect();
+    let folders: Vec<EntryId> = store.iter().filter(|&e| store.is_folder(e)).collect();
+    let mut rows: Vec<[String; 2]> = vec![Default::default(); 6];
+    let mut live = store.clone();
+    live.track_changes();
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for (slot, target) in [1000, limit].into_iter().enumerate() {
+        // Mostly new sizes (each also changes the folder sizes above), some
+        // new files.
+        let mut i = 0u64;
+        while live.changes().map_or(0, |c| c.count()) < target {
+            let r = next();
+            if r % 4 == 0 {
+                let parent = folders[(r / 4) as usize % folders.len()];
+                let name = format!("new-{i}.txt");
+                live.insert(
+                    parent,
+                    Name::new(&name).expect("valid"),
+                    Kind::File,
+                    &Meta {
+                        size: r % 100_000,
+                        ..Meta::UNKNOWN
+                    },
+                )
+                .expect("insert");
+            } else {
+                let f = files[(r / 4) as usize % files.len()];
+                live.set_size(f, r % 1_000_000).expect("size");
+            }
+            i += 1;
+        }
+        let mut updated = None;
+        let update = time(runs.min(20), || {
+            updated = Some(sort.updated(&live).expect("a delta"));
+        });
+        let updated = updated.expect("timed");
+        let rep_now = Query::parse("rep", &SearchOptions::default())
+            .search(&live, &CancelToken::never())
+            .expect("complete");
+        let by_name = time(runs.min(50), || {
+            black_box(SortedResults::everything(&live, &updated, SortColumn::Name, false).len());
+        });
+        let by_size = time(runs.min(50), || {
+            black_box(SortedResults::everything(&live, &updated, SortColumn::Size, false).len());
+        });
+        let rep_size = time(runs, || {
+            black_box(SortedResults::new(&live, &updated, &rep_now, SortColumn::Size, false).len());
+        });
+        let rebase = time(runs.min(10), || {
+            black_box(updated.rebased(&live));
+        });
+        rows[0][slot] = fmt3(update);
+        rows[1][slot] = fmt3(by_name);
+        rows[2][slot] = fmt3(by_size);
+        rows[3][slot] = format!("{} ({} results)", fmt3(rep_size), count(rep_now.len()));
+        rows[4][slot] = fmt3(rebase);
+        rows[5][slot] = format!(
+            "{:.1} MB",
+            (updated.heap_bytes() - sort.heap_bytes()) as f64 / 1e6
+        );
+    }
+    let labels = [
+        "Delta update (sorts the changed entries)",
+        "Everything by name, with the delta",
+        "Everything by size, with the delta",
+        "`rep` by size, with the delta",
+        "Rebase (delta merged into new sort data)",
+        "Delta memory",
+    ];
+    for (label, [a, b]) in labels.iter().zip(rows) {
+        println!("| {label} | {a} | {b} |");
+    }
+}
 
 fn build(tree: &SynthTree) -> Store {
     let mut b = StoreBuilder::with_capacity(ColumnConfig::DEFAULT, tree.len());
@@ -237,6 +330,8 @@ fn main() {
             });
             println!("| {label} | {} | {} |", fmt3(all), fmt3(some));
         }
+
+        live_changes(&store, &sort, runs);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

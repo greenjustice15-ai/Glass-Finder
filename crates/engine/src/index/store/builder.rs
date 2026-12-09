@@ -345,6 +345,7 @@ impl StoreBuilder {
             dead_name_bytes: 0,
             parent_order_breaks: 0,
             children: None,
+            changes: None,
             generation: super::next_generation(),
         };
         store.recompute_folder_sizes();

@@ -24,7 +24,7 @@ pub mod lex;
 pub mod naive;
 mod options;
 pub mod parse;
-mod plan;
+pub(crate) mod plan;
 mod result;
 pub mod text;
 

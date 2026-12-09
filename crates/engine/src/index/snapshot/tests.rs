@@ -142,6 +142,23 @@ fn default_columns_and_empty_store_round_trip() {
 }
 
 #[test]
+fn sort_data_with_a_delta_is_saved_merged() {
+    let dir = TempDir::new("delta-sort");
+    let mut store = sample(ColumnConfig::DEFAULT);
+    let sort = SortIndex::build(&store);
+    store.track_changes();
+    store.delete(EntryId::new(20)).unwrap();
+    let file = store.iter().find(|&e| !store.is_folder(e)).unwrap();
+    store.set_size(file, 12_345).unwrap();
+    let updated = sort.updated(&store).unwrap();
+    assert!(updated.delta_len() > 0);
+    save(&dir.file(), &store, Some(&updated), &[]).unwrap();
+    let snap = load(&dir.file()).unwrap();
+    let loaded = snap.sort.expect("sort data saved");
+    assert_eq!(loaded.parts(), SortIndex::build(&store).parts());
+}
+
+#[test]
 fn sort_data_of_another_store_is_not_saved() {
     let dir = TempDir::new("stale-sort");
     let mut store = sample(ColumnConfig::DEFAULT);
@@ -266,14 +283,16 @@ fn parts_that_do_not_fit_are_rejected() {
         f(&mut p);
         assert!(Store::from_parts(p).is_err());
     }
-    let wrong_rank = vec![0; store.len() - 1];
-    assert!(
-        SortIndex::from_parts(
-            &store,
-            store.iter().map(EntryId::as_u32).collect(),
-            wrong_rank,
-            store.iter().map(EntryId::as_u32).collect(),
-        )
-        .is_none()
-    );
+    let ids: Vec<u32> = store.iter().map(EntryId::as_u32).collect();
+    let sort_parts = |rank_len: usize, size: bool| SortParts {
+        name_order: ids.clone(),
+        name_rank: vec![0; rank_len],
+        path_order: ids.clone(),
+        size_order: size.then(|| ids.clone()),
+        date_order: Some(ids.clone()),
+    };
+    assert!(SortIndex::from_parts(&store, sort_parts(store.len(), true)).is_some());
+    assert!(SortIndex::from_parts(&store, sort_parts(store.len() - 1, true)).is_none());
+    // The store has a size column, so its order must be there.
+    assert!(SortIndex::from_parts(&store, sort_parts(store.len(), false)).is_none());
 }
