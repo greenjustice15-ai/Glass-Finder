@@ -26,11 +26,11 @@
 //! applies the options and the inherited modifiers, gives every term its
 //! final settings and reads function values ([`super::value`]).
 
-use super::lex::{self, Cursor, Function, Modifier, ModifierKind, TextMode};
+use super::lex::{self, Cursor, Function, Kinds, Modifier, ModifierKind, TextMode};
 use super::options::{Precedence, SearchOptions};
 use super::value::{
     self, AttrTest, Bounds, DateContext, ExtTest, ValueSet, parse_attributes, parse_date,
-    parse_size,
+    parse_number, parse_size,
 };
 use crate::index::store::{EntryId, Store};
 use std::cell::OnceCell;
@@ -410,7 +410,8 @@ pub enum KindFilter {
     Folders,
 }
 
-/// A number property of the index that functions compare.
+/// A number property that functions compare: a stored column, or a value
+/// derived from the tree per query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NumberProperty {
     /// Size (folder size for folders).
@@ -421,28 +422,77 @@ pub enum NumberProperty {
     DateCreated,
     /// Date accessed (FILETIME).
     DateAccessed,
+    /// Name length in UTF-16 units (derived).
+    NameLength,
+    /// Full path length in UTF-16 units (derived).
+    PathLength,
+    /// Number of ancestors: 0 for a root (derived).
+    Depth,
+    /// Children of a folder; unknown for files (derived).
+    ChildCount(Kinds),
+    /// Descendants of a folder; unknown for files (derived).
+    DescendantCount(Kinds),
+    /// NTFS file reference number: sequence << 48 | record (derived from
+    /// the MFT columns).
+    FileId,
+    /// The parent's file reference number (derived).
+    ParentFileId,
 }
 
 impl NumberProperty {
-    /// The store's column, if indexed.
+    /// The store's column for a stored property, if indexed; `None` for a
+    /// derived one.
     pub fn column(self, store: &Store) -> Option<&[u64]> {
         match self {
             Self::Size => store.size_column(),
             Self::DateModified => store.date_modified_column(),
             Self::DateCreated => store.date_created_column(),
             Self::DateAccessed => store.date_accessed_column(),
+            _ => None,
         }
     }
 
-    /// An entry's value; `None` when unknown or not indexed.
+    /// True for a value computed from the tree rather than stored.
+    pub fn is_derived(self) -> bool {
+        !matches!(
+            self,
+            Self::Size | Self::DateModified | Self::DateCreated | Self::DateAccessed
+        )
+    }
+
+    /// True for a derived count, computed for the whole store before the
+    /// entries are tested.
+    pub fn needs_pass(self) -> bool {
+        matches!(self, Self::ChildCount(_) | Self::DescendantCount(_))
+    }
+
+    /// A stored property's value; `None` when unknown, not indexed, or the
+    /// property is derived.
     pub fn get(self, store: &Store, id: EntryId) -> Option<u64> {
         match self {
             Self::Size => store.size(id),
             Self::DateModified => store.date_modified(id),
             Self::DateCreated => store.date_created(id),
             Self::DateAccessed => store.date_accessed(id),
+            _ => None,
         }
     }
+}
+
+/// How a tree function relates an entry to the entries its inner term
+/// matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Relation {
+    /// The parent matches.
+    Parent,
+    /// Some ancestor matches.
+    Ancestor,
+    /// Some child matches.
+    Child,
+    /// Some descendant matches.
+    Descendant,
+    /// Some other entry with the same parent matches.
+    Sibling,
 }
 
 /// A resolved query: every term carries its final settings.
@@ -463,6 +513,16 @@ pub enum Node {
     Attributes(AttrTest),
     /// `ext:`, `extension:`.
     Extension(ExtTest),
+    /// A text term on the stem: the name without its extension (folders:
+    /// the whole name).
+    Stem(TextSpec),
+    /// Entries related to the matches of `inner` (`parent:`, `child:` ...).
+    Relation {
+        /// The relation.
+        relation: Relation,
+        /// What the related entry must match.
+        inner: Box<Node>,
+    },
     /// Files or folders only.
     Kind(KindFilter),
     /// Entries on a drive: the term `d:` (PATH-005). Upper-case letter.
@@ -673,6 +733,98 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
         Function::Extension => {
             Node::Extension(ExtTest::single(&f.value, wildcards, case, diacritics))
         }
+        Function::Name => text_node(&f.value, s, o, Some(false)),
+        Function::FullPath => text_node(&f.value, s, o, Some(true)),
+        Function::Stem => {
+            if f.value.is_empty() {
+                Node::All
+            } else {
+                Node::Stem(text_spec(&f.value, s, o, Some(false)))
+            }
+        }
+        Function::Location => relation(Relation::Parent, text_node(&f.value, s, o, Some(true))),
+        Function::Parent => relation(Relation::Parent, exact(&path_value(&f.value), s, o, true)),
+        Function::Ancestor => {
+            relation(Relation::Ancestor, exact(&path_value(&f.value), s, o, true))
+        }
+        Function::ParentName => relation(Relation::Parent, exact(&f.value, s, o, false)),
+        Function::AncestorName => relation(Relation::Ancestor, exact(&f.value, s, o, false)),
+        Function::Child(k) => relation(Relation::Child, of_kind(k, exact(&f.value, s, o, false))),
+        Function::Descendant(k) => relation(
+            Relation::Descendant,
+            of_kind(k, exact(&f.value, s, o, false)),
+        ),
+        Function::Sibling(k) => {
+            relation(Relation::Sibling, of_kind(k, exact(&f.value, s, o, false)))
+        }
+        Function::Root => counted(NumberProperty::Depth, "0"),
+        Function::Empty => counted(NumberProperty::ChildCount(Kinds::All), "0"),
+        Function::NameLength => counted(NumberProperty::NameLength, &f.value),
+        Function::PathLength => counted(NumberProperty::PathLength, &f.value),
+        Function::Depth => counted(NumberProperty::Depth, &f.value),
+        Function::ChildCount(k) => counted(NumberProperty::ChildCount(k), &f.value),
+        Function::DescendantCount(k) => counted(NumberProperty::DescendantCount(k), &f.value),
+        Function::FileId => counted(NumberProperty::FileId, &f.value),
+        Function::ParentFileId => counted(NumberProperty::ParentFileId, &f.value),
+    }
+}
+
+/// A derived number compared with a plain number value.
+fn counted(property: NumberProperty, value: &str) -> Node {
+    value::parse_values(value, parse_number, Bounds::Exact)
+        .map_or(Node::Nothing, |values| Node::Number { property, values })
+}
+
+fn relation(relation: Relation, inner: Node) -> Node {
+    match inner {
+        Node::Nothing => Node::Nothing,
+        inner => Node::Relation {
+            relation,
+            inner: Box::new(inner),
+        },
+    }
+}
+
+/// Restricts a tree function's inner term to files or folders.
+fn of_kind(k: Kinds, inner: Node) -> Node {
+    let filter = match k {
+        Kinds::All => return inner,
+        Kinds::Files => Node::Kind(KindFilter::Files),
+        Kinds::Folders => Node::Kind(KindFilter::Folders),
+    };
+    match inner {
+        Node::All => filter,
+        inner => Node::And(vec![filter, inner]),
+    }
+}
+
+/// A path value without its trailing `\` (`C:\` is the root `C:`).
+fn path_value(v: &str) -> String {
+    v.strip_suffix('\\').unwrap_or(v).to_owned()
+}
+
+/// A whole-name (or whole-path) term: what `parent:`, `child:` and the
+/// other tree functions compare with (D-043). Empty: any entry.
+fn exact(text: &str, s: &Settings, o: &SearchOptions, path: bool) -> Node {
+    if text.is_empty() {
+        return Node::All;
+    }
+    let spec = text_spec(text, s, o, Some(path));
+    Node::Text(TextSpec {
+        whole_words: false,
+        anchor_start: true,
+        anchor_end: true,
+        ..spec
+    })
+}
+
+/// A text term with a forced target (`name:`, `full-path:`); empty: any
+/// entry.
+fn text_node(text: &str, s: &Settings, o: &SearchOptions, path: Option<bool>) -> Node {
+    if text.is_empty() {
+        Node::All
+    } else {
+        Node::Text(text_spec(text, s, o, path))
     }
 }
 
@@ -688,6 +840,14 @@ fn resolve_term(text: &str, s: &Settings, o: &SearchOptions) -> Node {
             return Node::Drive(char::from(b[0].to_ascii_uppercase()));
         }
     }
+    Node::Text(text_spec(text, s, o, None))
+}
+
+/// A term's settings; `path` forces the target (else `path:`, Match Path or
+/// a `\` in the text decide).
+fn text_spec(text: &str, s: &Settings, o: &SearchOptions, path: Option<bool>) -> TextSpec {
+    let regex = s.regex.unwrap_or(false);
+    let wildcards = !regex && s.wildcards.unwrap_or(o.wildcards) && text.contains(['*', '?']);
     let has_backslash = if regex {
         text.contains("\\\\")
     } else {
@@ -695,7 +855,7 @@ fn resolve_term(text: &str, s: &Settings, o: &SearchOptions) -> Node {
     };
     let whole = s.whole.unwrap_or(false);
     let wildcard_whole = wildcards && o.match_whole_filename_with_wildcards;
-    Node::Text(TextSpec {
+    TextSpec {
         text: text.to_owned(),
         regex,
         match_case: s.case.unwrap_or(o.match_case),
@@ -704,8 +864,8 @@ fn resolve_term(text: &str, s: &Settings, o: &SearchOptions) -> Node {
         anchor_start: whole || s.start.unwrap_or(false) || wildcard_whole,
         anchor_end: whole || s.end.unwrap_or(false) || wildcard_whole,
         wildcards,
-        path: s.path.unwrap_or(o.match_path || has_backslash),
-    })
+        path: path.unwrap_or_else(|| s.path.unwrap_or(o.match_path || has_backslash)),
+    }
 }
 
 #[cfg(test)]

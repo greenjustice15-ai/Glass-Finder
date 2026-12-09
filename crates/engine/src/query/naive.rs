@@ -7,8 +7,11 @@
 //!
 //! [`resolve`]: super::parse::resolve
 
+use super::lex::Kinds;
 use super::options::SearchOptions;
-use super::parse::{KindFilter, Node, TextSpec, parse, resolve, resolve_at};
+use super::parse::{
+    KindFilter, Node, NumberProperty, Relation, TextSpec, parse, resolve, resolve_at,
+};
 use super::plan::{compile_regex, regex_fallback};
 use super::text::{Folding, fold_bytes, fold_char, is_word_char};
 use super::value::{DateContext, ExtTest, UNKNOWN, extension_of};
@@ -45,9 +48,24 @@ pub fn evaluate_node(store: &Store, node: &Node) -> Vec<u32> {
 struct Cache {
     text: HashMap<String, Option<regex::Regex>>,
     regex: HashMap<(String, bool), Option<regex::bytes::Regex>>,
+    children: Option<HashMap<u32, Vec<EntryId>>>,
 }
 
 impl Cache {
+    /// The live children of `id`.
+    fn children(&mut self, store: &Store, id: EntryId) -> Vec<EntryId> {
+        let map = self.children.get_or_insert_with(|| {
+            let mut m: HashMap<u32, Vec<EntryId>> = HashMap::new();
+            for e in store.iter() {
+                if let Some(p) = store.parent(e) {
+                    m.entry(p.as_u32()).or_default().push(e);
+                }
+            }
+            m
+        });
+        map.get(&id.as_u32()).cloned().unwrap_or_default()
+    }
+
     fn text(&mut self, pattern: &str) -> Option<regex::Regex> {
         self.text
             .entry(pattern.to_owned())
@@ -67,9 +85,57 @@ fn matches(store: &Store, id: EntryId, node: &Node, cache: &mut Cache) -> bool {
     match node {
         Node::All => true,
         Node::Nothing => false,
+        Node::Number { property, values } if property.is_derived() => {
+            values.contains(derived(store, id, *property, cache).unwrap_or(UNKNOWN))
+        }
         Node::Number { property, values } => {
             values.contains(property.get(store, id).unwrap_or(UNKNOWN))
         }
+        Node::Stem(spec) => {
+            let name = store.name(id).as_bytes();
+            let stem = if store.is_folder(id) {
+                name
+            } else {
+                name.rsplit_once_byte(b'.')
+            };
+            hay_matches(stem, spec, cache)
+        }
+        Node::Relation { relation, inner } => match relation {
+            Relation::Parent => store
+                .parent(id)
+                .is_some_and(|p| matches(store, p, inner, cache)),
+            Relation::Ancestor => {
+                let mut p = store.parent(id);
+                while let Some(q) = p {
+                    if matches(store, q, inner, cache) {
+                        return true;
+                    }
+                    p = store.parent(q);
+                }
+                false
+            }
+            Relation::Child => cache
+                .children(store, id)
+                .into_iter()
+                .any(|c| matches(store, c, inner, cache)),
+            Relation::Descendant => {
+                let mut stack = cache.children(store, id);
+                while let Some(c) = stack.pop() {
+                    if matches(store, c, inner, cache) {
+                        return true;
+                    }
+                    stack.extend(cache.children(store, c));
+                }
+                false
+            }
+            Relation::Sibling => match store.parent(id) {
+                None => false,
+                Some(p) => cache
+                    .children(store, p)
+                    .into_iter()
+                    .any(|c| c != id && matches(store, c, inner, cache)),
+            },
+        },
         Node::Attributes(t) => t.matches(store.attributes(id)),
         Node::Extension(t) => ext_matches(store, id, t, cache),
         Node::Kind(KindFilter::Files) => !store.is_folder(id),
@@ -129,18 +195,107 @@ fn target(store: &Store, id: EntryId, path: bool) -> Vec<u8> {
     }
 }
 
+/// A derived number, computed the slow way.
+fn derived(store: &Store, id: EntryId, property: NumberProperty, cache: &mut Cache) -> Option<u64> {
+    let utf16 = |b: &[u8]| String::from_utf8_lossy(b).encode_utf16().count() as u64;
+    let kind_ok = |k: Kinds, e: EntryId| match k {
+        Kinds::All => true,
+        Kinds::Files => !store.is_folder(e),
+        Kinds::Folders => store.is_folder(e),
+    };
+    let frn = |e: EntryId| {
+        store
+            .mft_record(e)
+            .map(|r| u64::from(store.mft_sequence(e).unwrap_or(0)) << 48 | u64::from(r))
+    };
+    match property {
+        NumberProperty::NameLength => Some(utf16_wtf8(store.name(id).as_bytes(), utf16)),
+        NumberProperty::PathLength => {
+            let mut v = Vec::new();
+            store.full_path_into(id, &mut v);
+            Some(utf16_wtf8(&v, utf16))
+        }
+        NumberProperty::Depth => {
+            let mut d = 0;
+            let mut p = store.parent(id);
+            while let Some(q) = p {
+                d += 1;
+                p = store.parent(q);
+            }
+            Some(d)
+        }
+        NumberProperty::ChildCount(k) => store.is_folder(id).then(|| {
+            cache
+                .children(store, id)
+                .into_iter()
+                .filter(|&c| kind_ok(k, c))
+                .count() as u64
+        }),
+        NumberProperty::DescendantCount(k) => store.is_folder(id).then(|| {
+            let mut n = 0;
+            let mut stack = cache.children(store, id);
+            while let Some(c) = stack.pop() {
+                n += u64::from(kind_ok(k, c));
+                stack.extend(cache.children(store, c));
+            }
+            n
+        }),
+        NumberProperty::FileId => frn(id),
+        NumberProperty::ParentFileId => store.parent(id).and_then(frn),
+        NumberProperty::Size
+        | NumberProperty::DateModified
+        | NumberProperty::DateCreated
+        | NumberProperty::DateAccessed => property.get(store, id),
+    }
+}
+
+/// UTF-16 length of WTF-8: lone surrogates (3 bytes each, `ED A0..BF ..`)
+/// count one unit; the rest is valid UTF-8.
+fn utf16_wtf8(b: &[u8], utf16: impl Fn(&[u8]) -> u64) -> u64 {
+    let mut n = 0;
+    let mut start = 0;
+    let mut i = 0;
+    while i + 2 < b.len() {
+        if b[i] == 0xED && b[i + 1] >= 0xA0 {
+            n += utf16(&b[start..i]) + 1;
+            i += 3;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    n + utf16(&b[start.min(b.len())..])
+}
+
+trait RsplitByte {
+    fn rsplit_once_byte(&self, c: u8) -> &[u8];
+}
+
+impl RsplitByte for [u8] {
+    /// The part before the last `c` (all of it without one).
+    fn rsplit_once_byte(&self, c: u8) -> &[u8] {
+        self.iter()
+            .rposition(|&b| b == c)
+            .map_or(self, |i| &self[..i])
+    }
+}
+
 fn text_matches(store: &Store, id: EntryId, spec: &TextSpec, cache: &mut Cache) -> bool {
+    hay_matches(&target(store, id, spec.path), spec, cache)
+}
+
+fn hay_matches(target: &[u8], spec: &TextSpec, cache: &mut Cache) -> bool {
     if spec.regex {
         return match cache.regex(spec) {
-            Some(re) => re.is_match(&target(store, id, spec.path)),
-            None => text_matches(store, id, &regex_fallback(spec), cache),
+            Some(re) => re.is_match(target),
+            None => hay_matches(target, &regex_fallback(spec), cache),
         };
     }
     let folding = Folding {
         match_case: spec.match_case,
         match_diacritics: spec.match_diacritics,
     };
-    let hay = fold_bytes(&target(store, id, spec.path), folding);
+    let hay = fold_bytes(target, folding);
     let body = pattern_regex(spec, folding);
     if !spec.whole_words {
         let re = format!(

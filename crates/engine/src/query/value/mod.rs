@@ -126,6 +126,17 @@ impl ValueSet {
     }
 }
 
+/// Reads a plain count or id: decimal, or `0x` hex (FN-046). Exact.
+pub(crate) fn parse_number(text: &str) -> Option<Span> {
+    let t = text.trim();
+    let v = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16).ok()?,
+        None if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => t.parse().ok()?,
+        None => return None,
+    };
+    Some(Span::exact(v.min(MAX_KNOWN)))
+}
+
 /// Every known value outside `lo ..= hi`.
 fn outside(s: Span) -> Vec<(u64, u64)> {
     let mut v = Vec::new();

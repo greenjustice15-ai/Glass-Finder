@@ -5,7 +5,8 @@
 //! arbitrary text never makes the parser or the evaluator panic.
 
 use gf_engine::index::store::{
-    BuildEntry, ColumnConfig, EntryId, Kind, Meta, Name, Store, StoreBuilder, UNKNOWN_U64,
+    BuildEntry, ColumnConfig, EntryId, Kind, Meta, MftFields, Name, Store, StoreBuilder,
+    UNKNOWN_U64,
 };
 use gf_engine::query::{
     CancelToken, Precedence, Query, SearchOptions, SearchOutcome, Searcher, naive,
@@ -22,24 +23,32 @@ fn build(entries: usize, seed: u64) -> Store {
     .expect("spec");
     let mut b = StoreBuilder::with_capacity(ColumnConfig::ALL, tree.len());
     for e in tree.iter() {
-        b.add(BuildEntry {
-            key: e.key,
-            parent: e.parent,
-            name: Name::new(e.name).expect("valid"),
-            kind: if e.is_folder {
-                Kind::Folder
-            } else {
-                Kind::File
+        let mft = MftFields {
+            record: e.key as u32,
+            sequence: (e.key % 7) as u16,
+            hard_link_secondary: false,
+        };
+        b.add_mft(
+            BuildEntry {
+                key: e.key,
+                parent: e.parent,
+                name: Name::new(e.name).expect("valid"),
+                kind: if e.is_folder {
+                    Kind::Folder
+                } else {
+                    Kind::File
+                },
+                meta: Meta {
+                    size: e.size.unwrap_or(UNKNOWN_U64),
+                    date_modified: e.date_modified,
+                    date_created: e.date_created,
+                    date_accessed: UNKNOWN_U64,
+                    attributes: e.attributes,
+                },
+                reconstructed: false,
             },
-            meta: Meta {
-                size: e.size.unwrap_or(UNKNOWN_U64),
-                date_modified: e.date_modified,
-                date_created: e.date_created,
-                date_accessed: UNKNOWN_U64,
-                attributes: e.attributes,
-            },
-            reconstructed: false,
-        })
+            mft,
+        )
         .expect("fits");
     }
     b.build().0
@@ -126,6 +135,46 @@ const FUNCTIONS: &[&str] = &[
     "ext:",
     "extension:md",
     "ext:JS",
+    "name:report",
+    "name:",
+    "stem:rep*",
+    "stem:",
+    "full-path:src",
+    "loc:src",
+    "location:docs",
+    "parent:c:\\users",
+    "parent-name:src",
+    "parent-name:docs",
+    "ancestor:c:\\",
+    "ancestor-name:src",
+    "root:",
+    "child:*.js",
+    "child-file:readme*",
+    "child-folder:src",
+    "descendant:*.txt",
+    "descendant-folder:docs",
+    "sibling:*.js",
+    "sibling-file:index*",
+    "sibling-folder:src",
+    "empty:",
+    "len:<5",
+    "namelen:5..10",
+    "fullpathlen:>40",
+    "depth:3",
+    "parents:<=1",
+    "child-count:0",
+    "childcount:>5",
+    "child-file-count:2",
+    "child-folder-count:>=1",
+    "descendant-count:>100",
+    "descendant-file-count:1..10",
+    "descendant-folder-count:0",
+    "child-count:unknown",
+    "file-id:<100",
+    "frn:0x10",
+    "parent-file-id:5",
+    "parentfrn:>1000",
+    "depth:abc",
 ];
 
 const MODIFIERS: &[&str] = &[

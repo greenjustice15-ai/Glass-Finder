@@ -92,22 +92,117 @@ pub enum Function {
     Ext,
     /// `extension:` (FN-043): one extension.
     Extension,
+    /// `name:` (FN-030): a text term on the name.
+    Name,
+    /// `stem:` (FN-031): a text term on the name without its extension.
+    Stem,
+    /// `full-path:` (FN-032): a text term on the full path.
+    FullPath,
+    /// `location:`, `loc:` (FN-033): the parent's path contains the text.
+    Location,
+    /// `parent:` (FN-034): the parent's path is the value.
+    Parent,
+    /// `parent-name:` (FN-035).
+    ParentName,
+    /// `ancestor:` (FN-036): an ancestor's path is the value.
+    Ancestor,
+    /// `ancestor-name:` (FN-036).
+    AncestorName,
+    /// `root:` (FN-037): entries without a parent.
+    Root,
+    /// `child:`, `child-file:`, `child-folder:` (FN-038).
+    Child(Kinds),
+    /// `descendant:`, `descendant-file:`, `descendant-folder:` (FN-039).
+    Descendant(Kinds),
+    /// `sibling:`, `sibling-file:`, `sibling-folder:` (FN-040).
+    Sibling(Kinds),
+    /// `empty:` (FN-041): folders without children.
+    Empty,
+    /// `name-length:`, `namelen:`, `len:` (FN-012, D-002).
+    NameLength,
+    /// `full-path-length:`, `fullpathlen:` (FN-013).
+    PathLength,
+    /// `parent-count:`, `depth:`, `parents:` (FN-016).
+    Depth,
+    /// `child-count:` and the file and folder forms (FN-014).
+    ChildCount(Kinds),
+    /// `descendant-count:` and the file and folder forms (FN-015).
+    DescendantCount(Kinds),
+    /// `file-id:`, `frn:` (FN-046).
+    FileId,
+    /// `parent-file-id:`, `parentfrn:` (FN-046).
+    ParentFileId,
+}
+
+/// Which entries a tree function counts or tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kinds {
+    /// Files and folders.
+    All,
+    /// Files only.
+    Files,
+    /// Folders only.
+    Folders,
 }
 
 /// Function names after [`normalize_name`]. Sorted for binary search.
 const FUNCTIONS: &[(&str, Function)] = &[
+    ("ancestor", Function::Ancestor),
+    ("ancestorname", Function::AncestorName),
     ("attr", Function::Attributes),
     ("attrib", Function::Attributes),
     ("attributes", Function::Attributes),
+    ("child", Function::Child(Kinds::All)),
+    ("childcount", Function::ChildCount(Kinds::All)),
+    ("childfile", Function::Child(Kinds::Files)),
+    ("childfilecount", Function::ChildCount(Kinds::Files)),
+    ("childfolder", Function::Child(Kinds::Folders)),
+    ("childfoldercount", Function::ChildCount(Kinds::Folders)),
     ("da", Function::DateAccessed),
     ("dateaccessed", Function::DateAccessed),
     ("datecreated", Function::DateCreated),
     ("datemodified", Function::DateModified),
     ("dc", Function::DateCreated),
+    ("depth", Function::Depth),
+    ("descendant", Function::Descendant(Kinds::All)),
+    ("descendantcount", Function::DescendantCount(Kinds::All)),
+    ("descendantfile", Function::Descendant(Kinds::Files)),
+    (
+        "descendantfilecount",
+        Function::DescendantCount(Kinds::Files),
+    ),
+    ("descendantfolder", Function::Descendant(Kinds::Folders)),
+    (
+        "descendantfoldercount",
+        Function::DescendantCount(Kinds::Folders),
+    ),
     ("dm", Function::DateModified),
+    ("empty", Function::Empty),
     ("ext", Function::Ext),
     ("extension", Function::Extension),
+    ("fileid", Function::FileId),
+    ("frn", Function::FileId),
+    ("fullpath", Function::FullPath),
+    ("fullpathlen", Function::PathLength),
+    ("fullpathlength", Function::PathLength),
+    ("len", Function::NameLength),
+    ("loc", Function::Location),
+    ("location", Function::Location),
+    ("name", Function::Name),
+    ("namelen", Function::NameLength),
+    ("namelength", Function::NameLength),
+    ("parent", Function::Parent),
+    ("parentcount", Function::Depth),
+    ("parentfileid", Function::ParentFileId),
+    ("parentfrn", Function::ParentFileId),
+    ("parentname", Function::ParentName),
+    ("parents", Function::Depth),
+    ("root", Function::Root),
+    ("sibling", Function::Sibling(Kinds::All)),
+    ("siblingfile", Function::Sibling(Kinds::Files)),
+    ("siblingfolder", Function::Sibling(Kinds::Folders)),
     ("size", Function::Size),
+    ("stem", Function::Stem),
 ];
 
 /// Looks up a function name as written (before the `:`). Unknown names give

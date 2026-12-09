@@ -37,6 +37,11 @@ const QUERIES: &[(&str, &str)] = &[
     ("`dm:` range", "dm:2020..2021-06"),
     ("`ext:` list", "ext:jpg;png;gif"),
     ("`ext:` + `size:` + term", "ext:pdf size:>100kb report"),
+    ("`stem:`", "stem:report"),
+    ("`parent:` path", "parent:c:\\users"),
+    ("`child:` name", "child:*.mp3"),
+    ("`descendant-count:`", "descendant-count:>1000"),
+    ("`depth:` + term", "depth:4 report"),
     ("`regex:`", "regex:^report.*\\.pdf$"),
 ];
 

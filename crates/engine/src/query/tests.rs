@@ -717,3 +717,249 @@ fn names_containing_backslash() {
     // E:\x\src\main.c, E:\src\main.txt, E:\src\main\deep, E:\src\mainly.rs
     assert_eq!(run_with(&store, r"\src\main", &o).len(), 4);
 }
+
+// ----- M3.1b: functions on names and the tree ------------------------------
+
+#[test]
+fn fn_030_032_name_stem_full_path() {
+    expect("name:windows", &["C:\\Windows"]);
+    expect("full-path:music\\track", &["D:\\Music\\track01.mp3"]);
+    // FN-031: the stem of a file drops the last extension only.
+    expect("stem:pdf", &["D:\\Backup\\report.pdf.bak"]);
+    expect("stem:media", &["C:\\Windows\\Media", "C:\\Windows\\Media2"]);
+    expect("case:stem:Report", &[&doc("Report.pdf")]);
+}
+
+#[test]
+fn fn_033_036_parent_location_ancestor() {
+    let windows = [
+        "C:\\Windows\\System32",
+        "C:\\Windows\\notepad.exe",
+        "C:\\Windows\\Media",
+        "C:\\Windows\\Media2",
+    ];
+    expect("parent:C:\\Windows", &windows);
+    expect("parent:\"c:\\windows\\\"", &windows);
+    expect(
+        "parent:C:\\",
+        &["C:\\Windows", "C:\\Program Files", "C:\\Users"],
+    );
+    expect("parent:C:\\Win", &[]);
+    expect("parent:C:\\Win*", &windows);
+    expect(
+        "ancestor:C:\\Windows\\System32",
+        &[
+            "C:\\Windows\\System32\\drivers",
+            "C:\\Windows\\System32\\drivers\\etc",
+            "C:\\Windows\\System32\\drivers\\etc\\hosts",
+            "C:\\Windows\\System32\\notepad.exe",
+        ],
+    );
+    // FN-033: the parent's path contains the text; the folder itself is out.
+    expect(
+        "location:system32",
+        &[
+            "C:\\Windows\\System32\\drivers",
+            "C:\\Windows\\System32\\drivers\\etc",
+            "C:\\Windows\\System32\\drivers\\etc\\hosts",
+            "C:\\Windows\\System32\\notepad.exe",
+        ],
+    );
+    expect(
+        "parent-name:music",
+        &[
+            "D:\\Music\\a|b.txt",
+            "D:\\Music\\track01.mp3",
+            "D:\\Music\\!hit.mp3",
+            "D:\\Music\\star*.txt",
+        ],
+    );
+    expect("parent-name:mus", &[]);
+    let me: Vec<String> = TREE
+        .iter()
+        .filter(|t| t.starts_with("C:\\Users\\Me\\") && **t != "C:\\Users\\Me\\")
+        .map(|t| String::from(t.trim_end_matches('\\')))
+        .collect();
+    let me: Vec<&str> = me.iter().map(String::as_str).collect();
+    expect("ancestor-name:me", &me);
+    expect(
+        "ancestor-name:me file: *.pdf",
+        &[&doc("Report.pdf"), &doc("Résumé.pdf")],
+    );
+}
+
+#[test]
+fn fn_037_041_root_children_descendants_siblings() {
+    expect("root:", &["C:", "D:"]);
+    expect("child:hosts", &["C:\\Windows\\System32\\drivers\\etc"]);
+    expect(
+        "child:*.exe",
+        &[
+            "C:\\Windows\\System32",
+            "C:\\Windows",
+            "C:\\Program Files\\App",
+            "C:\\Users\\Me\\Downloads",
+        ],
+    );
+    expect("child-folder:media*", &["C:\\Windows"]);
+    expect("child-file:media", &[]);
+    expect(
+        "descendant:hosts",
+        &[
+            "C:",
+            "C:\\Windows",
+            "C:\\Windows\\System32",
+            "C:\\Windows\\System32\\drivers",
+            "C:\\Windows\\System32\\drivers\\etc",
+        ],
+    );
+    expect(
+        "descendant-file:*.mp3",
+        &[
+            "C:",
+            "C:\\Users",
+            "C:\\Users\\Me",
+            "C:\\Users\\Me\\Downloads",
+            "D:",
+            "D:\\Music",
+        ],
+    );
+    expect(
+        "sibling:setup.exe",
+        &[
+            "C:\\Users\\Me\\Downloads\\song.mp3",
+            "C:\\Users\\Me\\Downloads\\Song Remix.MP3",
+        ],
+    );
+    expect(
+        "sibling-folder:media",
+        &[
+            "C:\\Windows\\System32",
+            "C:\\Windows\\notepad.exe",
+            "C:\\Windows\\Media2",
+        ],
+    );
+    expect("sibling-file:media", &[]);
+    expect("empty:", &["C:\\Windows\\Media2"]);
+    expect("!child: folder:", &["C:\\Windows\\Media2"]);
+    expect(
+        "child:",
+        &[
+            "C:",
+            "C:\\Windows",
+            "C:\\Windows\\System32",
+            "C:\\Windows\\System32\\drivers",
+            "C:\\Windows\\System32\\drivers\\etc",
+            "C:\\Windows\\Media",
+            "C:\\Program Files",
+            "C:\\Program Files\\App",
+            "C:\\Users",
+            "C:\\Users\\Me",
+            "C:\\Users\\Me\\Downloads",
+            "C:\\Users\\Me\\Documents",
+            "C:\\Users\\Me\\AppData",
+            "C:\\Users\\Me\\AppData\\Local",
+            "D:",
+            "D:\\Music",
+            "D:\\Backup",
+        ],
+    );
+}
+
+#[test]
+fn fn_012_016_lengths_depths_counts() {
+    expect("len:2", &["C:", "D:", "C:\\Users\\Me"]);
+    expect("name-length:>15", &[&doc("report 2023.docx")]);
+    expect("full-path-length:<=3", &["C:", "D:"]);
+    expect("fullpathlen:10", &["C:\\Windows"]);
+    expect("depth:0", &["C:", "D:"]);
+    expect(
+        "parents:1",
+        &[
+            "C:\\Windows",
+            "C:\\Program Files",
+            "C:\\Users",
+            "D:\\Music",
+            "D:\\Backup",
+        ],
+    );
+    expect(
+        "parent-count:>=5",
+        &[
+            "C:\\Windows\\System32\\drivers\\etc\\hosts",
+            "C:\\Users\\Me\\AppData\\Local\\cache.bin",
+        ],
+    );
+    expect(
+        "child-count:3",
+        &["C:", "C:\\Users\\Me", "C:\\Users\\Me\\Downloads"],
+    );
+    expect(
+        "child-file-count:>3",
+        &["C:\\Users\\Me\\Documents", "D:\\Music"],
+    );
+    expect("child-folder-count:2", &["D:"]);
+    expect("descendant-count:>20", &["C:"]);
+    expect("descendant-count:29", &["C:"]);
+    expect("descendant-folder-count:4", &["C:\\Users\\Me"]);
+    expect(
+        "descendant-file-count:1 folder:",
+        &[
+            "C:\\Windows\\System32\\drivers",
+            "C:\\Windows\\System32\\drivers\\etc",
+            "C:\\Windows\\Media",
+            "C:\\Program Files",
+            "C:\\Program Files\\App",
+            "C:\\Users\\Me\\AppData",
+            "C:\\Users\\Me\\AppData\\Local",
+            "D:\\Backup",
+        ],
+    );
+    // Files have no child counts.
+    expect(
+        "child-count:unknown file:hosts",
+        &["C:\\Windows\\System32\\drivers\\etc\\hosts"],
+    );
+    // No MFT columns in this store: file ids are unknown.
+    expect("file-id:", &[]);
+    expect("frn:0x5", &[]);
+    assert_eq!(run("file-id:unknown").len(), TREE.len());
+    expect("depth:abc", &[]);
+}
+
+#[test]
+fn tree_functions_follow_edits() {
+    let mut store = build();
+    let id = |s: &Store, path: &str| {
+        s.iter()
+            .find(|&e| s.full_path(e) == path)
+            .expect("entry exists")
+    };
+    let hosts = id(&store, "C:\\Windows\\System32\\drivers\\etc\\hosts");
+    let media2 = id(&store, "C:\\Windows\\Media2");
+    store.move_entry(hosts, media2).expect("move");
+    let o = SearchOptions::default();
+    assert_eq!(
+        run_with(&store, "empty:", &o),
+        ["C:\\Windows\\System32\\drivers\\etc"]
+    );
+    assert_eq!(run_with(&store, "child:hosts", &o), ["C:\\Windows\\Media2"]);
+    assert_eq!(
+        run_with(&store, "depth:3 <hosts | drivers>", &o),
+        [
+            "C:\\Windows\\Media2\\hosts",
+            "C:\\Windows\\System32\\drivers"
+        ]
+    );
+    let sys = id(&store, "C:\\Windows\\System32");
+    let users = id(&store, "C:\\Users");
+    store.move_entry(sys, users).expect("move");
+    assert_eq!(
+        run_with(&store, "ancestor:c:\\users\\system32 file:", &o),
+        ["C:\\Users\\System32\\notepad.exe"]
+    );
+    assert_eq!(
+        run_with(&store, "parent-count:>=4 etc", &o),
+        ["C:\\Users\\System32\\drivers\\etc"]
+    );
+}

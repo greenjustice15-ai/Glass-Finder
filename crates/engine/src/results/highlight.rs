@@ -124,7 +124,9 @@ fn collect(node: &Node, out: &mut Vec<Term>) {
         | Node::Drive(_)
         | Node::Number { .. }
         | Node::Attributes(_)
-        | Node::Extension(_) => {}
+        | Node::Extension(_)
+        | Node::Stem(_)
+        | Node::Relation { .. } => {}
     }
 }
 

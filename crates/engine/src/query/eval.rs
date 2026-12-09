@@ -27,8 +27,11 @@
 //! `names_out_of_order` are tested one by one. Sparse domains (under 1/32 of
 //! the chunk) test their entries one by one instead of scanning.
 
+use super::lex::Kinds;
+use super::parse::{NumberProperty, Relation};
 use super::plan::{COMPLEX, FULL, NameTerm, PNode, Plan, Prep, Scan, Seed, SeqTerm, with_folded};
 use super::result::{CancelToken, Cancelled, ResultSet};
+use super::value::UNKNOWN;
 use crate::index::store::{EntryId, NO_PARENT, Store, flags, pool_name_header};
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -79,6 +82,10 @@ enum Prepared {
         /// Some name may contain `\` (the pool holds that byte somewhere).
         backslash_names: bool,
     },
+    /// One bit per entry (relations).
+    Bits(Vec<u64>),
+    /// One value per entry, [`UNKNOWN`] where it has none (derived numbers).
+    Values(Vec<u64>),
 }
 
 /// Evaluates a plan. With `within`, only those entries are candidates
@@ -91,7 +98,8 @@ pub(crate) fn run(
 ) -> Result<ResultSet, Cancelled> {
     let mut prepared = Vec::with_capacity(plan.preps.len());
     for p in &plan.preps {
-        prepared.push(prepare(store, p, cancel)?);
+        let next = prepare(store, p, &prepared, cancel)?;
+        prepared.push(next);
     }
     let words = par_eval(
         store,
@@ -150,8 +158,25 @@ fn par_eval(
 
 // ----- per-query passes ------------------------------------------------------
 
-fn prepare(store: &Store, p: &Prep, cancel: &CancelToken) -> Result<Prepared, Cancelled> {
+fn prepare(
+    store: &Store,
+    p: &Prep,
+    done: &[Prepared],
+    cancel: &CancelToken,
+) -> Result<Prepared, Cancelled> {
     match p {
+        Prep::Relation { relation, inner } => {
+            let matched = par_eval(store, inner, done, None, cancel)?;
+            Ok(Prepared::Bits(related(store, *relation, &matched, cancel)?))
+        }
+        Prep::Derived(property) => {
+            let v = match *property {
+                NumberProperty::ChildCount(k) => counted(store, k, false, cancel)?,
+                NumberProperty::DescendantCount(k) => counted(store, k, true, cancel)?,
+                _ => unreachable!("only counts need a pass"),
+            };
+            Ok(Prepared::Values(v))
+        }
         Prep::PathFlag(seed) => {
             let n = store.len();
             let seeds = match seed {
@@ -228,6 +253,195 @@ fn prepare(store: &Store, p: &Prep, cancel: &CancelToken) -> Result<Prepared, Ca
             })
         }
     }
+}
+
+/// Entries related to the `matched` ones (live entries only).
+fn related(
+    store: &Store,
+    relation: Relation,
+    matched: &[u64],
+    cancel: &CancelToken,
+) -> Result<Vec<u64>, Cancelled> {
+    let n = store.len();
+    let parents = store.parents();
+    let fl = store.flags_column();
+    let live = |i: usize| fl[i] & flags::TOMBSTONE == 0;
+    let parent = |i: usize| (parents[i] != NO_PARENT).then_some(parents[i] as usize);
+    let mut out = vec![0u64; n.div_ceil(64)];
+    match relation {
+        Relation::Parent => {
+            fill_bits(&mut out, n, |i| {
+                live(i) && parent(i).is_some_and(|p| get_bit(matched, p))
+            });
+        }
+        Relation::Ancestor => {
+            // Folders under a match (the match included).
+            let mut under = vec![0u64; n.div_ceil(64)];
+            for_each_folder(store, cancel, |f| {
+                if get_bit(matched, f) || parent(f).is_some_and(|p| get_bit(&under, p)) {
+                    set_bit(&mut under, f);
+                }
+            })?;
+            fill_bits(&mut out, n, |i| {
+                live(i) && parent(i).is_some_and(|p| get_bit(&under, p))
+            });
+        }
+        Relation::Child => {
+            for_each_bit(matched, |i| {
+                if let Some(p) = parent(i) {
+                    set_bit(&mut out, p);
+                }
+            });
+        }
+        Relation::Descendant => {
+            for_each_bit(matched, |i| {
+                let mut p = parent(i);
+                while let Some(q) = p {
+                    if get_bit(&out, q) {
+                        break;
+                    }
+                    set_bit(&mut out, q);
+                    p = parent(q);
+                }
+            });
+        }
+        Relation::Sibling => {
+            // Matching children per folder, capped at 2.
+            let mut count = vec![0u8; n];
+            for_each_bit(matched, |i| {
+                if let Some(p) = parent(i) {
+                    count[p] = (count[p] + 1).min(2);
+                }
+            });
+            fill_bits(&mut out, n, |i| {
+                live(i) && parent(i).is_some_and(|p| count[p] > u8::from(get_bit(matched, i)))
+            });
+        }
+    }
+    if cancel.is_cancelled() {
+        return Err(Cancelled);
+    }
+    Ok(out)
+}
+
+/// Sets bit `i` of `out` for every `i < n` where `f(i)` holds, in parallel.
+fn fill_bits(out: &mut [u64], n: usize, f: impl Fn(usize) -> bool + Sync) {
+    out.par_chunks_mut(CHUNK_WORDS)
+        .enumerate()
+        .for_each(|(ci, words)| {
+            for (wi, w) in words.iter_mut().enumerate() {
+                let base = ci * CHUNK + wi * 64;
+                let mut bits = 0u64;
+                for j in 0..64.min(n.saturating_sub(base)) {
+                    bits |= u64::from(f(base + j)) << j;
+                }
+                *w = bits;
+            }
+        });
+}
+
+/// Calls `f` for every set bit.
+fn for_each_bit(words: &[u64], mut f: impl FnMut(usize)) {
+    for (wi, &w) in words.iter().enumerate() {
+        let mut w = w;
+        while w != 0 {
+            let b = w.trailing_zeros() as usize;
+            w &= w - 1;
+            f(wi * 64 + b);
+        }
+    }
+}
+
+/// UTF-16 length of WTF-8 text: one unit per character, two for those
+/// outside the BMP (4-byte sequences).
+pub(crate) fn utf16_len(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .map(|&b| u64::from(b & 0xC0 != 0x80) + u64::from(b >= 0xF0))
+        .sum()
+}
+
+/// A derived number that needs no pass over the store: computed for one
+/// live entry from its name, its ancestors or the MFT columns.
+fn direct(store: &Store, id: usize, property: NumberProperty) -> u64 {
+    let parents = store.parents();
+    let name_len = |i: usize| utf16_len(store.name(EntryId::new(i as u32)).as_bytes());
+    let frn = |i: usize| match store.mft_record_column() {
+        Some(records) => {
+            let seq = store.mft_sequence_column().map_or(0, |s| s[i]);
+            u64::from(seq) << 48 | u64::from(records[i])
+        }
+        None => UNKNOWN,
+    };
+    match property {
+        NumberProperty::NameLength => name_len(id),
+        NumberProperty::Depth => {
+            let mut d = 0;
+            let mut p = parents[id];
+            while p != NO_PARENT {
+                d += 1;
+                p = parents[p as usize];
+            }
+            d
+        }
+        NumberProperty::PathLength => {
+            let mut len = name_len(id);
+            let mut p = parents[id];
+            while p != NO_PARENT {
+                len += name_len(p as usize) + 1;
+                p = parents[p as usize];
+            }
+            len
+        }
+        NumberProperty::FileId => frn(id),
+        NumberProperty::ParentFileId => match parents[id] {
+            NO_PARENT => UNKNOWN,
+            p => frn(p as usize),
+        },
+        _ => UNKNOWN,
+    }
+}
+
+/// A count for every folder ([`UNKNOWN`] for files and tombstones): the
+/// children, or with `descendants` all entries below it, of the given kind.
+fn counted(
+    store: &Store,
+    kinds: Kinds,
+    descendants: bool,
+    cancel: &CancelToken,
+) -> Result<Vec<u64>, Cancelled> {
+    let parents = store.parents();
+    let fl = store.flags_column();
+    let live = |i: usize| fl[i] & flags::TOMBSTONE == 0;
+    let folder = |i: usize| fl[i] & flags::FOLDER != 0;
+    let mut v: Vec<u64> = (0..store.len())
+        .into_par_iter()
+        .map(|i| if live(i) && folder(i) { 0 } else { UNKNOWN })
+        .collect();
+    for (i, &p) in parents.iter().enumerate() {
+        let kind_ok = match kinds {
+            Kinds::All => true,
+            Kinds::Files => !folder(i),
+            Kinds::Folders => folder(i),
+        };
+        if p != NO_PARENT && kind_ok && live(i) {
+            v[p as usize] += 1;
+        }
+    }
+    if descendants {
+        let mut order = Vec::new();
+        for_each_folder(store, cancel, |f| order.push(f))?;
+        for &f in order.iter().rev() {
+            let p = parents[f];
+            if p != NO_PARENT {
+                v[p as usize] += v[f];
+            }
+        }
+    }
+    if cancel.is_cancelled() {
+        return Err(Cancelled);
+    }
+    Ok(v)
 }
 
 /// Calls `f` for every live folder, parents before children.
@@ -327,6 +541,9 @@ impl Ctx<'_> {
         match node {
             PNode::All => dom.to_vec(),
             PNode::Nothing => self.zeros(),
+            PNode::Number { property, values } if property.is_derived() => {
+                self.per_entry(dom, |id| values.contains(direct(self.store, id, *property)))
+            }
             PNode::Number { property, values } => match property.column(self.store) {
                 Some(col) => self.per_entry(dom, |id| values.contains(col[id])),
                 None if values.matches_unknown() => dom.to_vec(),
@@ -336,6 +553,27 @@ impl Ctx<'_> {
                 Some(col) => self.per_entry(dom, |id| t.matches(known_attributes(col[id]))),
                 None => self.zeros(),
             },
+            PNode::Stem(t) => {
+                let fl = self.store.flags_column();
+                self.per_entry(dom, |id| {
+                    t.matches(self.name(id), fl[id] & flags::FOLDER != 0)
+                })
+            }
+            PNode::Bits(i) => {
+                let Prepared::Bits(bits) = &self.prepared[*i] else {
+                    unreachable!("plan index points at a relation pass")
+                };
+                dom.iter()
+                    .zip(&bits[self.lo / 64..])
+                    .map(|(d, b)| d & b)
+                    .collect()
+            }
+            PNode::Derived { prep, values } => {
+                let Prepared::Values(v) = &self.prepared[*prep] else {
+                    unreachable!("plan index points at a derived number pass")
+                };
+                self.per_entry(dom, |id| values.contains(v[id]))
+            }
             PNode::Extension(m) => {
                 let fl = self.store.flags_column();
                 self.per_entry(dom, |id| {

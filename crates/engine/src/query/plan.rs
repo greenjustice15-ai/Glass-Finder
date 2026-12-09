@@ -23,7 +23,7 @@
 //!   the full path is built per candidate. Wildcard terms anchored at the end
 //!   first filter on the name with the pattern's last `\`-segment.
 
-use super::parse::{KindFilter, Node, NumberProperty, TextSpec};
+use super::parse::{KindFilter, Node, NumberProperty, Relation, TextSpec};
 use super::text::{Folding, Pattern, Token, fold_str};
 use super::value::{AttrTest, ExtTest, ValueSet, extension_of};
 use crate::index::store::flags;
@@ -56,6 +56,15 @@ pub(crate) enum PNode {
     Attributes(Arc<AttrTest>),
     /// `ext:`: files whose extension matches one of the patterns.
     Extension(Arc<ExtMatcher>),
+    /// `stem:`: a matcher on the name without its extension.
+    Stem(Arc<StemTerm>),
+    /// The bitset a [`Prep::Relation`] pass computed.
+    Bits(usize),
+    /// A derived number ([`Prep::Derived`]) within a value set.
+    Derived {
+        prep: usize,
+        values: Arc<ValueSet>,
+    },
     /// `flags & mask == value`.
     Flags {
         mask: u16,
@@ -78,6 +87,14 @@ pub(crate) enum PNode {
 pub(crate) enum Prep {
     PathFlag(Seed),
     PathSeq(Arc<SeqTerm>),
+    /// Entries related to the matches of a plan (evaluated over the whole
+    /// store first; it may use earlier passes).
+    Relation {
+        relation: Relation,
+        inner: Box<PNode>,
+    },
+    /// A derived number per entry.
+    Derived(NumberProperty),
 }
 
 /// What seeds a [`Prep::PathFlag`] pass.
@@ -238,6 +255,54 @@ impl ExtMatcher {
     }
 }
 
+/// A `stem:` matcher.
+#[derive(Clone, Debug)]
+pub(crate) enum StemTerm {
+    Pattern(Pattern),
+    Regex(regex::bytes::Regex),
+}
+
+impl StemTerm {
+    fn new(spec: &TextSpec) -> Self {
+        if spec.regex
+            && let Some(re) = compile_regex(spec)
+        {
+            return Self::Regex(re);
+        }
+        let spec = if spec.regex {
+            regex_fallback(spec)
+        } else {
+            spec.clone()
+        };
+        let folding = Folding {
+            match_case: spec.match_case,
+            match_diacritics: spec.match_diacritics,
+        };
+        Self::Pattern(Pattern::new(
+            &spec.text,
+            folding,
+            spec.wildcards,
+            spec.anchor_start,
+            spec.anchor_end,
+            spec.whole_words,
+        ))
+    }
+
+    /// Tests an entry's stem (files: the name before the last `.`).
+    pub fn matches(&self, name: &[u8], folder: bool) -> bool {
+        let stem = if folder { name } else { stem_of(name) };
+        match self {
+            Self::Regex(re) => re.is_match(stem),
+            Self::Pattern(p) => with_folded(stem, p.folding(), |h| p.is_match(h)),
+        }
+    }
+}
+
+/// A file name without its extension (all of it without a `.`).
+pub(crate) fn stem_of(name: &[u8]) -> &[u8] {
+    memchr::memrchr(b'.', name).map_or(name, |i| &name[..i])
+}
+
 /// A `regex:` term.
 #[derive(Clone, Debug)]
 pub(crate) struct RegexTerm {
@@ -347,10 +412,51 @@ fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
     match node {
         Node::All => PNode::All,
         Node::Nothing => PNode::Nothing,
+        Node::Number { property, values } if property.needs_pass() => {
+            let prep = match preps
+                .iter()
+                .position(|p| matches!(p, Prep::Derived(q) if q == property))
+            {
+                Some(i) => i,
+                None => {
+                    preps.push(Prep::Derived(*property));
+                    preps.len() - 1
+                }
+            };
+            PNode::Derived {
+                prep,
+                values: Arc::new(values.clone()),
+            }
+        }
         Node::Number { property, values } => PNode::Number {
             property: *property,
             values: Arc::new(values.clone()),
         },
+        Node::Stem(spec) if spec.regex => PNode::Stem(Arc::new(StemTerm::new(spec))),
+        // A stem match is a name match without the end anchor (the stem is
+        // a prefix of the name, followed by `.`): scan the names first.
+        Node::Stem(spec) => PNode::And(vec![
+            build_text(
+                &TextSpec {
+                    anchor_end: false,
+                    path: false,
+                    ..spec.clone()
+                },
+                preps,
+            ),
+            PNode::Stem(Arc::new(StemTerm::new(spec))),
+        ]),
+        Node::Relation { relation, inner } => {
+            let inner = build_node(inner, preps);
+            if matches!(inner, PNode::Nothing) {
+                return PNode::Nothing;
+            }
+            preps.push(Prep::Relation {
+                relation: *relation,
+                inner: Box::new(inner),
+            });
+            PNode::Bits(preps.len() - 1)
+        }
         Node::Attributes(t) => PNode::Attributes(Arc::new(t.clone())),
         Node::Extension(t) => PNode::Extension(Arc::new(ExtMatcher::new(t))),
         Node::Kind(KindFilter::Files) => PNode::Flags {
@@ -520,8 +626,14 @@ pub(crate) fn cost(n: &PNode) -> u32 {
     match n {
         PNode::All | PNode::Nothing => 0,
         PNode::Flags { .. } => 1,
-        PNode::Number { .. } | PNode::Attributes(_) => 2,
+        PNode::Number { property, .. } => match property {
+            NumberProperty::PathLength => 12,
+            NumberProperty::Depth | NumberProperty::ParentFileId => 4,
+            _ => 2,
+        },
+        PNode::Attributes(_) | PNode::Bits(_) | PNode::Derived { .. } => 2,
         PNode::Extension(_) => 15,
+        PNode::Stem(_) => 25,
         PNode::Name(t) if t.exact => 10,
         PNode::Name(_) => 20,
         PNode::PathFlag(_) | PNode::PathSeq(_) => 30,
