@@ -109,10 +109,11 @@ mod windows_main {
                 );
                 let mem = scan.store.heap_bytes();
                 println!(
-                    "  store: {:.1} MB, {:.1} bytes per entry (MFT sequence column {:.1} MB)",
+                    "  store: {:.1} MB, {:.1} bytes per entry (MFT sequence column {:.1} MB, record column {:.1} MB)",
                     mem.total() as f64 / 1e6,
                     mem.total() as f64 / n as f64,
-                    mem.mft_sequence as f64 / 1e6
+                    mem.mft_sequence as f64 / 1e6,
+                    mem.mft_record as f64 / 1e6
                 );
             }
             store = Some(scan.store);

@@ -2,7 +2,7 @@
 //! volume images (`fixture`).
 
 use super::boot::BootSector;
-use super::entries::{ApplyStats, NtfsBuilder, ROOT_RECORD, RecordChange, RecordState};
+use super::entries::{ApplyStats, NtfsBuilder, ROOT_RECORD, RecordChange, RecordState, VolumeMap};
 use super::fixture::{self, Layout, Rec, fref, ft};
 use super::record::{
     AttributeList, FileRecord, Namespace, ParseOptions, apply_fixups, parse_attribute_list,
@@ -777,9 +777,24 @@ fn ntfs_columns_survive_snapshots_and_compaction() {
         .insert(users, name.as_name(), Kind::File, &meta)
         .unwrap();
     assert_eq!(store.mft_sequence(added), Some(0));
+    assert_eq!(store.mft_record(added), Some(0));
+    assert_eq!(store.mft_record(readme), Some(32));
     store.set_mft_sequence(added, 77).unwrap();
+    store.set_mft_record(added, 60).unwrap();
     store.delete(readme).unwrap();
+    let records_before: BTreeMap<String, u32> = store
+        .iter()
+        .map(|id| (store.full_path(id), store.mft_record(id).unwrap()))
+        .collect();
     store.compact();
+    let records_after: BTreeMap<String, u32> = store
+        .iter()
+        .map(|id| (store.full_path(id), store.mft_record(id).unwrap()))
+        .collect();
+    assert_eq!(records_after, records_before);
+    assert_eq!(records_after[r"C:\Users\new.txt"], 60);
+    assert_eq!(records_after["C:"], 5);
+    assert_eq!(store.mft_record_column().unwrap().len(), store.len());
     let mut want = expected_rows();
     want.remove("C:\\readme.txt");
     let root = want.get_mut("C:").unwrap();
@@ -796,6 +811,46 @@ fn crawled_stores_have_no_mft_column() {
     let store = Store::default();
     assert_eq!(store.mft_sequence_column(), None);
     assert_eq!(store.heap_bytes().mft_sequence, 0);
+    assert_eq!(store.mft_record_column(), None);
+    assert_eq!(store.heap_bytes().mft_record, 0);
+    assert_eq!(VolumeMap::from_store(&store, &[]), None);
+}
+
+/// Checks that two maps name the same paths for every record.
+fn same_maps(a: (&Store, &VolumeMap), b: (&Store, &VolumeMap)) {
+    assert_eq!(a.1.records(a.0), b.1.records(b.0));
+    for r in a.1.records(a.0) {
+        let paths = |(s, m): (&Store, &VolumeMap)| -> Vec<String> {
+            let mut p: Vec<String> = m
+                .entries(s, r)
+                .into_iter()
+                .map(|id| s.full_path(id))
+                .collect();
+            // Further hard-link names may come in another order.
+            p[1..].sort();
+            p
+        };
+        assert_eq!(paths(a), paths(b), "record {r}");
+    }
+}
+
+fn root_named(store: &Store, name: &str) -> EntryId {
+    store
+        .roots()
+        .find(|&r| store.name(r).to_string_lossy() == name)
+        .unwrap()
+}
+
+#[test]
+fn maps_rebuilt_from_the_store_match_the_scans() {
+    let scan = scan_image(&fixture::volume(&fragmented(), &test_records(RS)), 1 << 20);
+    let rebuilt = VolumeMap::from_store(&scan.store, &[root_named(&scan.store, "C:")]).unwrap();
+    assert_eq!(rebuilt.len(), 1);
+    same_maps((&scan.store, &scan.map), (&scan.store, &rebuilt[0]));
+    assert_eq!(rebuilt[0].entry(&scan.store, 40), None, "orphan");
+    assert_eq!(rebuilt[0].entry(&scan.store, 26), None, "below $Extend");
+    // No roots, no maps; a root that is not given leaves its entries out.
+    assert_eq!(VolumeMap::from_store(&scan.store, &[]), Some(Vec::new()));
 }
 
 #[test]
@@ -1052,6 +1107,17 @@ fn one_store_holds_several_volumes() {
     assert_eq!(stats.deleted, 2);
     assert_eq!(built.maps[0].entries(&built.store, 32).len(), 1);
     assert!(built.maps[1].entries(&built.store, 32).is_empty());
+
+    // The maps come back from the store alone, volumes matched by root name.
+    let roots = [
+        root_named(&built.store, "C:"),
+        root_named(&built.store, "D:"),
+    ];
+    let rebuilt = VolumeMap::from_store(&built.store, &roots).unwrap();
+    same_maps((&built.store, &built.maps[0]), (&built.store, &rebuilt[0]));
+    same_maps((&built.store, &built.maps[1]), (&built.store, &rebuilt[1]));
+    let only_d = VolumeMap::from_store(&built.store, &roots[1..]).unwrap();
+    same_maps((&built.store, &built.maps[1]), (&built.store, &only_d[0]));
 }
 
 #[test]
@@ -1130,6 +1196,34 @@ fn applied_changes_match_a_fresh_scan() {
         assert_eq!(got, want, "record {r}");
     }
     assert_eq!(scan.map.entry(&scan.store, 41), None);
+
+    // Through a snapshot: the record column rebuilds the map, and changes
+    // apply to the loaded store as they did to the original.
+    let dir = std::env::temp_dir().join(format!("gf-ntfs-replay-{}", std::process::id()));
+    let path = dir.join(snapshot::FILE_NAME);
+    let mut before_scan = scan_image(&before, 1 << 20);
+    snapshot::save(&path, &before_scan.store, None, &[]).unwrap();
+    let mut loaded = snapshot::load(&path).unwrap().store;
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut maps = VolumeMap::from_store(&loaded, &[root_named(&loaded, "C:")]).unwrap();
+    same_maps((&before_scan.store, &before_scan.map), (&loaded, &maps[0]));
+    let mut stats = ApplyStats::default();
+    for c in &changes {
+        maps[0].apply(&mut loaded, c, &mut stats);
+        before_scan
+            .map
+            .apply(&mut before_scan.store, c, &mut ApplyStats::default());
+    }
+    assert_eq!(rows(&loaded), rows(&fresh.store));
+    assert_eq!(meta(&loaded), meta(&fresh.store));
+    same_maps((&loaded, &maps[0]), (&fresh.store, &fresh.map));
+    // Inserted entries carry their record number, so a second round trip
+    // (after a compaction) still rebuilds the same map.
+    let ids = loaded.compact();
+    maps[0].remap(&ids);
+    let again = VolumeMap::from_store(&loaded, &[root_named(&loaded, "C:")]).unwrap();
+    same_maps((&loaded, &maps[0]), (&loaded, &again[0]));
+    same_maps((&loaded, &again[0]), (&fresh.store, &fresh.map));
 }
 
 // ----- random input never panics ------------------------------------------------------

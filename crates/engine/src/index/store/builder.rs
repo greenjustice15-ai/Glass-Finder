@@ -27,6 +27,8 @@ pub struct BuildEntry<'a> {
 /// The NTFS-only data of an entry, for [`StoreBuilder::add_mft`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MftFields {
+    /// The MFT record number (NTFS on Windows holds at most 2^32 - 1 files).
+    pub record: u32,
     /// The MFT record's sequence number.
     pub sequence: u16,
     /// A further hard-link name of a file already added under another key
@@ -73,6 +75,8 @@ pub struct StoreBuilder {
     /// Sequence numbers, once [`StoreBuilder::add_mft`] was called (earlier
     /// entries get 0).
     mft_sequence: Option<Vec<u16>>,
+    /// Record numbers, alongside `mft_sequence`.
+    mft_record: Option<Vec<u32>>,
 }
 
 impl StoreBuilder {
@@ -92,6 +96,7 @@ impl StoreBuilder {
             name_ends: Vec::with_capacity(entries),
             meta: MetaColumns::new(config, entries),
             mft_sequence: None,
+            mft_record: None,
         }
     }
 
@@ -144,17 +149,23 @@ impl StoreBuilder {
         if let Some(col) = &mut self.mft_sequence {
             col.push(0);
         }
+        if let Some(col) = &mut self.mft_record {
+            col.push(0);
+        }
         Ok(())
     }
 
     /// Adds an entry read from an NTFS volume: like [`StoreBuilder::add`],
-    /// plus its sequence number and hard-link flag. The first call gives the
-    /// store an MFT sequence column ([`Store::mft_sequence`]).
+    /// plus its record and sequence numbers and hard-link flag. The first
+    /// call gives the store its MFT record and sequence columns
+    /// ([`Store::mft_record`], [`Store::mft_sequence`]).
     pub fn add_mft(&mut self, entry: BuildEntry<'_>, mft: MftFields) -> Result<(), StoreError> {
         self.add(entry)?;
         let n = self.keys.len();
         let col = self.mft_sequence.get_or_insert_with(|| vec![0; n]);
         col[n - 1] = mft.sequence;
+        let col = self.mft_record.get_or_insert_with(|| vec![0; n]);
+        col[n - 1] = mft.record;
         if mft.hard_link_secondary {
             self.entry_flags[n - 1] |= flags::HARD_LINK_SECONDARY;
         }
@@ -313,6 +324,9 @@ impl StoreBuilder {
         let mft_sequence = self
             .mft_sequence
             .map(|col| data_order.iter().map(|&d| col[d as usize]).collect());
+        let mft_record = self
+            .mft_record
+            .map(|col| data_order.iter().map(|&d| col[d as usize]).collect());
         let root_ids: Vec<u32> = (0..roots.len() as u32).collect();
         let live = order.len();
         let mut store = Store {
@@ -324,6 +338,7 @@ impl StoreBuilder {
             flags: entry_flags,
             meta,
             mft_sequence,
+            mft_record,
             roots: root_ids,
             live,
             names_out_of_order: Vec::new(),

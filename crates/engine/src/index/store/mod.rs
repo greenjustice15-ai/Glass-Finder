@@ -233,6 +233,8 @@ pub struct StoreMemory {
     pub attributes: usize,
     /// MFT sequence column (stores built from NTFS only).
     pub mft_sequence: usize,
+    /// MFT record number column (stores built from NTFS only).
+    pub mft_record: usize,
     /// Root list and out-of-order name list.
     pub bookkeeping: usize,
     /// Lazy children index (CSR), when built.
@@ -252,6 +254,7 @@ impl StoreMemory {
             + self.date_accessed
             + self.attributes
             + self.mft_sequence
+            + self.mft_record
             + self.bookkeeping
     }
 
@@ -273,6 +276,10 @@ pub struct Store {
     /// MFT sequence number per entry, in stores built from NTFS; 0 for
     /// entries inserted later without one.
     pub(crate) mft_sequence: Option<Vec<u16>>,
+    /// MFT record number per entry, in stores built from NTFS (M1.7: the
+    /// record-to-entry maps are rebuilt from it after a snapshot load); 0 for
+    /// entries without one (record 0 is `$MFT`, never an entry).
+    pub(crate) mft_record: Option<Vec<u32>>,
     /// Live volume roots, ascending.
     pub(crate) roots: Vec<u32>,
     pub(crate) live: usize,
@@ -307,6 +314,7 @@ impl Store {
             flags: Vec::new(),
             meta: MetaColumns::new(config, 0),
             mft_sequence: None,
+            mft_record: None,
             roots: Vec::new(),
             live: 0,
             ordered_name_end: 0,
@@ -448,6 +456,13 @@ impl Store {
         self.mft_sequence.as_ref().map(|col| col[id.index()])
     }
 
+    /// The MFT record number, in stores built from NTFS; `None` for other
+    /// stores. 0 for entries added without one. NTFS on Windows holds at
+    /// most 2^32 - 1 files, so a record number fits in 32 bits.
+    pub fn mft_record(&self, id: EntryId) -> Option<u32> {
+        self.mft_record.as_ref().map(|col| col[id.index()])
+    }
+
     // ----- raw columns for scanners, rank builders and snapshots ------------
 
     /// The name offset column (`name_offsets()[id]` is the start of the varint).
@@ -527,6 +542,11 @@ impl Store {
         self.mft_sequence.as_deref()
     }
 
+    /// The MFT record number column, in stores built from NTFS.
+    pub fn mft_record_column(&self) -> Option<&[u32]> {
+        self.mft_record.as_deref()
+    }
+
     /// Heap bytes per column (capacities, so this is what the process holds).
     pub fn heap_bytes(&self) -> StoreMemory {
         StoreMemory {
@@ -540,6 +560,7 @@ impl Store {
             date_accessed: opt_vec_bytes(&self.meta.date_accessed),
             attributes: opt_vec_bytes(&self.meta.attributes),
             mft_sequence: opt_vec_bytes(&self.mft_sequence),
+            mft_record: opt_vec_bytes(&self.mft_record),
             bookkeeping: vec_bytes(&self.roots) + vec_bytes(&self.names_out_of_order),
             children_index: self.children.as_ref().map_or(0, ChildIndex::heap_bytes),
         }
@@ -567,6 +588,9 @@ impl Store {
         self.flags.shrink_to_fit();
         self.meta.shrink_to_fit();
         if let Some(col) = &mut self.mft_sequence {
+            col.shrink_to_fit();
+        }
+        if let Some(col) = &mut self.mft_record {
             col.shrink_to_fit();
         }
         self.roots.shrink_to_fit();
@@ -640,6 +664,9 @@ impl Store {
         }
         self.meta.push(&m);
         if let Some(col) = &mut self.mft_sequence {
+            col.push(0);
+        }
+        if let Some(col) = &mut self.mft_record {
             col.push(0);
         }
         self.live += 1;
@@ -787,6 +814,17 @@ impl Store {
         Ok(())
     }
 
+    /// Sets the MFT record number (dropped if the store has no such column,
+    /// that is, was not built from NTFS).
+    pub fn set_mft_record(&mut self, id: EntryId, record: u32) -> Result<(), StoreError> {
+        self.touch();
+        self.check_live(id)?;
+        if let Some(c) = &mut self.mft_record {
+            c[id.index()] = record;
+        }
+        Ok(())
+    }
+
     /// Sets or clears [`flags::HARD_LINK_SECONDARY`] on a file.
     pub fn set_hard_link_secondary(&mut self, id: EntryId, on: bool) -> Result<(), StoreError> {
         self.touch();
@@ -905,6 +943,9 @@ impl Store {
         if let Some(col) = &self.mft_sequence {
             self.mft_sequence = Some(order.iter().map(|&old| col[old as usize]).collect());
         }
+        if let Some(col) = &self.mft_record {
+            self.mft_record = Some(order.iter().map(|&old| col[old as usize]).collect());
+        }
         self.ordered_name_end = pool.len();
         self.name_pool = pool;
         self.name_offsets = offsets;
@@ -979,6 +1020,7 @@ impl PartialEq for Store {
             && self.flags == other.flags
             && self.meta == other.meta
             && self.mft_sequence == other.mft_sequence
+            && self.mft_record == other.mft_record
             && self.roots == other.roots
             && self.live == other.live
             && self.ordered_name_end == other.ordered_name_end

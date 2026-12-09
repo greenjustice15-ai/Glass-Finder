@@ -11,6 +11,8 @@
 //!   [`VolumeMap`] from record numbers to entry ids.
 //! - [`VolumeMap::apply`] brings the store up to date with one
 //!   [`RecordChange`]: a new or changed state, or a record that went away.
+//! - [`VolumeMap::from_store`] rebuilds the maps from a store's MFT record
+//!   column, after the store was loaded from a snapshot (M1.7).
 //!
 //! Rules for what becomes an entry (also in ARCHITECTURE 3.2, "Decisions made
 //! in M1.5"): record 5 is the volume root; the other system records (0 to 15)
@@ -180,6 +182,7 @@ impl NtfsBuilder {
     /// When `volume` was not returned by [`NtfsBuilder::add_volume`].
     pub fn add(&mut self, volume: usize, s: &RecordState) {
         let mft = |secondary| MftFields {
+            record: record_u32(s.record),
             sequence: s.sequence,
             hard_link_secondary: secondary,
         };
@@ -252,6 +255,18 @@ impl NtfsBuilder {
 
 const NONE: u32 = u32::MAX;
 
+/// A record number as the store keeps it. NTFS on Windows holds at most
+/// 2^32 - 1 files; anything larger would be a damaged reference and is kept
+/// as 0 (no record), which only means the entry is not found by number.
+fn record_u32(record: u64) -> u32 {
+    u32::try_from(record).unwrap_or(0)
+}
+
+/// Volume of an entry not under any of the given roots.
+const NO_VOLUME: u8 = u8::MAX;
+/// Not worked out yet.
+const UNSET: u8 = u8::MAX - 1;
+
 /// Counts of what [`VolumeMap::apply`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ApplyStats {
@@ -314,6 +329,98 @@ impl VolumeMap {
             maps[volume].links.entry(record).or_default().push(id);
         }
         maps
+    }
+
+    /// One map per root in `roots` (the volume roots, in volume order), from
+    /// the store's MFT record column: each live entry below a root goes to
+    /// that root's map under its record number, as primary entry unless it
+    /// is flagged as a further hard-link name. `None` when the store has no
+    /// record column (built by the crawler, or loaded from a snapshot written
+    /// before M1.7) or more roots are given than a store key can tell apart.
+    ///
+    /// Further hard-link names come out in id order, which may differ from
+    /// the order of the record's names; [`VolumeMap::apply`] then renames or
+    /// moves them into place on the next change of that record.
+    pub fn from_store(store: &Store, roots: &[EntryId]) -> Option<Vec<Self>> {
+        let records = store.mft_record_column()?;
+        if roots.len() > MAX_VOLUMES {
+            return None;
+        }
+        let n = store.len();
+        // The volume of every entry: its root's position in `roots`.
+        let mut volume = vec![UNSET; n];
+        for (v, root) in roots.iter().enumerate() {
+            if let Some(slot) = volume.get_mut(root.index()) {
+                *slot = v as u8;
+            }
+        }
+        let mut path: Vec<usize> = Vec::new();
+        for id in 0..n {
+            if volume[id] != UNSET {
+                continue;
+            }
+            // Walk up to an entry whose volume is known, then fill the path.
+            let mut at = id;
+            let found = loop {
+                if volume[at] != UNSET {
+                    break volume[at];
+                }
+                path.push(at);
+                match store.parent(EntryId::new(at as u32)) {
+                    Some(p) => at = p.index(),
+                    None => break NO_VOLUME,
+                }
+            };
+            for &e in &path {
+                volume[e] = found;
+            }
+            path.clear();
+        }
+        let mut maps = vec![Self::default(); roots.len()];
+        for id in store.iter() {
+            let Some(map) = maps.get_mut(usize::from(volume[id.index()])) else {
+                continue;
+            };
+            let record = records[id.index()];
+            if record == 0 {
+                continue;
+            }
+            if store.is_hard_link_secondary(id) {
+                map.links
+                    .entry(u64::from(record))
+                    .or_default()
+                    .push(id.as_u32());
+            } else {
+                let r = record as usize;
+                if r >= map.primary.len() {
+                    map.primary.resize(r + 1, NONE);
+                }
+                map.primary[r] = id.as_u32();
+            }
+        }
+        Some(maps)
+    }
+
+    /// Record numbers with live entries in `store`, ascending (for tests
+    /// and checks).
+    pub fn records(&self, store: &Store) -> Vec<u64> {
+        let live = |id: u32| id != NONE && store.is_live(EntryId::new(id));
+        let mut out: Vec<u64> = self
+            .primary
+            .iter()
+            .enumerate()
+            .filter(|&(_, &id)| live(id))
+            .map(|(r, _)| r as u64)
+            .chain(
+                self.links
+                    .iter()
+                    .filter(|(_, ids)| ids.iter().any(|&id| live(id)))
+                    .map(|(&r, _)| r),
+            )
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The record's primary entry, if the store has it live.
@@ -478,6 +585,7 @@ impl VolumeMap {
                 },
             };
             let _ = store.set_mft_sequence(id, s.sequence);
+            let _ = store.set_mft_record(id, record_u32(s.record));
             if !s.folder {
                 let _ = store.set_hard_link_secondary(id, secondary);
             }

@@ -249,7 +249,7 @@ fn parts_that_do_not_fit_are_rejected() {
         ..StoreParts::default()
     };
     assert!(Store::from_parts(parts()).is_ok());
-    let broken: [&dyn Fn(&mut StoreParts); 6] = [
+    let broken: [&dyn Fn(&mut StoreParts); 8] = [
         &|p| {
             p.parents.pop();
         },
@@ -258,6 +258,8 @@ fn parts_that_do_not_fit_are_rejected() {
         &|p| p.size = None,
         &|p| p.names_out_of_order = vec![5, 4],
         &|p| p.parents[0] = 1,
+        &|p| p.mft_record = Some(vec![0; 3]),
+        &|p| p.mft_sequence = Some(vec![0; 3]),
     ];
     for f in broken {
         let mut p = parts();
