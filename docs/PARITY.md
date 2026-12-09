@@ -239,11 +239,11 @@ Functions marked † need the property system (Windows Property System, then bui
 **Size and counts**
 - [x] FN-010 `size:` M3.1a: folder sizes for folders. Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
 - [ ] FN-011 `size-on-disk:`
-- [ ] FN-012 `name-length:` (`namelen:`)
-- [ ] FN-013 `full-path-length:` (`fullpathlen:`)
-- [ ] FN-014 `child-count:`, `child-file-count:`, `child-folder-count:` (1.4 `childcount:` ...)
-- [ ] FN-015 `descendant-count:`, `descendant-file-count:`, `descendant-folder-count:`
-- [ ] FN-016 `parent-count:` (`depth:`, 1.4 `parents:`)
+- [x] FN-012 `name-length:` (`namelen:`) M3.1b: the name in UTF-16 units; also `len:` (D-002). Tests `query::tests::fn_*`, `query_model`
+- [x] FN-013 `full-path-length:` (`fullpathlen:`) M3.1b: UTF-16 units of the full path (`C:` has 2). Tests `query::tests::fn_*`, `query_model`
+- [x] FN-014 `child-count:`, `child-file-count:`, `child-folder-count:` (1.4 `childcount:` ...) M3.1b: files have no count (D-043). Tests `query::tests::fn_*`, `query_model`
+- [x] FN-015 `descendant-count:`, `descendant-file-count:`, `descendant-folder-count:` M3.1b (D-043). Tests `query::tests::fn_*`, `query_model`
+- [x] FN-016 `parent-count:` (`depth:`, 1.4 `parents:`) M3.1b: 0 for a drive. Tests `query::tests::fn_*`, `query_model`
 - [ ] FN-017 `run-count:` (1.4 `runcount:`)
 - [ ] FN-018 `hard-link-count:`
 - [ ] FN-019 `alternate-data-stream-count:` (`adscount:`)
@@ -251,27 +251,27 @@ Functions marked † need the property system (Windows Property System, then bui
 - [ ] FN-021 † `container-file-count:` (archives)
 
 **Names, paths and hierarchy**
-- [ ] FN-030 `name:`
-- [ ] FN-031 `stem:` (files: name without extension; folders: full name)
-- [ ] FN-032 `full-path:`
-- [ ] FN-033 `location:` (`loc:`). Parent path contains the text; the folder itself is excluded
-- [ ] FN-034 `parent:` (exact absolute parent path)
-- [ ] FN-035 `parent-name:`
-- [ ] FN-036 `ancestor:` (absolute path, any depth), `ancestor-name:`
-- [ ] FN-037 `root:` = items with no parent folder (built-in help)
-- [ ] FN-038 `child:`, `child-file:`, `child-folder:` (direct children match)
-- [ ] FN-039 `descendant:`, `descendant-file:`, `descendant-folder:` (any depth)
-- [ ] FN-040 `sibling:`, `sibling-file:`, `sibling-folder:` (supports `$stem:` and wildcards)
-- [ ] FN-041 `empty:` (empty folders, from the index)
+- [x] FN-030 `name:` M3.1b: a text term on the name, also when the text has a `\`. Tests `query::tests::fn_*`, `query_model`
+- [x] FN-031 `stem:` (files: name without extension; folders: full name) M3.1b: the name before the last `.`. Tests `query::tests::fn_*`, `query_model`
+- [x] FN-032 `full-path:` M3.1b: a text term on the full path. Tests `query::tests::fn_*`, `query_model`
+- [x] FN-033 `location:` (`loc:`). Parent path contains the text; the folder itself is excluded M3.1b. Tests `query::tests::fn_*`, `query_model`
+- [x] FN-034 `parent:` (exact absolute parent path) M3.1b: a trailing `\` is ignored, so `parent:C:\` finds the drive's top level; wildcards allowed (D-043). Tests `query::tests::fn_*`, `query_model`
+- [x] FN-035 `parent-name:` M3.1b: the parent's whole name (D-043). Tests `query::tests::fn_*`, `query_model`
+- [x] FN-036 `ancestor:` (absolute path, any depth), `ancestor-name:` M3.1b (D-043). Tests `query::tests::fn_*`, `query_model`
+- [x] FN-037 `root:` = items with no parent folder (built-in help) M3.1b: the drives; the value is ignored. Tests `query::tests::fn_*`, `query_model`
+- [x] FN-038 `child:`, `child-file:`, `child-folder:` (direct children match) M3.1b: a child's whole name; `child:` alone = folders with children (D-043). Tests `query::tests::fn_*`, `query_model`
+- [x] FN-039 `descendant:`, `descendant-file:`, `descendant-folder:` (any depth) M3.1b (D-043). Tests `query::tests::fn_*`, `query_model`
+- [~] FN-040 `sibling:`, `sibling-file:`, `sibling-folder:` (supports `$stem:` and wildcards) M3.1b: wildcards and whole names, the entry itself excluded; `$stem:` substitution with M3.1d. Tests `query::tests::fn_*`, `query_model`
+- [x] FN-041 `empty:` (empty folders, from the index) M3.1b: folders without live children. Tests `query::tests::fn_*`, `query_model`
 - [x] FN-042 `ext:` (`;` list; leading `.`, `*` and `*.` are stripped; wildcards allowed; `ext:` alone = no extension) M3.1a: folders have no extension; `.gitignore` has `gitignore` (D-041). With `case:`, `diacritics:` and `no-wildcards:`. Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
 - [x] FN-043 `extension:` (single value) M3.1a.
 - [ ] FN-044 `type:` (registry type name; slow)
 - [ ] FN-045 † `kind:` (multi-value), `perceived-type:`
-- [ ] FN-046 `file-id:` (`frn:`; decimal or `0x` hex), `parent-file-id:` (`parentfrn:`)
+- [x] FN-046 `file-id:` (`frn:`; decimal or `0x` hex), `parent-file-id:` (`parentfrn:`) M3.1b: the 64-bit reference (sequence number in the top 16 bits, D-043); unknown outside NTFS indexes. Tests `query::tests::fn_*`, `query_model`
 - [ ] FN-047 `filelist:`, `filelist-filename:`, `filelist-full-path:` (`;` lists, wildcards)
 - [ ] FN-048 `shortcut-target:` (.lnk), `url:` (.url)
 - [ ] FN-049 `exists:`, `file-exists:`, `folder-exists:` (with `$1:` substitution)
-- [ ] FN-050 1.4 `fsi:` (file system index, VERIFY), `len:` (see D-002)
+- [~] FN-050 1.4 `fsi:` (file system index, VERIFY), `len:` (see D-002) M3.1b: `len:` = name length; `fsi:` open.
 - [ ] FN-051 `hard-link-filenames:` (`hardlink-filename:`), `alternate-data-stream-names:` (`adsnames:`, `adsname:`)
 
 **Attributes and status**
@@ -900,6 +900,7 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-038 | Tie order of the sort columns (the docs name only "Name, then Path" as the default, SORT-002) | Every order is total: name, then folder path, then entry id; path: folder path folder by folder, then name; size and date modified: the value (unknown last), then the name order. Descending reverses the whole order, ties included. Check against the reference copy with D-018 | VERIFY |
 | D-040 | Comparisons against a value with a precision (CMP-001 to CMP-004) | Sizes compare against the written value (`size:>1kb` = more than 1024 bytes, `size:1kb..2kb` ends at 2048), but a bare value covers its precision (`size:1kb` = 1024 to 2047). Dates use the whole period: `dm:>2024` = from 2025, `dm:<=2024` = through 2024, `dm:2023..2024` = both years. `f:!v` and `f:!=v` do not match unknown values; `!f:v` does. A value that cannot be read (`size:abc`, `attrib:Q`) matches nothing | VERIFY |
 | D-041 | Extension of dot files and folders (FN-042) | The text after the last `.`: `.gitignore` has the extension `gitignore`, `name.` none. Folders have no extension, so `ext:` alone finds folders and files without one | VERIFY |
+| D-043 | Values of the tree functions (FN-012 to FN-016, FN-033 to FN-041, FN-046) | `parent:`, `ancestor:` compare the whole full path (a trailing `\` ignored), `parent-name:`, `ancestor-name:`, `child:`, `descendant:`, `sibling:` a whole name, with wildcards and the term's case and diacritics settings; `location:` is a substring of the parent's path. An empty value means any entry (`child:` = folders with children, `parent:` = all but the drives). Child and descendant counts are unknown for files; `empty:` = folders without children; `sibling:` never matches the entry itself. `file-id:` is the NTFS file reference number, sequence number << 48 \| record number | VERIFY |
 | D-042 | Meaning of relative dates and the locale (DATE-002 to DATE-004, DATE-007) | `this<unit>` = the calendar unit containing now; `last[N]<unit>` / `prev` / `previous` = the N whole units before it; `next` / `coming` = the N after it; `past[N]<unit>`, `in-the-last-`, `N<unit>` = from now minus N units to now. A month name is that month of this year, a weekday the most recent one (today included). Weeks start on Monday and `a/b/c` dates are day-month-year until the Windows locale is read (Options, M3.6) | VERIFY |
 | D-039 | What exactly is highlighted (Highlighting page: "matched text") | Every occurrence of each term's literal text, with the term's case and diacritic folding, for terms outside a NOT; for a wildcard term each literal piece between the wildcards (anchored pieces only at the anchor); whole-word terms only at word edges; `regex:` terms their matches. Name terms in the name column, path terms (`path:`, text with `\`) in both columns. Shown bold | VERIFY |
 

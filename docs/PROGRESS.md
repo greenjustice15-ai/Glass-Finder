@@ -633,14 +633,14 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | Part | Scope | Status |
 |---|---|---|
 | M3.1a Values and indexed columns | Comparison and range syntax, sizes, dates, attributes; `size:`, `dm:`, `dc:`, `da:`, `attrib:`, `ext:`, `extension:` | Done locally, 2026-12-09 |
-| M3.1b Names and the tree | `name:`, `stem:`, `full-path:`, `len:`/`name-length:`, `full-path-length:`, `depth:`, `parent:`, `location:`, `ancestor:`, `root:`, `child:`/`descendant:`/`sibling:` and their counts, `empty:`, `file-id:` | Open |
+| M3.1b Names and the tree | `name:`, `stem:`, `full-path:`, `len:`/`name-length:`, `full-path-length:`, `depth:`, `parent:`, `location:`, `ancestor:`, `root:`, `child:`/`descendant:`/`sibling:` and their counts, `empty:`, `file-id:` | Done locally, 2026-12-09 |
 | M3.1c Value syntax, rest | Date parts (`dmyear:` ...), durations, `metric:`, named-size thresholds, `size-on-disk:`, ordinal and wildcard dates, locale order | Open |
 | M3.1d Modifiers, entities, macros, regex options | The remaining modifiers of PARITY 1.4 and 1.5, entities, `$0:` substitution, filters and macros as far as the grammar needs them | Open |
 | M3.1e Property catalog | The property table generated from the ES headers (418 ids, 572 names); every property a function, a column and a sort key; gathering properties that are not indexed (with M3.7) | Open |
 
 | Milestone | Status | Date | Commit |
 |---|---|---|---|
-| M3.1 Full grammar | Part a done locally (values and the indexed columns); parts b to e open | 2026-12-09 | the M3.1a commit |
+| M3.1 Full grammar | Parts a (values and the indexed columns) and b (names and the tree) done locally; parts c to e open | 2026-12-09 | the M3.1a and M3.1b commits |
 
 ### M3.1a Values and the indexed columns
 
@@ -680,3 +680,41 @@ Design: ARCHITECTURE 3.3, "Decisions made in M3.1 (first part)". PARITY items ma
 - The app indexes size and date modified only (`ColumnConfig::DEFAULT`, as Everything's defaults), so in the app `dc:`, `da:` and `attrib:` find nothing but `unknown`. Everything reads such values from disk when asked; Glass Finder will with property gathering (M3.1e, M3.7).
 - Week start and date order are fixed (Monday, day-month-year) until the Options read the Windows locale (M3.6).
 - Not verified: every meaning marked VERIFY (D-040 to D-042) against the reference copy (M3.2 oracle); the functions in the app on C:; the GitHub Actions run and the tests on Linux.
+
+### M3.1b Names and the tree
+
+Design: ARCHITECTURE 3.3, "Decisions made in M3.1 (second part)". PARITY items marked "M3.1b" (FN-012 to FN-016, FN-030 to FN-041, FN-046, FN-050 in part); decision D-043 (values of the tree functions).
+
+**Built**
+
+- `query::lex`: 38 more function names (`name`, `stem`, `full-path`, `location`/`loc`, `parent`, `parent-name`, `ancestor`, `ancestor-name`, `root`, `child`, `descendant`, `sibling` and their `-file`/`-folder` forms, `empty`, `name-length`/`namelen`/`len`, `full-path-length`/`fullpathlen`, `parent-count`/`depth`/`parents`, the six count functions, `file-id`/`frn`, `parent-file-id`/`parentfrn`).
+- `query::parse`: `Node::Stem`, `Node::Relation { relation, inner }` (`Relation::Parent`, `Ancestor`, `Child`, `Descendant`, `Sibling`), derived `NumberProperty` kinds; `name:` and `full-path:` resolve to text terms with a forced target; `root:` and `empty:` to derived numbers.
+- `query::plan`, `query::eval`: relation passes (bitsets computed before the scan), the count pass, per-entry derived numbers, `stem:` with a name prefilter.
+- `query::naive` computes every relation and number the slow way (a children map, parent walks, UTF-16 via `encode_utf16`), independently of the bitset code.
+- `bench_report` measures `stem:`, `parent:`, `child:`, `descendant-count:` and `depth:` with a term.
+
+**Tests**
+
+- Engine library 179 (5 new): every function over the test tree, each checked against the naive evaluator, and the tree functions after moves (`query::tests::fn_*`, `tree_functions_follow_edits`).
+- `query_model` (proptest): 40 more function terms; the synthetic stores now carry MFT record and sequence numbers, so `file-id:` is compared too. 400 cases passed locally.
+
+**Results** (2M synthetic entries, `bench_report`, mains power, p50 / p95): `stem:report` 4.4 / 5.0 ms, `parent:c:\users` 5.0 / 5.6 ms, `child:*.mp3` 4.8 / 6.1 ms, `descendant-count:>1000` 8.7 / 10.2 ms, `depth:4 report` 3.0 / 3.6 ms. Other queries unchanged.
+
+**Commands and results** (Windows 11, Rust 1.100.1, 12 threads, warm `target`)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0; `gf-engine` library 179 |
+| `PROPTEST_CASES=400 cargo test -p gf-engine --test query_model` | 4 passed |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+
+The UI is unchanged, so its checks were not run again.
+
+**Limits**
+
+- `sibling:` without `$stem:` substitution (M3.1d); the 1.5 `len:` modifier form (`len:title:5`, MOD-020) and `fsi:` are open.
+- Counts and relations are computed for every search, not cached; a `descendant-count:` term costs about 9 ms at 2M on each keystroke.
+- Not verified: D-043 against the reference copy (M3.2 oracle); the functions in the app on C:; the GitHub Actions run and the tests on Linux.

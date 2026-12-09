@@ -101,9 +101,16 @@ Release build, 12 threads, 100 timed runs per row after 3 warm-up runs; p50 / p9
 | `dm:` range (M3.1a) | `dm:2020..2021-06` | 207 213 | 1.5 / 1.7 / 1.9 ms |
 | `ext:` list (M3.1a) | `ext:jpg;png;gif` | 317 550 | 5.7 / 5.9 / 6.0 ms |
 | `ext:` + `size:` + term (M3.1a) | `ext:pdf size:>100kb report` | 51 | 4.0 / 4.2 / 4.3 ms |
+| `stem:` (M3.1b) | `stem:report` | 17 168 | 4.4 / 5.0 / 5.6 ms |
+| `parent:` path (M3.1b) | `parent:c:\users` | 7 | 5.0 / 5.6 / 6.5 ms |
+| `child:` name (M3.1b) | `child:*.mp3` | 25 915 | 4.8 / 6.1 / 6.9 ms |
+| `descendant-count:` (M3.1b) | `descendant-count:>1000` | 979 | 8.7 / 10.2 / 13.1 ms |
+| `depth:` + term (M3.1b) | `depth:4 report` | 1 596 | 3.0 / 3.6 / 3.9 ms |
+| Refinement | `repo` → `repor` | | 0.9 / 0.9 / 1.0 ms |
 
 The four M3.1a rows were measured after the others (same machine, mains power, `--runs=30`, 2026-12-09); the 1M and 5M sections do not have them yet. The first `ext:` run, before the ASCII byte comparison, took 12.2 ms p50.
-| Refinement | `repo` → `repor` | | 0.9 / 0.9 / 1.0 ms |
+
+The five M3.1b rows come from a later run the same day (mains power, 100 runs per row); the other rows of that run were within 0.3 ms of the table, `regex:` at 20.8 ms p50. First versions took 16.5 ms for `stem:report` (no name prefilter) and 20.2 ms for `depth:4 report` (depth computed for every entry before the test).
 
 | Sort switch to | Everything (2 000 000 results) | `rep` (17 664 results) |
 |---|---|---|
