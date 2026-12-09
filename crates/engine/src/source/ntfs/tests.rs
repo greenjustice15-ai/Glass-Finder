@@ -2,7 +2,7 @@
 //! volume images (`fixture`).
 
 use super::boot::BootSector;
-use super::entries::{ApplyStats, ROOT_RECORD, RecordChange, RecordState};
+use super::entries::{ApplyStats, NtfsBuilder, ROOT_RECORD, RecordChange, RecordState};
 use super::fixture::{self, Layout, Rec, fref, ft};
 use super::record::{
     AttributeList, FileRecord, Namespace, ParseOptions, apply_fixups, parse_attribute_list,
@@ -997,6 +997,61 @@ fn the_volume_map_finds_every_name() {
     assert_eq!(map.entry(s, 26), None, "below $Extend");
     assert_eq!(map.entry(s, 1 << 40), None);
     assert!(map.heap_bytes() >= 4 * 43);
+}
+
+#[test]
+fn one_store_holds_several_volumes() {
+    let c = fixture::volume(&fragmented(), &test_records(RS));
+    let d = fixture::volume(&small_clusters(), &changed_records());
+    let mut b = NtfsBuilder::new(ColumnConfig::DEFAULT, 64);
+    let mut states = Vec::new();
+    for (name, image) in [("C:", &c), ("D:", &d)] {
+        let volume = b.add_volume(name);
+        let v = MftVolume::open(&image[..]).unwrap();
+        v.scan_records(
+            4096,
+            &ScanProgress::default(),
+            &AtomicBool::new(false),
+            &mut |s| {
+                states.push((volume, s));
+            },
+        )
+        .unwrap();
+    }
+    // Volumes interleaved, records in any order.
+    states.reverse();
+    for (volume, s) in &states {
+        b.add(*volume, s);
+    }
+    let mut built = b.finish();
+    let alone = |image: &[u8]| rows(&scan_image(image, 1 << 20).store);
+    let mut want = alone(&c);
+    want.extend(alone(&d).into_iter().map(|(p, mut v)| {
+        v.0 = v.0.replacen("C:", "D:", 1);
+        (p.replacen("C:", "D:", 1), v)
+    }));
+    assert_eq!(rows(&built.store), want);
+    let path = |s: &Store, ids: Vec<EntryId>| -> Vec<String> {
+        ids.into_iter().map(|id| s.full_path(id)).collect()
+    };
+    assert_eq!(
+        path(&built.store, built.maps[0].entries(&built.store, 32)),
+        [r"C:\readme.txt"]
+    );
+    assert_eq!(
+        path(&built.store, built.maps[1].entries(&built.store, 32)),
+        [r"D:\README.md", r"D:\Users\readme-link"]
+    );
+    // A change on D: leaves C: alone.
+    let mut stats = ApplyStats::default();
+    let gone = RecordChange::Remove(FileReference {
+        record: 32,
+        sequence: 4,
+    });
+    built.maps[1].apply(&mut built.store, &gone, &mut stats);
+    assert_eq!(stats.deleted, 2);
+    assert_eq!(built.maps[0].entries(&built.store, 32).len(), 1);
+    assert!(built.maps[1].entries(&built.store, 32).is_empty());
 }
 
 #[test]

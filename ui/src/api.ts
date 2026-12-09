@@ -59,6 +59,12 @@ export interface IndexStatus {
   snapshotSavedMs: number | null;
   /** How long loading the saved index took. */
   snapshotLoadMs: number | null;
+  /** How the index was read: crawled, or from the MFT through the service. */
+  source: "crawl" | "service";
+  /** Volumes whose changes are followed live (USN journal). */
+  liveVolumes: number;
+  /** Entries changed by live updates since the index was read. */
+  liveChanges: number;
 }
 
 export interface AppInfo {

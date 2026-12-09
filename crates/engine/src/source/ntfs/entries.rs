@@ -16,8 +16,9 @@
 //! in M1.5"): record 5 is the volume root; the other system records (0 to 15)
 //! and the entries directly below them (`$Extend`) are left out; a file gets
 //! one entry per listed name, the first one primary, the others flagged as
-//! hard-link secondaries and keyed `record | link << 48`; a folder keeps its
-//! first name only.
+//! hard-link secondaries; a folder keeps its
+//! first name only. Store keys are `record | link << 48 | volume << 58`
+//! ([`entry_key`]), so one store can hold several volumes.
 
 use super::FileReference;
 use crate::index::store::{
@@ -85,18 +86,41 @@ pub enum RecordChange {
     Remove(FileReference),
 }
 
-/// Store key of a record's `link`-th name.
-pub fn entry_key(record: u64, link: usize) -> u64 {
-    (record & FileReference::RECORD_MASK) | ((link as u64) << 48)
+/// Bits of a store key: the record number (48), the name's position among
+/// the record's names (10: NTFS allows 1024 hard links) and the volume (6).
+const LINK_SHIFT: u32 = 48;
+const LINK_BITS: u32 = 10;
+const VOLUME_SHIFT: u32 = LINK_SHIFT + LINK_BITS;
+
+/// Volumes one [`NtfsBuilder`] can hold.
+pub const MAX_VOLUMES: usize = 1 << (64 - VOLUME_SHIFT);
+
+/// Names per record that become entries (the NTFS hard-link limit).
+pub const MAX_LINKS: usize = 1 << LINK_BITS;
+
+/// Store key of the `link`-th name of `record` on volume `volume`.
+pub fn entry_key(volume: usize, record: u64, link: usize) -> u64 {
+    (record & FileReference::RECORD_MASK)
+        | ((link as u64 & (MAX_LINKS as u64 - 1)) << LINK_SHIFT)
+        | ((volume as u64) << VOLUME_SHIFT)
+}
+
+fn key_parts(key: u64) -> (usize, u64, usize) {
+    (
+        (key >> VOLUME_SHIFT) as usize,
+        key & FileReference::RECORD_MASK,
+        ((key >> LINK_SHIFT) as usize) & (MAX_LINKS - 1),
+    )
 }
 
 /// What [`NtfsBuilder::finish`] returns.
 #[derive(Debug)]
 pub struct NtfsBuild {
-    /// The index of the volume.
+    /// The index of the volumes.
     pub store: Store,
-    /// Record numbers to entry ids.
-    pub map: VolumeMap,
+    /// Record numbers to entry ids, one map per volume in the order they
+    /// were added.
+    pub maps: Vec<VolumeMap>,
     /// What the store builder reported.
     pub report: BuildReport,
     /// Entries whose parent folder is missing (keys), the `$Extend` tree not
@@ -111,32 +135,50 @@ pub struct NtfsBuild {
     pub nameless: u64,
 }
 
-/// Builds a store from the states of a whole volume, in any order.
+/// Builds one store from the record states of one or more volumes, in any
+/// order. Each volume is a root of its own.
 #[derive(Debug)]
 pub struct NtfsBuilder {
     builder: StoreBuilder,
-    root_name: NameBuf,
+    roots: Vec<NameBuf>,
     below_system: HashSet<u64>,
     hard_link_names: u64,
     nameless: u64,
 }
 
 impl NtfsBuilder {
-    /// A builder whose root entry is named `root_name` (for example `C:`),
-    /// with room for `capacity` entries.
-    pub fn new(root_name: &str, columns: ColumnConfig, capacity: usize) -> Self {
+    /// An empty builder with room for `capacity` entries.
+    pub fn new(columns: ColumnConfig, capacity: usize) -> Self {
         Self {
             builder: StoreBuilder::with_capacity(columns, capacity),
-            root_name: NameBuf::new(root_name)
-                .unwrap_or_else(|_| NameBuf::new("?").expect("a one-character name is valid")),
+            roots: Vec::new(),
             below_system: HashSet::new(),
             hard_link_names: 0,
             nameless: 0,
         }
     }
 
-    /// Adds one record's entries.
-    pub fn add(&mut self, s: &RecordState) {
+    /// Adds a volume whose root entry is named `root_name` (for example
+    /// `C:`); returns its number for [`NtfsBuilder::add`].
+    ///
+    /// # Panics
+    ///
+    /// When more than [`MAX_VOLUMES`] volumes are added.
+    pub fn add_volume(&mut self, root_name: &str) -> usize {
+        assert!(self.roots.len() < MAX_VOLUMES, "too many volumes");
+        self.roots.push(
+            NameBuf::new(root_name)
+                .unwrap_or_else(|_| NameBuf::new("?").expect("a one-character name is valid")),
+        );
+        self.roots.len() - 1
+    }
+
+    /// Adds one record's entries to volume `volume`.
+    ///
+    /// # Panics
+    ///
+    /// When `volume` was not returned by [`NtfsBuilder::add_volume`].
+    pub fn add(&mut self, volume: usize, s: &RecordState) {
         let mft = |secondary| MftFields {
             sequence: s.sequence,
             hard_link_secondary: secondary,
@@ -146,9 +188,9 @@ impl NtfsBuilder {
             // Only fails past 4 billion entries or a 4 GiB name pool.
             let _ = self.builder.add_mft(
                 BuildEntry {
-                    key: ROOT_RECORD,
+                    key: entry_key(volume, ROOT_RECORD, 0),
                     parent: None,
-                    name: self.root_name.as_name(),
+                    name: self.roots[volume].as_name(),
                     kind: Kind::Folder,
                     meta: s.meta,
                     reconstructed: false,
@@ -157,6 +199,7 @@ impl NtfsBuilder {
             );
             return;
         }
+        assert!(volume < self.roots.len(), "unknown volume");
         if is_system_record(s.record) {
             return;
         }
@@ -164,8 +207,8 @@ impl NtfsBuilder {
             self.nameless += 1;
             return;
         }
-        for (i, n) in s.listed().iter().enumerate() {
-            let key = entry_key(s.record, i);
+        for (i, n) in s.listed().iter().take(MAX_LINKS).enumerate() {
+            let key = entry_key(volume, s.record, i);
             if is_system_record(n.parent.record) {
                 self.below_system.insert(key);
             }
@@ -175,7 +218,7 @@ impl NtfsBuilder {
             let _ = self.builder.add_mft(
                 BuildEntry {
                     key,
-                    parent: Some(n.parent.record),
+                    parent: Some(entry_key(volume, n.parent.record, 0)),
                     name: n.name.as_name(),
                     kind,
                     meta: s.meta,
@@ -186,7 +229,7 @@ impl NtfsBuilder {
         }
     }
 
-    /// Builds the store and the record map.
+    /// Builds the store and the record maps.
     pub fn finish(self) -> NtfsBuild {
         let (store, report, keys) = self.builder.build_with_keys();
         let orphans = report
@@ -196,7 +239,7 @@ impl NtfsBuilder {
             .filter(|k| !self.below_system.contains(k))
             .collect();
         NtfsBuild {
-            map: VolumeMap::from_keys(&keys),
+            maps: VolumeMap::from_keys(&keys, self.roots.len()),
             store,
             report,
             orphans,
@@ -229,6 +272,13 @@ pub struct ApplyStats {
     pub ignored: u64,
 }
 
+impl ApplyStats {
+    /// True when the store changed.
+    pub fn changed(&self) -> bool {
+        self.inserted + self.renamed + self.moved + self.updated + self.deleted > 0
+    }
+}
+
 /// Record numbers of one volume to the entries of a store: a dense vector for
 /// each record's primary entry (4 bytes per record) and a small table for
 /// further hard-link names.
@@ -239,31 +289,31 @@ pub struct VolumeMap {
 }
 
 impl VolumeMap {
-    /// The map for a store whose entry `id` has key `keys[id]` (from
-    /// [`StoreBuilder::build_with_keys`]). The root folder is record 5.
-    pub fn from_keys(keys: &[u64]) -> Self {
-        let mut map = Self::default();
-        let max = keys
-            .iter()
-            .map(|k| k & FileReference::RECORD_MASK)
-            .max()
-            .unwrap_or(0);
-        map.primary = vec![NONE; usize::try_from(max).map_or(0, |m| m + 1)];
-        let mut extra: Vec<(u64, u16, u32)> = Vec::new();
+    /// One map per volume (`volumes` of them) for a store whose entry `id`
+    /// has key `keys[id]` (from [`StoreBuilder::build_with_keys`]).
+    pub fn from_keys(keys: &[u64], volumes: usize) -> Vec<Self> {
+        let mut maps = vec![Self::default(); volumes];
+        let mut extra: Vec<(usize, u64, usize, u32)> = Vec::new();
         for (id, &k) in keys.iter().enumerate() {
-            let record = k & FileReference::RECORD_MASK;
-            let link = (k >> 48) as u16;
+            let (volume, record, link) = key_parts(k);
+            let Some(map) = maps.get_mut(volume) else {
+                continue;
+            };
             if link == 0 {
-                map.primary[record as usize] = id as u32;
+                let r = record as usize;
+                if r >= map.primary.len() {
+                    map.primary.resize(r + 1, NONE);
+                }
+                map.primary[r] = id as u32;
             } else {
-                extra.push((record, link, id as u32));
+                extra.push((volume, record, link, id as u32));
             }
         }
         extra.sort_unstable();
-        for (record, _, id) in extra {
-            map.links.entry(record).or_default().push(id);
+        for (volume, record, _, id) in extra {
+            maps[volume].links.entry(record).or_default().push(id);
         }
-        map
+        maps
     }
 
     /// The record's primary entry, if the store has it live.

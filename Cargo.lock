@@ -1363,6 +1363,7 @@ name = "glass-finder"
 version = "0.1.0"
 dependencies = [
  "gf-engine",
+ "gf-service",
  "gf-winapp",
  "serde",
  "serde_json",

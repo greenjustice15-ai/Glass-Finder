@@ -481,9 +481,10 @@ impl<R: ReadAt + Sync> MftVolume<R> {
     ) -> Result<NtfsScan, ScanError> {
         let start = Instant::now();
         let capacity = usize::try_from(self.records).unwrap_or(0).min(1 << 26);
-        let mut builder = NtfsBuilder::new(&options.root_name, options.columns, capacity);
+        let mut builder = NtfsBuilder::new(options.columns, capacity);
+        let volume = builder.add_volume(&options.root_name);
         let records = self.scan_records(options.chunk_bytes, progress, cancel, &mut |s| {
-            builder.add(&s)
+            builder.add(volume, &s)
         })?;
         let built = builder.finish();
         let report = ScanReport {
@@ -502,7 +503,7 @@ impl<R: ReadAt + Sync> MftVolume<R> {
         };
         Ok(NtfsScan {
             store: built.store,
-            map: built.map,
+            map: built.maps.into_iter().next().unwrap_or_default(),
             report,
             elapsed: start.elapsed(),
         })

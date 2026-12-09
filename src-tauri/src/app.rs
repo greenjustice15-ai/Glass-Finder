@@ -279,7 +279,11 @@ pub fn run() {
                 .build(),
         )
         .manage(AppState {
-            core: Arc::new(snapshot_path().map_or_else(Core::new, Core::with_snapshot)),
+            core: Arc::new(
+                snapshot_path()
+                    .map_or_else(Core::new, Core::with_snapshot)
+                    .with_volume_source(Arc::new(crate::service::ServiceSource)),
+            ),
             start_hidden: launch.start_hidden,
             benchmark: launch.benchmark,
             shown_once: AtomicBool::new(false),

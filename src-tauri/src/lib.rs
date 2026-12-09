@@ -6,15 +6,20 @@
 //! - [`core`]: the engine side (index, search, sorted views, row windows,
 //!   indexing). Platform-independent and tested everywhere.
 //! - `app` (Windows only): the Tauri shell around it.
+//! - `service` (Windows only): `GlassFinderService` as the core's volume
+//!   source (MFT reading and live updates, M1.6).
 //!
-//! Phase 2 indexes the local fixed drives with the folder crawler at every
-//! start; the service, snapshots and live updates join with M1.5 to M1.7.
+//! The app indexes the local fixed drives: through the service when it is
+//! installed (MFT, then live USN updates), otherwise with the folder crawler.
+//! The saved index is shown at start while that runs.
 
 pub mod cli;
 pub mod core;
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod service;
 
 #[cfg(windows)]
 pub use app::{HOTKEY, run};

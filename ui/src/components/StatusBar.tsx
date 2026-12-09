@@ -23,6 +23,18 @@ function IndexText() {
       </span>
     );
   }
+  if (status.state === "ready" && status.source === "service") {
+    const live =
+      status.liveVolumes > 0
+        ? ` · live (${formatCount(status.liveChanges)} changes)`
+        : " · not following changes";
+    return (
+      <span title="Read from the NTFS master file table through the Glass Finder service">
+        {formatCount(status.indexed)} files and folders on {roots}, read in {formatSeconds(status.elapsedMs)}
+        {live}
+      </span>
+    );
+  }
   if (status.state === "ready") {
     return (
       <span title={`${formatCount(status.errors)} folders could not be read`}>
