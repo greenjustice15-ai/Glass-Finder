@@ -53,6 +53,7 @@ cargo test -p gf-testkit --release -- --ignored --nocapture synth_report
 cargo run --release -p gf-engine --example store_measure
 cargo run --release -p gf-engine --example query_measure
 cargo run --release -p gf-engine --example crawl_measure -- C:\
+cargo run --release -p gf-engine --example ntfs_measure -- C: --compare   # elevated terminal only
 ```
 
 - The UI (Phase 2): `npm --prefix ui ci`, then `npm --prefix ui run typecheck`, `npm --prefix ui test` (vitest) and `npm --prefix ui run build` (writes `ui/dist`). A release `GlassFinder.exe` embeds `ui/dist`: `cargo build --release -p glass-finder --features custom-protocol`. Without the feature (debug, clippy, tests) the window loads the Vite dev server at `http://localhost:1420` (`npm --prefix ui run dev`), so the Rust checks never need a UI build.
@@ -119,7 +120,7 @@ cargo run --release -p gf-engine --example crawl_measure -- C:\
 | M1.2 Entry store | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `bbeb273`, `3772b40`, `236db99`, `0dd557f`, plus the docs commit |
 | M1.3 Query core v1 | Done locally; GitHub Actions result not yet checked | 2026-12-08 | `c328a2c`, `dc2d73b`, `486748d`, `ff0ed82`, plus the docs commit |
 | M1.4 Sorting and results | Partly done in Phase 2: sorts by name, path, size, date modified and `get_rows`; rank columns with a delta, secondary keys and highlighting open | 2026-12-08 | `71ef83f` |
-| M1.5 NTFS and crawler sources | Partly done in Phase 2: parallel folder crawler; MFT and USN parsers and `DirectNtfs` open | 2026-12-08 | `3df7518` |
+| M1.5 NTFS and crawler sources | Done locally, except a run on a real volume: parallel folder crawler (Phase 2); MFT and USN parsers and `DirectNtfs`, tested on hand-built records and volume images. `DirectNtfs` has not read a real drive yet (needs an elevated run). GitHub Actions result not yet checked | 2026-12-09 | `3df7518`, `de2ba4f`, `043ae8c`, plus the docs commit |
 | M1.6 Service | Not started | | |
 | M1.7 Persistence | Partly done: snapshot save and load with checksums and backup, used by the app (load at start, crawl in the background, save after every crawl); USN checkpoints and replay wait for the service (M1.6) | 2026-12-08 | `5b50d6a`, `8b31bf4` |
 | M1.8 Benchmarks | Not started | | |
@@ -256,6 +257,43 @@ cargo run --release -p gf-engine --example crawl_measure -- C:\
 - Memory per query: the result bitset (1 bit per entry), plus 2 bytes per entry while a path term with `\` is evaluated and 2 bits per entry for a path flag pass. Nothing is kept between searches except the `Searcher`'s last result.
 - Decisions marked VERIFY in PARITY (D-023 to D-025, D-027 to D-029, D-034, D-036) need checking against the reference copy with the oracle in M3.2.
 - Partial PARITY items: SYN-001, SYN-005, SYN-015 (functions are M3.1), PATH-002 (interpretation, D-029), MOD-021 (basic wildcard set), MOD-036 (`no-reorder:`), RX-001 (no look-around fallback), RX-003 (no global regex toggle).
+
+### M1.5 NTFS source
+
+The folder crawler came with Phase 2. This part (2026-12-09) reads NTFS volumes directly. Design decisions: ARCHITECTURE 3.2, "Decisions made in M1.5".
+
+**Built** (`gf_engine::source::ntfs`)
+
+- `boot`: the boot sector (sector and cluster size, large-cluster encoding, `$MFT` position, FILE and index record sizes, serial), with range checks.
+- `runs`: data run (mapping pairs) decoding, including sparse runs and negative offsets, and an encoder used by the tests.
+- `record`: MFT FILE records. Update sequence fixups (512-byte strides, torn records refused), the header (in use, directory, sequence, link count, base reference, the record's own number), `$STANDARD_INFORMATION`, every `$FILE_NAME` with its namespace (`listed_names` drops DOS 8.3 names and repeats, keeps hard-link names), unnamed `$DATA` sizes (resident and non-resident) and, on request, its runs, and `$ATTRIBUTE_LIST` (resident entries, or the runs of a non-resident list). Named streams are skipped.
+- `usn`: `USN_RECORD_V2`, `V3` and `V4` (the range record), the leading next-USN or next-file value of `FSCTL_READ_USN_JOURNAL` and `FSCTL_ENUM_USN_DATA` buffers, an iterator that stops at the first bad record, `Reason` with every `USN_REASON_*` bit, a readable `Debug` (`FILE_CREATE|CLOSE`) and `affects_index`, and `FileId` (128-bit, with the NTFS file reference when it has one).
+- `volume`: `MftVolume` over anything implementing `ReadAt` (a volume handle, an image file, a byte slice). `open` reads the boot sector and record 0 and gathers `$MFT`'s runs, also from the extension records its attribute list names. `scan` reads the MFT in 8 MiB sequential chunks on a reading thread, parses each chunk's records in parallel (rayon) while the next chunk is read, and builds the store on the calling thread. `DirectNtfs::open_drive('C')` (Windows only) opens `\\.\C:` through `std::fs`, so no `unsafe` code was needed.
+- Store (`de2ba4f`): `StoreBuilder::add_mft` with `MftFields` (sequence, hard-link secondary). The store gets the MFT sequence column and sets the hard-link flag (ARCHITECTURE 3.2); the snapshot saves the column as section 6.
+- Example `ntfs_measure`: opens a drive, scans it in several rounds, prints the times, counts and memory; `--compare` then crawls the same drive and lists paths found by only one of them, folder/file disagreements and file size differences.
+
+**Tests**: 27 new tests in `source::ntfs`, all running on Linux too. 22 unit tests: fixups, torn, `BAAD` and zeroed records, a file record with long, DOS and stream attributes, hard links, directories and non-resident data with sparse runs, resident and non-resident attribute lists, extension records, 4096-byte records, known run lists and bad ones, the boot sector and its bad fields, USN records of each version in one buffer and bad ones, reasons, file references. Whole volumes: an MFT in three fragments whose last two are listed in an extension record of `$MFT`, and a 512-byte-cluster volume where records span fragments, each scanned with several chunk sizes (as small as one record) to the same store. That store's content is checked entry by entry: hard links, attribute-list records, metafiles and `$Extend` left out, orphans, nameless, stray, bad and unused records, dates, attributes, folder sizes and sequence numbers. Other unit tests check the crawler's shape, the snapshot round trip and compaction with the new column, and that bad volumes are errors. 5 proptests: random bytes into every parser; corrupted records, both with broken fixups and corrupted after the fixups; corrupted USN buffers; run lists round trip; corrupted volume images (boot sector and MFT fragments) through `open` and `scan`. None may panic.
+
+**Commands and results** (Windows 11, Rust 1.100.1, 12 threads, warm `target`)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0; `gf-engine` library 135 passed (27 new), the other suites unchanged |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `ntfs_measure C:` in a normal (not elevated) terminal | Stops with "cannot open \\.\C: (Access is denied. (os error 5)); run this in an elevated terminal", as intended |
+
+```powershell
+cargo build --release -p gf-engine --example ntfs_measure
+# in an elevated terminal:
+target\release\examples\ntfs_measure.exe C: --rounds=3 --compare
+```
+
+**Not verified**: `DirectNtfs` has not read a real volume. The run needs administrator rights; the user chose not to run it for now (2026-12-09). So there is no time or entry count for C: yet, and no comparison with the crawler (1.31 million entries, about 6 s warm, 38 s cold). Things only a real volume can show: whether reads into unaligned heap buffers work on a raw volume handle (they do in other tools; otherwise the buffers need sector alignment), the speed of 8 MiB reads, and how far the MFT scan and the crawler disagree (expected: hard-link names, folders the crawler cannot list, files changed between the runs). Also not verified: the GitHub Actions run and the tests on Linux (only clippy for the Linux target ran locally).
+
+**How it plugs into the app (M1.6)**: `core.rs` indexes with `crawl(roots, …)`, which returns a `Store`. An NTFS root would instead call `DirectNtfs::open_drive(letter)?.scan(&ScanOptions::drive(letter), …)` (or the service's record stream) and install `scan.store` the same way. Several volumes in one store need either one builder fed by several scans or a merge of stores, decided with the service. Not wired in, as planned: an unelevated app cannot open the volume, so it comes with the service.
 
 ### M1.7 Persistence (first part)
 
