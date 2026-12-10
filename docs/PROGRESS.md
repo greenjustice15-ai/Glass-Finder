@@ -641,6 +641,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | Milestone | Status | Date | Commit |
 |---|---|---|---|
 | M3.1 Full grammar | Parts a (values and the indexed columns), b (names and the tree), c (the rest of the value syntax), d (modifiers, entities, macros) and e (the property catalog) done locally | 2026-12-10 | the M3.1a to M3.1e commits |
+| M3.2 Oracle | Part a (the harness: IPC3 client, oracle tree, 660-query corpus, golden format, runner, comparison test) done locally; b (running the reference copy, the golden file) waits for approval; c (working through the differences, D-018) after it | 2026-12-10 | the M3.2a commit |
 
 ### M3.1a Values and the indexed columns
 
@@ -839,3 +840,41 @@ The UI is unchanged, so its checks were not run again.
 - No property values are gathered yet (M3.7): `size-on-disk:`, `length:`, `width:` and the other 390-odd properties match `unknown` only. Text properties that are not computed match nothing.
 - Not built: `$0:` captures (RX-008), substitution outside `sibling:` (`exists:`, FN-049), `no-substitute:` (MOD-034), the 1.5 `len:` modifier form (MOD-020), the app's property columns and the Add Columns dialog (M3.4).
 - Not verified: D-046 against the reference copy (M3.2 oracle); the M3.1c to M3.1e benchmarks on mains power; the GitHub Actions run and the tests on Linux.
+
+### M3.2a The oracle harness
+
+Design: ARCHITECTURE 11.1; decision D-047. M3.2 is split: a (the harness, this part), b (running the reference copy of Everything to write the golden file, after the PLAN checkpoint's approval), c (working through the differences, the name sort order D-018).
+
+**Built**
+
+- `gf_testkit::oracle::ipc`: the IPC3 messages of Everything 1.5 after ES 1.1.1.40 (MIT, credited): header, variable-length sizes, the search request, the reply reader across messages and the result list (folder flag and full path per item).
+- `gf_testkit::oracle::client` (`cfg(windows)`): finds an instance's pipe by listing `\\.\pipe\`, opens it as a file, and offers `version`, `is_db_loaded` and `search`. No `unsafe`.
+- `gf_testkit::oracle::tree`: the 20 000-entry synthetic tree and 88 probe entries under `P:` (case outside ASCII, diacritics, punctuation, wildcard characters in names, dots, siblings, the tree) as one EFU file list, with row paths, folder flags and an FNV-1a hash; `with_spec` builds it on a smaller synthetic tree.
+- `gf_testkit::oracle::corpus` and `crates/testkit/oracle/corpus.txt`: 660 queries (generated once from the `query_model` lists, the synthetic vocabulary and the probes, then committed as text), with the Search menu toggles in braces.
+- `gf_testkit::oracle::golden`: the golden file format (header with Everything's version, the tree's hash and rows, the time zone and clock; per query the counts and the rows in Everything's order, or Everything's error).
+- `examples/oracle.rs`: the runner (separate instance `gf-oracle`, own settings file and database in `target/oracle/`, the file list as the only index, `-exit` at the end). Not run yet.
+- `tests/oracle.rs`: the comparison with the golden file and `oracle/differences.txt` (empty), and the corpus against the naive evaluator on the small tree.
+- `DateContext::in_zone`: a fixed clock in a time zone named by its IANA name, for reading dates as in the oracle run.
+
+**Tests**
+
+- `gf-testkit` 17 (8 new): variable-length sizes, the search request's bytes, a reply split over messages, error replies, corpus lines and the committed corpus (at least 500 queries, each listed once, each line round-trips), the golden format, the probes (parents first, distinct paths, one EFU line per row, a stable hash).
+- `gf-engine` `oracle` 2: without a golden file the comparison passes; all 660 corpus queries give the same results with the plan and the naive evaluator on the probes after 400 synthetic entries (about 10 s in a debug build; on the full tree it took almost 7 minutes, mostly the naive evaluator's macros and `sibling:` terms).
+
+**Commands and results** (Windows 11, Rust 1.100.1, warm `target`)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0; `gf-testkit` 17, `gf-engine` `oracle` 2 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+
+The engine library and the UI are unchanged apart from `DateContext::in_zone`; the benchmarks were not run again.
+
+**Limits**
+
+- The reference copy has not been run: no golden file yet, so nothing is compared with Everything so far. The runner's assumptions (that `-filelists` with `-config` and `-db` makes the file list the only index of a separate instance, that the IPC3 search covers it, the reply layout) are checked in M3.2b.
+- The comparison is by sets; the order (D-018, D-038) is compared in M3.2c.
+- Not covered by the corpus: queries that depend on the clock or the date order, bookmarks, filters and macros defined by the user, and the properties that are not gathered (they all give `unknown` in the file list as well).
