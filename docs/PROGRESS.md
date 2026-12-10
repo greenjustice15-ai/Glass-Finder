@@ -641,7 +641,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | Milestone | Status | Date | Commit |
 |---|---|---|---|
 | M3.1 Full grammar | Parts a (values and the indexed columns), b (names and the tree), c (the rest of the value syntax), d (modifiers, entities, macros) and e (the property catalog) done locally | 2026-12-10 | the M3.1a to M3.1e commits |
-| M3.2 Oracle | Part a (the harness: IPC3 client, oracle tree, 660-query corpus, golden format, runner, comparison test) done locally; b (running the reference copy, the golden file) waits for approval; c (working through the differences, D-018) after it | 2026-12-10 | the M3.2a commit |
+| M3.2 Oracle | Parts a (the harness: IPC3 client, oracle tree, 660-query corpus, golden format, runner, comparison test) and b (the golden file from the reference copy, 149 differences recorded) done locally; c (working through the differences, the name sort order D-018) next | 2026-12-10 | the M3.2a and M3.2b commits |
 
 ### M3.1a Values and the indexed columns
 
@@ -878,3 +878,46 @@ The engine library and the UI are unchanged apart from `DateContext::in_zone`; t
 - The reference copy has not been run: no golden file yet, so nothing is compared with Everything so far. The runner's assumptions (that `-filelists` with `-config` and `-db` makes the file list the only index of a separate instance, that the IPC3 search covers it, the reply layout) are checked in M3.2b.
 - The comparison is by sets; the order (D-018, D-038) is compared in M3.2c.
 - Not covered by the corpus: queries that depend on the clock or the date order, bookmarks, filters and macros defined by the user, and the properties that are not gathered (they all give `unknown` in the file list as well).
+
+### M3.2b The golden file
+
+Approved by the user on 2026-12-10 (PLAN checkpoint M3.2): the reference copy ran as the separate instance `gf-oracle` with its own settings and database in `target/oracle/`, three times, and closed itself each time (no Everything process left).
+
+**What happened**
+
+- First run: the pipe was found, Everything reported 1.5.0.1424, indexed all 20 089 rows of the file list and answered all 660 queries without an error or a path outside the tree. The IPC3 format and `-filelists` worked as read from ES. But every `dc:` and `attrib:` query found nothing: Everything indexes neither date created nor attributes by default, also not from a file list. The runner's settings now index size, both dates and attributes.
+- The golden file took 4.6 MB. Every result came in one total name order (the empty search's order), so the format now writes each result as positions in that order (ARCHITECTURE 11.1): 790 KB.
+- Third run: `crates/testkit/oracle/golden.txt`, committed.
+
+**Results**
+
+511 of 660 queries give the same entries as Everything. The 149 others are recorded in `crates/testkit/oracle/differences.txt`, grouped:
+
+| Group | Queries | What Everything does |
+|---|---|---|
+| OPEN-fold | 106 | Folds more than case and diacritics: full-width letters (`ｒｅｐｏｒｔ` is `report`), `ß` and `ẞ` match `ss`, `ı` matches `i`, `ς` matches `σ`, `æ` matches `ae`, `ø` matches `o`, `ł` matches `l`, the en dash matches `-`. Most of the 106 are `report` queries that miss the one full-width probe (D-023, D-024) |
+| OPEN-substitution | 10 | `sibling:$stem:...` and the other `$property:` forms match nothing (FN-040) |
+| OPEN-functions | 9 | `parent-name:`, `ancestor-name:`, `child:`, `descendant-folder:` match part of a name; `parent-path:` is the parent's folder; `long-name:` matches nothing; volume roots count in `sibling-count:` |
+| OPEN-wildcard-path | 8 | `*\docs\*` and `*\a\*` match folders on the way; `path:*.txt` matches; `\` alone matches 2 417 entries; `wildcards:report` matches the whole name only |
+| OPEN-values | 8 | `size:abc` and `depth:abc` match some entries; `attrib:!A` is the opposite of the engine's; empty `ext:` and `stem:`; `ext:tar.gz`; a `dmtime:` range; `dm:>*-1` |
+| OPEN-operators | 5 | `!` alone or at the end matches nothing; `|` at either end matches everything |
+| OPEN-unknown | 3 | `width:unknown` and the like match nothing |
+
+The engine's test passes with these recorded; `target/oracle/report.txt` lists each difference with examples.
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo run -p gf-engine --example oracle -- --everything reference\everything-1.5.0.1424b\Everything.exe` | Golden file written, 660 queries, instance closed |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0; `oracle` 2 (about 10 s in a debug build) |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+
+**Limits**
+
+- The differences are recorded, not resolved: M3.2c works through each group, changes the engine or records a decision, and removes the lines.
+- The order is not compared yet (D-018, D-038, M3.2c).
+- The golden file holds the corpus of this part; changing the corpus or the probes means running the reference copy again.
