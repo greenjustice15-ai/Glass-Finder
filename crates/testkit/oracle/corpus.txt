@@ -1,0 +1,700 @@
+# The oracle corpus (M3.2): one query per line, the search text as typed,
+# optionally after search options in braces ({case,ww,path,diacritics,regex,
+# prefix,suffix,nopunc,nows}); {} alone is the empty search. Lines starting
+# with # are comments. Changing a line means generating the golden file
+# again (crates/engine/examples/oracle.rs).
+#
+# Queries whose results depend on the clock or the date order of the locale
+# are left out.
+
+# Plain words from the synthetic vocabulary
+{}
+report
+data
+image
+photo
+backup
+project
+document
+final
+draft
+notes
+invoice
+budget
+summary
+config
+settings
+test
+build
+release
+debug
+main
+index
+app
+core
+utils
+service
+client
+server
+model
+view
+controller
+module
+package
+library
+plugin
+theme
+style
+template
+layout
+header
+icon
+logo
+preview
+sample
+example
+guide
+manual
+license
+changelog
+todo
+rep
+src
+docs
+e
+a
+1
+2023
+.js
+txt
+café
+cafe
+résumé
+RESUME
+naïve
+é
+日本
+ß
+Ærø
+copy
+new
+_
+-
+{}  
+x
+Users
+AppData
+readme
+README
+readme.md
+desktop.ini
+package.json
+.gitignore
+node_modules
+Program Files
+New folder
+New folder (2)
+__init__
+Thumbs.db
+.DS_Store
+CMakeLists
+WinSxS
+Résumé
+Übersicht
+niño
+Ελληνικά
+Документ
+отчёт
+文件
+写真
+자료
+😀
+📁
+Zürich
+smörgåsbord
+Øresund
+İstanbul
+Straße
+Москва
+Crème brûlée
+écolé
+ecole
+ñandu
+Ångström
+
+# Several terms, operators, groups and quotes
+report final
+report final pdf
+invoice|budget
+invoice | budget
+photo !jpg
+!photo jpg
+report !draft !final
+<report|data> <pdf|txt>
+<a b>|<c d>
+a <b|c>
+"new folder"
+"report final"
+report "final"
+"a b" c
+!"new folder"
+!
+|
+<
+>
+<>
+report|
+|report
+report !
+!!report
+! report
+report OR data
+report AND data
+report NOT data
+<report
+report>
+<<report>>
+"
+""
+report"
+src docs
+src|docs|test
+!src !docs
+data <!jpg|png>
+
+# Wildcards
+*.txt
+*.js
+rep*
+*a?e*
+?
+*
+**
+d*a
+*.?s
+*test*
+??*.md
+**\src\*
+c:\**.txt
+*\docs\*
+*.*
+wildcards:*#*
+wildcards:[a-m]*
+wildcards:*[!aeiou].?s
+wildcards:[[]*
+wildcards:\[s]rc\*
+wildcards:d[!\]*
+star-all:c:\*.txt
+star-all:*src*
+a&ast:*
+*&quest:*
+&#x2a:
+rep&sp:
+x&vert:y
+&#46:js
+
+# Paths
+\src
+\docs\
+src\
+c:
+d:
+\test\da
+\users\
+\src\main
+c:\program files\
+\
+\\
+a\b\c\d\e\f\g\h
+\new folder
+
+# Regex terms
+regex:^rep
+regex:\d+$
+regex:a|b
+regex:[ae]{2}
+regex:(?i)TEST
+regex:^.$
+regex:x(
+regex:\\src
+{regex} ^rep
+{regex} \d+$
+{regex} a|b
+{regex} [ae]{2}
+{regex} (?i)TEST
+{regex} ^.$
+{regex} x(
+{regex} \\src
+
+# Functions
+size:>1mb
+size:<=1kb
+size:10kb
+size:=0
+size:empty
+size:tiny;huge
+size:1kb..1mb
+size:!10kb
+size:
+size:abc
+dm:2020
+dm:>2024-06
+dm:<=2010
+dm:2015..2016-03
+dm:2019-2020
+dc:<2012
+dc:2020-05-01..2021
+attrib:H
+attrib:hs
+attrib:D
+attrib:!A
+attrib:0x2;0x4
+attrib:
+ext:js
+ext:txt;md;.json
+ext:*.j*
+ext:?s
+ext:
+extension:md
+ext:JS
+name:report
+name:
+stem:rep*
+stem:
+full-path:src
+loc:src
+location:docs
+parent:c:\users
+parent-name:src
+parent-name:docs
+ancestor:c:\
+ancestor-name:src
+root:
+child:*.js
+child-file:readme*
+child-folder:src
+descendant:*.txt
+descendant-folder:docs
+sibling:*.js
+sibling-file:index*
+sibling-folder:src
+empty:
+len:<5
+namelen:5..10
+fullpathlen:>40
+depth:3
+parents:<=1
+child-count:0
+childcount:>5
+child-file-count:2
+child-folder-count:>=1
+descendant-count:>100
+descendant-file-count:1..10
+descendant-folder-count:0
+file-id:<100
+frn:0x10
+parent-file-id:5
+parentfrn:>1000
+depth:abc
+dmyear:2010..2015
+dmmonth:dec;jan
+dmday:1st
+dmdow:saturday;sunday
+dmhour:>=18
+dmtime:9am..5pm
+dmdate:2020-02-29
+dcyear:<2008
+dcdow:3
+dm:*-06-*
+dm:2015-*-01
+dm:*-*-*T00
+dc:*-12-25;2020
+dm:>*-1
+metric:size:1mb
+metric:size:<10kb
+dmmonth:abc
+audio:
+doc:
+image:|video:
+exe:
+zip:rep
+doc:report
+ext:&ast:
+width:>100
+size-on-disk:>1kb
+title:report
+sibling-count:<3
+sibling-file-count:1..4
+sibling-folder-count:0
+name-length-in-utf-8-bytes:>8
+path-and-name-length-in-utf-8-bytes:<25
+long-name:rep
+parent-path:src
+sibling:$stem:.txt
+sibling-file:$stem:.*
+sibling-folder:$name:*
+sibling:$stem:
+case:sibling:$name-length:*
+
+# Modifiers on a word
+case:report
+case:Report
+nocase:report
+nocase:Report
+ww:report
+ww:Report
+path:report
+path:Report
+nopath:report
+nopath:Report
+file:report
+file:Report
+folder:report
+folder:Report
+whole:report
+whole:Report
+startwith:report
+startwith:Report
+endwith:report
+endwith:Report
+diacritics:report
+diacritics:Report
+no-diacritics:report
+no-diacritics:Report
+no-wildcards:report
+no-wildcards:Report
+^:report
+^:Report
+$:report
+$:Report
+\:report
+\:Report
+prefix:report
+prefix:Report
+suffix:report
+suffix:Report
+no-prefix:report
+no-prefix:Report
+nopunc:report
+nopunc:Report
+nows:report
+nows:Report
+star-all:report
+star-all:Report
+wildcards:report
+wildcards:Report
+no-highlight:report
+no-highlight:Report
+and-precedence:report
+and-precedence:Report
+or-precedence:report
+or-precedence:Report
+no-reorder:report
+no-reorder:Report
+utf8:report
+utf8:Report
+dotall:report
+dotall:Report
+ungreedy:report
+ungreedy:Report
+
+# Modifiers on wildcards and paths
+case:*.txt
+nocase:*.txt
+ww:*.txt
+path:*.txt
+nopath:*.txt
+file:*.txt
+folder:*.txt
+whole:*.txt
+startwith:*.txt
+endwith:*.txt
+diacritics:*.txt
+no-diacritics:*.txt
+no-wildcards:*.txt
+^:*.txt
+$:*.txt
+\:*.txt
+prefix:*.txt
+suffix:*.txt
+no-prefix:*.txt
+nopunc:*.txt
+nows:*.txt
+star-all:*.txt
+wildcards:*.txt
+no-highlight:*.txt
+and-precedence:*.txt
+or-precedence:*.txt
+no-reorder:*.txt
+utf8:*.txt
+dotall:*.txt
+ungreedy:*.txt
+case:\src
+nocase:\src
+ww:\src
+path:\src
+nopath:\src
+file:\src
+folder:\src
+whole:\src
+startwith:\src
+endwith:\src
+diacritics:\src
+no-diacritics:\src
+no-wildcards:\src
+^:\src
+$:\src
+\:\src
+prefix:\src
+suffix:\src
+no-prefix:\src
+nopunc:\src
+nows:\src
+star-all:\src
+wildcards:\src
+no-highlight:\src
+and-precedence:\src
+or-precedence:\src
+no-reorder:\src
+utf8:\src
+dotall:\src
+ungreedy:\src
+
+# Search options
+{case} report
+{case} Report
+{case} REPORT
+{case} readme
+{case} README
+{ww} report
+{ww} rep
+{ww} new folder
+{ww} 1
+{path} src
+{path} \src\main
+{path} users appdata
+{path} c:
+{diacritics} cafe
+{diacritics} café
+{diacritics} resume
+{diacritics} Résumé
+{prefix} rep
+{prefix} port
+{suffix} port
+{suffix} rep
+{prefix,suffix} report
+{nopunc} report
+{nopunc} reportfinal
+{nopunc} newfolder
+{nows} newfolder
+{nows} new folder
+{nopunc,nows} newfolder2
+{regex} ^report
+{regex} \.(jpg|png)$
+{regex} ^[a-c]
+{regex,case} ^R
+{case,ww} Report
+{case,path} Users
+{path,ww} src
+{case} café
+{case} CAFÉ
+{diacritics,case} Café
+
+# Probes: case outside ASCII (D-023)
+istanbul
+ıstanbul
+ISTANBUL
+{case} istanbul
+{case} İstanbul
+kelvin
+Kelvin
+KELVIN
+{case} kelvin
+straße
+STRASSE
+strasse
+ẞ
+ss
+{case} ß
+σίσυφος
+ΣΊΣΥΦΟΣ
+σισυφος
+ς
+report full
+ｒｅｐｏｒｔ
+REPORT FULL
+ǆungla
+ǅungla
+Ǆungla
+αω
+ΑΩ
+
+# Probes: diacritics (D-024)
+ore
+øre
+{diacritics} ore
+{diacritics} øre
+aeble
+æble
+{diacritics} aeble
+café
+{diacritics} café
+angstrom
+ångström
+lodz
+łódź
+{diacritics} lodz
+naive
+{diacritics} naive
+한국어
+P:\Diacritics\
+parent:P:\Diacritics
+
+# Probes: punctuation and white space
+re-port
+re port
+re_port
+re.port
+{nows} report
+{nopunc,nows} report
+nopunc:nows:report
+{ww} re
+{ww} port
+ww:re
+re–port
+{nopunc} re port
+a&b
+a;b
+a,b
+a&amp;b
+100%
+it's
+(1)
+"(1) copy"
+{suffix} re
+a&#59:b
+a&vert:b
+
+# Probes: wildcard characters in names
+[draft]
+[draft].txt
+wildcards:[draft].txt
+wildcards:[d]*
+[a-c]
+wildcards:[a-c].txt
+{} #1
+{} #1.txt
+wildcards:#.txt
+wildcards:##.txt
+wildcards:a#b.txt
+a?.txt
+a*.txt
+?b.txt
+a b c
+"a b c"
+x!y
+x^y
+x$y
+x~y
+{} {brace}
+wildcards:{brace}.txt
+&lt:
+&ast:
+a&ast:
+&#91:draft
+x&excl:y
+
+# Probes: dots and extensions
+gitignore
+ext:gitignore
+ext:gz
+ext:tar.gz
+ext:txt
+ext:TXT
+extension:txt
+*.
+noext
+trailing.
+trailing
+..double
+a.b.c
+ext:d
+stem:a.b.c
+stem:archive.tar
+stem:noext
+stem:.gitignore
+stem:trailing
+.hidden.d
+folder.with.dots
+*.txt P:
+P:\Dots\ *.*
+ext:txt P:\Dots\
+ext:gitignore;gz
+*.tar.gz
+*.Txt
+case:*.Txt
+case:ext:Txt
+folder:*.d
+file:noext
+
+# Probes: siblings, stems and the tree
+sibling:photo1.raw
+sibling:*.raw
+sibling-file:*.raw
+sibling-folder:photo1
+ext:jpg sibling:$stem:.raw
+sibling:$stem:.jpg
+sibling:$stem:.*
+ext:raw !sibling:$stem:.jpg
+case:sibling:$stem:.raw
+stem:photo1
+stem:photo3
+child:x.txt
+child:*.txt P:
+childcount:0 P:
+empty: P:
+depth:5 P:
+parent:P:\Tree\a
+parent:P:\Tree\a\
+ancestor:P:\Tree
+ancestor-name:b
+parent-name:a
+descendant:deep.txt
+descendant-file:deep.txt
+descendant-folder:d
+descendant-count:1
+case:readme.md
+case:README.md
+whole:readme.md
+location:P:\Tree
+P:\Tree\a\b
+\Tree\a\
+\a\b\
+*\a\*
+P:\Tree\**\deep.txt
+c:\**\readme.md
+only.txt
+P:\Tree\one
+P:
+p:
+
+# Properties (M3.1e)
+width:unknown
+length:unknown
+size-on-disk:unknown
+sibling-count:0 P:
+sibling-file-count:1 P:
+sibling-folder-count:1 P:
+name-length-in-utf-8-bytes:>20
+path-and-name-length-in-utf-8-bytes:<20
+long-name:report
+parent-path:P:\Photos
+folder-depth:2 P:
+stem:report
+dm:2020-01-01..2020-01-31 P:
+dc:2019 P:
+size:<1kb P:
+size:>30kb P:
+attrib:h P:
+attrib:d P:
+attrib:a P:

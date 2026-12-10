@@ -75,6 +75,17 @@ impl DateContext {
         }
     }
 
+    /// A fixed `now` (FILETIME) in a time zone given by its IANA name
+    /// (`Europe/Berlin`); `None` when the zone database does not know it.
+    pub fn in_zone(now: u64, zone: &str) -> Option<Self> {
+        Some(Self {
+            now,
+            tz: TimeZone::get(zone).ok()?,
+            week_start: 0,
+            order: DateOrder::default(),
+        })
+    }
+
     /// Weeks start on this day: 0 = Monday ... 6 = Sunday.
     #[must_use]
     pub fn with_first_day_of_week(mut self, day: u8) -> Self {

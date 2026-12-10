@@ -1,0 +1,5 @@
+# Recorded differences between the engine and Everything (M3.2): one per
+# line, `<reason> <corpus line>`, the reason the PARITY decision that
+# explains it (D-023) or BUG with an open item. The `oracle` test in
+# crates/engine/tests fails on any other difference, and on a line here
+# whose query is not in the golden file.
