@@ -217,6 +217,24 @@ const FUNCTIONS: &[&str] = &[
     "zip:rep",
     "doc:report",
     "ext:&ast:",
+    // M3.1e: catalog properties, computed and not gathered (D-046).
+    "width:>100",
+    "width:unknown",
+    "length:unknown;>3m",
+    "size-on-disk:>1kb",
+    "title:report",
+    "sibling-count:<3",
+    "sibling-file-count:1..4",
+    "sibling-folder-count:0",
+    "name-length-in-utf-8-bytes:>8",
+    "path-and-name-length-in-utf-8-bytes:<25",
+    "long-name:rep",
+    "parent-path:src",
+    "sibling:$stem:.txt",
+    "sibling-file:$stem:.*",
+    "sibling-folder:$name:*",
+    "sibling:$stem:",
+    "case:sibling:$name-length:*",
 ];
 
 const MODIFIERS: &[&str] = &[

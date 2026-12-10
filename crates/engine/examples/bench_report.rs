@@ -56,6 +56,14 @@ const QUERIES: &[(&str, &str)] = &[
     ("Entity", "report&sp:final"),
     ("`audio:` macro", "audio:"),
     ("`?no-reorder:`", "?no-reorder: report final pdf"),
+    ("Property not gathered", "width:>1000"),
+    ("`sibling-count:`", "sibling-count:<3"),
+    (
+        "UTF-8 path length",
+        "path-and-name-length-in-utf-8-bytes:>100",
+    ),
+    ("`sibling:$stem:`", "ext:jpg sibling:$stem:.raw"),
+    ("`sibling:$stem:` wildcards", "sibling:$stem:.*"),
 ];
 
 const COLUMNS: &[(&str, SortColumn)] = &[

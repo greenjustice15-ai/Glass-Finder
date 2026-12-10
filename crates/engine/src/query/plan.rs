@@ -23,6 +23,7 @@
 //!   the full path is built per candidate. Wildcard terms anchored at the end
 //!   first filter on the name with the pattern's last `\`-segment.
 
+use super::lex::Kinds;
 use super::parse::{KindFilter, Node, NumberProperty, Relation, TextSpec};
 use super::text::{
     Folding, LITERAL_MARK, Pattern, Token, fold_str, has_wildcards, strip_literal_marks,
@@ -74,6 +75,12 @@ pub(crate) enum PNode {
         prep: usize,
         values: Arc<ValueSet>,
     },
+    /// `sibling:` with `$property:` references, tested per entry against
+    /// the index its pass ([`Prep::SiblingTemplate`]) built.
+    SiblingTemplate {
+        prep: usize,
+        term: Arc<SiblingTemplateTerm>,
+    },
     /// `flags & mask == value`.
     Flags {
         mask: u16,
@@ -104,6 +111,16 @@ pub(crate) enum Prep {
     },
     /// A derived number per entry.
     Derived(NumberProperty),
+    /// `sibling:` with `$property:` references.
+    SiblingTemplate(Arc<SiblingTemplateTerm>),
+}
+
+/// A [`Node::SiblingTemplate`] ready for its pass.
+#[derive(Debug)]
+pub(crate) struct SiblingTemplateTerm {
+    pub kinds: Kinds,
+    pub template: crate::props::Template,
+    pub spec: TextSpec,
 }
 
 /// What seeds a [`Prep::PathFlag`] pass.
@@ -591,6 +608,22 @@ fn build_node(node: &Node, preps: &mut Builder) -> PNode {
             ),
             PNode::Stem(Arc::new(StemTerm::new(spec))),
         ]),
+        Node::SiblingTemplate {
+            kinds,
+            template,
+            spec,
+        } => {
+            let term = Arc::new(SiblingTemplateTerm {
+                kinds: *kinds,
+                template: template.clone(),
+                spec: spec.clone(),
+            });
+            preps.push(Prep::SiblingTemplate(term.clone()));
+            PNode::SiblingTemplate {
+                prep: preps.len() - 1,
+                term,
+            }
+        }
         Node::Relation { relation, inner } => {
             let inner = build_node(inner, preps);
             if matches!(inner, PNode::Nothing) {
@@ -770,7 +803,7 @@ pub(crate) fn cost(n: &PNode) -> u32 {
         PNode::All | PNode::Nothing => 0,
         PNode::Flags { .. } => 1,
         PNode::Number { property, .. } => match property {
-            NumberProperty::PathLength => 12,
+            NumberProperty::PathLength | NumberProperty::PathBytes => 12,
             NumberProperty::Depth | NumberProperty::ParentFileId => 4,
             _ => 2,
         },
@@ -778,6 +811,8 @@ pub(crate) fn cost(n: &PNode) -> u32 {
         PNode::DatePart { .. } => 22,
         PNode::Extension(_) => 15,
         PNode::Stem(_) => 25,
+        // An expansion and a lookup (or a sibling scan) per entry.
+        PNode::SiblingTemplate { .. } => 40,
         PNode::Name(t) if t.exact => 10,
         PNode::Name(_) => 20,
         PNode::PathFlag(_) | PNode::PathSeq(_) => 30,

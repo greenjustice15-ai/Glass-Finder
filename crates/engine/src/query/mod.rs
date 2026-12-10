@@ -37,6 +37,18 @@ pub use options::{Precedence, SearchOptions};
 pub use result::{CancelToken, Cancelled, ResultSet, SearchEpoch};
 pub use value::{DateContext, DateOrder};
 
+pub(crate) use eval::derived_values;
+
+/// A derived number that needs no pass ([`parse::NumberProperty::needs_pass`]
+/// is false) for one live entry; [`value::UNKNOWN`] where it has none.
+pub(crate) fn derived_value(
+    store: &crate::index::store::Store,
+    entry: crate::index::store::EntryId,
+    property: parse::NumberProperty,
+) -> u64 {
+    eval::direct(store, entry.index(), property)
+}
+
 use crate::index::store::Store;
 use parse::{Ast, Node};
 use std::sync::Arc;

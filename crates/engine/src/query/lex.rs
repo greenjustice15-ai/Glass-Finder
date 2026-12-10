@@ -189,6 +189,16 @@ pub enum Function {
     FileId,
     /// `parent-file-id:`, `parentfrn:` (FN-046).
     ParentFileId,
+    /// `name-length-in-utf-8-bytes:` (a catalog name, M3.1e).
+    NameBytes,
+    /// `path-and-name-length-in-utf-8-bytes:` (a catalog name, M3.1e).
+    PathBytes,
+    /// `sibling-count:`, `sibling-file-count:`, `sibling-folder-count:`
+    /// (catalog names, M3.1e).
+    SiblingCount(Kinds),
+    /// Any other property of the catalog (PARITY 1.10, D-046): Glass Finder
+    /// does not gather its values yet, so only `unknown` matches.
+    Property(crate::props::PropertyId),
 }
 
 /// The built-in macros and the filters they stand for (FLT-001 to FLT-003).
@@ -489,14 +499,20 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("zip", Function::Macro(Macro::Compressed)),
 ];
 
-/// Looks up a function name as written (before the `:`). Unknown names give
+/// Looks up a function name as written (before the `:`): the function table,
+/// then the property catalog ([`crate::props`], D-046). Unknown names give
 /// `None`, and the text stays literal.
 pub fn lookup_function(name: &str) -> Option<Function> {
     let n = normalize_name(name);
-    FUNCTIONS
-        .binary_search_by(|(k, _)| (*k).cmp(n.as_str()))
-        .ok()
-        .map(|i| FUNCTIONS[i].1)
+    if let Ok(i) = FUNCTIONS.binary_search_by(|(k, _)| (*k).cmp(n.as_str())) {
+        return Some(FUNCTIONS[i].1);
+    }
+    // The property catalog (D-046). One-character names (`c:` is the
+    // column C, `0:` a regex capture) stay drives and text.
+    if n.len() < 2 {
+        return None;
+    }
+    crate::props::lookup(&n).map(crate::props::function)
 }
 
 /// Lower-cases ASCII letters and drops dashes: modifier and function names are

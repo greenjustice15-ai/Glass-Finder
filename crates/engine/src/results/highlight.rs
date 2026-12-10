@@ -130,7 +130,8 @@ fn collect(node: &Node, out: &mut Vec<Term>) {
         | Node::Extension(_)
         | Node::Stem(_)
         | Node::DatePart { .. }
-        | Node::Relation { .. } => {}
+        | Node::Relation { .. }
+        | Node::SiblingTemplate { .. } => {}
     }
 }
 

@@ -113,6 +113,24 @@ fn matches(store: &Store, id: EntryId, node: &Node, cache: &mut Cache) -> bool {
             };
             hay_matches(stem, spec, cache)
         }
+        Node::SiblingTemplate {
+            kinds,
+            template,
+            spec,
+        } => match store.parent(id) {
+            None => false,
+            Some(p) => {
+                let spec = TextSpec {
+                    text: template.expand(store, id, false),
+                    ..spec.clone()
+                };
+                cache.children(store, p).into_iter().any(|c| {
+                    c != id
+                        && of_kinds(store, *kinds, c)
+                        && hay_matches(store.name(c).as_bytes(), &spec, cache)
+                })
+            }
+        },
         Node::Relation { relation, inner } => match relation {
             Relation::Parent => store
                 .parent(id)
@@ -286,12 +304,33 @@ fn derived(store: &Store, id: EntryId, property: NumberProperty, cache: &mut Cac
             }
             n
         }),
+        NumberProperty::NameBytes => Some(store.name(id).as_bytes().len() as u64),
+        NumberProperty::PathBytes => {
+            let mut v = Vec::new();
+            store.full_path_into(id, &mut v);
+            Some(v.len() as u64)
+        }
+        NumberProperty::SiblingCount(k) => store.parent(id).map(|p| {
+            cache
+                .children(store, p)
+                .into_iter()
+                .filter(|&c| c != id && kind_ok(k, c))
+                .count() as u64
+        }),
         NumberProperty::FileId => frn(id),
         NumberProperty::ParentFileId => store.parent(id).and_then(frn),
         NumberProperty::Size
         | NumberProperty::DateModified
         | NumberProperty::DateCreated
         | NumberProperty::DateAccessed => property.get(store, id),
+    }
+}
+
+fn of_kinds(store: &Store, k: Kinds, e: EntryId) -> bool {
+    match k {
+        Kinds::All => true,
+        Kinds::Files => !store.is_folder(e),
+        Kinds::Folders => store.is_folder(e),
     }
 }
 

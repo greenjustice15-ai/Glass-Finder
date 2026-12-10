@@ -86,6 +86,8 @@ enum Prepared {
     Bits(Vec<u64>),
     /// One value per entry, [`UNKNOWN`] where it has none (derived numbers).
     Values(Vec<u64>),
+    /// What a `sibling:` template looks up.
+    Siblings(SiblingIndex),
 }
 
 /// Evaluates a plan. With `within`, only those entries are candidates
@@ -169,14 +171,8 @@ fn prepare(
             let matched = par_eval(store, inner, done, None, cancel)?;
             Ok(Prepared::Bits(related(store, *relation, &matched, cancel)?))
         }
-        Prep::Derived(property) => {
-            let v = match *property {
-                NumberProperty::ChildCount(k) => counted(store, k, false, cancel)?,
-                NumberProperty::DescendantCount(k) => counted(store, k, true, cancel)?,
-                _ => unreachable!("only counts need a pass"),
-            };
-            Ok(Prepared::Values(v))
-        }
+        Prep::Derived(property) => Ok(Prepared::Values(derived_values(store, *property, cancel)?)),
+        Prep::SiblingTemplate(t) => Ok(Prepared::Siblings(sibling_index(store, t, cancel)?)),
         Prep::PathFlag(seed) => {
             let n = store.len();
             let seeds = match seed {
@@ -361,11 +357,52 @@ pub(crate) fn utf16_len(bytes: &[u8]) -> u64 {
         .sum()
 }
 
+/// The values of a derived number that needs a pass over the store
+/// ([`NumberProperty::needs_pass`]), per id; [`UNKNOWN`] where an entry has
+/// none.
+pub(crate) fn derived_values(
+    store: &Store,
+    property: NumberProperty,
+    cancel: &CancelToken,
+) -> Result<Vec<u64>, Cancelled> {
+    match property {
+        NumberProperty::ChildCount(k) => counted(store, k, false, cancel),
+        NumberProperty::DescendantCount(k) => counted(store, k, true, cancel),
+        NumberProperty::SiblingCount(k) => {
+            // A parent's children of the kind, less the entry itself.
+            let children = counted(store, k, false, cancel)?;
+            let parents = store.parents();
+            let fl = store.flags_column();
+            Ok((0..store.len())
+                .into_par_iter()
+                .map(|i| {
+                    let p = parents[i];
+                    if p == NO_PARENT || fl[i] & flags::TOMBSTONE != 0 {
+                        return UNKNOWN;
+                    }
+                    let folder = fl[i] & flags::FOLDER != 0;
+                    let me = match k {
+                        Kinds::All => true,
+                        Kinds::Files => !folder,
+                        Kinds::Folders => folder,
+                    };
+                    children[p as usize] - u64::from(me)
+                })
+                .collect())
+        }
+        _ => Ok((0..store.len())
+            .into_par_iter()
+            .map(|i| direct(store, i, property))
+            .collect()),
+    }
+}
+
 /// A derived number that needs no pass over the store: computed for one
 /// live entry from its name, its ancestors or the MFT columns.
-fn direct(store: &Store, id: usize, property: NumberProperty) -> u64 {
+pub(crate) fn direct(store: &Store, id: usize, property: NumberProperty) -> u64 {
     let parents = store.parents();
     let name_len = |i: usize| utf16_len(store.name(EntryId::new(i as u32)).as_bytes());
+    let name_bytes = |i: usize| store.name(EntryId::new(i as u32)).as_bytes().len() as u64;
     let frn = |i: usize| match store.mft_record_column() {
         Some(records) => {
             let seq = store.mft_sequence_column().map_or(0, |s| s[i]);
@@ -389,6 +426,16 @@ fn direct(store: &Store, id: usize, property: NumberProperty) -> u64 {
             let mut p = parents[id];
             while p != NO_PARENT {
                 len += name_len(p as usize) + 1;
+                p = parents[p as usize];
+            }
+            len
+        }
+        NumberProperty::NameBytes => name_bytes(id),
+        NumberProperty::PathBytes => {
+            let mut len = name_bytes(id);
+            let mut p = parents[id];
+            while p != NO_PARENT {
+                len += name_bytes(p as usize) + 1;
                 p = parents[p as usize];
             }
             len
@@ -442,6 +489,187 @@ fn counted(
         return Err(Cancelled);
     }
     Ok(v)
+}
+
+/// What the `sibling:` template test looks up: the live entries of the
+/// term's kinds by hash of (parent, folded name), sorted, for literal
+/// expansions; for expansions with wildcards, by (parent, folded name), so
+/// the siblings that start with an expansion's literal prefix are a range.
+struct SiblingIndex {
+    table: Vec<(u64, u32)>,
+    sorted: Vec<(u32, Box<[u8]>, u32)>,
+}
+
+/// A fast hash of a parent id and a folded name (word at a time, as
+/// `FxHash` does); collisions are resolved by comparing the names.
+fn sibling_key(parent: u32, folded: &[u8]) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mut h = u64::from(parent).wrapping_mul(K);
+    let (words, rest) = folded.as_chunks::<8>();
+    for &w in words {
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(w)).wrapping_mul(K);
+    }
+    for &b in rest {
+        h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+    }
+    (h.rotate_left(5) ^ folded.len() as u64).wrapping_mul(K)
+}
+
+fn kinds_ok(fl: u16, kinds: Kinds) -> bool {
+    let folder = fl & flags::FOLDER != 0;
+    match kinds {
+        Kinds::All => true,
+        Kinds::Files => !folder,
+        Kinds::Folders => folder,
+    }
+}
+
+/// The pass of a `sibling:` template: the index its per-entry test uses.
+/// Literal templates hash the live entries of the kinds that can match;
+/// templates with wildcards sort them by folder and folded name. Both are
+/// O(n log n).
+fn sibling_index(
+    store: &Store,
+    t: &super::plan::SiblingTemplateTerm,
+    cancel: &CancelToken,
+) -> Result<SiblingIndex, Cancelled> {
+    let n = store.len();
+    let parents = store.parents();
+    let fl = store.flags_column();
+    let wanted = |i: usize| {
+        parents[i] != NO_PARENT && fl[i] & flags::TOMBSTONE == 0 && kinds_ok(fl[i], t.kinds)
+    };
+    let mut index = SiblingIndex {
+        table: Vec::new(),
+        sorted: Vec::new(),
+    };
+    let folding = t.spec.folding();
+    if t.spec.wildcards {
+        index.sorted = (0..n)
+            .into_par_iter()
+            .filter(|&i| wanted(i))
+            .map_init(Vec::new, |buf, i| {
+                buf.clear();
+                let name = store.name(EntryId::new(i as u32));
+                super::text::fold_bytes_into(name.as_bytes(), folding, buf);
+                (parents[i], buf.as_slice().into(), i as u32)
+            })
+            .collect();
+        index.sorted.par_sort_unstable();
+    } else {
+        // Every expansion starts and ends with the template's literal ends,
+        // so only names with them can be found: `$stem:.raw` hashes the
+        // `.raw` files only.
+        let (head, tail) = t.template.literal_ends();
+        let fold = |s: &str| {
+            super::text::fold_str(&super::text::strip_literal_marks(s), folding).into_bytes()
+        };
+        let (head, tail) = (fold(head), fold(tail));
+        index.table = (0..n)
+            .into_par_iter()
+            .filter(|&i| wanted(i))
+            .map_init(Vec::new, |buf, i| {
+                buf.clear();
+                let name = store.name(EntryId::new(i as u32));
+                super::text::fold_bytes_into(name.as_bytes(), folding, buf);
+                let fits = buf.len() >= head.len() + tail.len()
+                    && buf.starts_with(&head)
+                    && buf.ends_with(&tail);
+                fits.then(|| (sibling_key(parents[i], buf), i as u32))
+            })
+            .flatten()
+            .collect();
+        index.table.par_sort_unstable();
+    }
+    if cancel.is_cancelled() {
+        return Err(Cancelled);
+    }
+    Ok(index)
+}
+
+/// Buffers for [`sibling_hit`], reused across the entries of a chunk.
+#[derive(Default)]
+struct SiblingBufs {
+    needle: Vec<u8>,
+    name: Vec<u8>,
+}
+
+/// True if entry `i` has a sibling of the term's kinds whose whole name
+/// matches the template expanded for `i`.
+fn sibling_hit(
+    store: &Store,
+    t: &super::plan::SiblingTemplateTerm,
+    index: &SiblingIndex,
+    i: usize,
+    bufs: &mut SiblingBufs,
+) -> bool {
+    let parents = store.parents();
+    let p = parents[i];
+    if p == NO_PARENT {
+        return false;
+    }
+    let name = |c: u32| store.name(EntryId::new(c));
+    let folding = t.spec.folding();
+    let text = t.template.expand(store, EntryId::new(i as u32), false);
+    if t.spec.wildcards {
+        // The siblings that start with the expansion's text before its
+        // first wildcard; the pattern is compiled only when there are some.
+        bufs.needle.clear();
+        let extended = t.spec.extended_wildcards;
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            let c = match c {
+                super::text::LITERAL_MARK => match chars.next() {
+                    Some(n) => n,
+                    None => break,
+                },
+                '*' | '?' => break,
+                '#' | '[' if extended => break,
+                c => c,
+            };
+            if let Some(f) = super::text::fold_char(c, folding) {
+                bufs.needle
+                    .extend_from_slice(f.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+        }
+        let prefix = bufs.needle.as_slice();
+        let lo = index
+            .sorted
+            .partition_point(|(q, f, _)| (*q, f.as_ref()) < (p, prefix));
+        let mut candidates = index.sorted[lo..]
+            .iter()
+            .take_while(|(q, f, _)| *q == p && f.starts_with(prefix))
+            .filter(|(_, _, c)| *c as usize != i)
+            .peekable();
+        if candidates.peek().is_none() {
+            return false;
+        }
+        let pattern = super::parse::TextSpec {
+            text,
+            ..t.spec.clone()
+        }
+        .pattern();
+        return candidates.any(|(_, f, _)| pattern.is_match(f));
+    }
+    bufs.needle.clear();
+    for c in text.chars().filter(|&c| c != super::text::LITERAL_MARK) {
+        if let Some(f) = super::text::fold_char(c, folding) {
+            bufs.needle
+                .extend_from_slice(f.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+    let key = sibling_key(p, &bufs.needle);
+    let lo = index.table.partition_point(|&(h, _)| h < key);
+    index.table[lo..]
+        .iter()
+        .take_while(|&&(h, _)| h == key)
+        .any(|&(_, c)| {
+            c as usize != i && parents[c as usize] == p && {
+                bufs.name.clear();
+                super::text::fold_bytes_into(name(c).as_bytes(), folding, &mut bufs.name);
+                bufs.name == bufs.needle
+            }
+        })
 }
 
 /// Calls `f` for every live folder, parents before children.
@@ -570,6 +798,13 @@ impl Ctx<'_> {
                 self.per_entry(dom, |id| {
                     t.matches(self.name(id), fl[id] & flags::FOLDER != 0)
                 })
+            }
+            PNode::SiblingTemplate { prep, term } => {
+                let Prepared::Siblings(index) = &self.prepared[*prep] else {
+                    unreachable!("plan index points at a sibling pass")
+                };
+                let mut bufs = SiblingBufs::default();
+                self.per_entry(dom, |i| sibling_hit(self.store, term, index, i, &mut bufs))
             }
             PNode::Bits(i) => {
                 let Prepared::Bits(bits) = &self.prepared[*i] else {

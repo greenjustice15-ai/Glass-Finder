@@ -18,6 +18,7 @@
 
 pub mod efu;
 pub mod index;
+pub mod props;
 pub mod query;
 pub mod results;
 pub mod source;

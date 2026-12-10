@@ -460,6 +460,12 @@ pub enum NumberProperty {
     FileId,
     /// The parent's file reference number (derived).
     ParentFileId,
+    /// Name length in UTF-8 bytes (derived).
+    NameBytes,
+    /// Full path length in UTF-8 bytes (derived).
+    PathBytes,
+    /// Other entries with the same parent; unknown for roots (derived).
+    SiblingCount(Kinds),
 }
 
 impl NumberProperty {
@@ -486,7 +492,10 @@ impl NumberProperty {
     /// True for a derived count, computed for the whole store before the
     /// entries are tested.
     pub fn needs_pass(self) -> bool {
-        matches!(self, Self::ChildCount(_) | Self::DescendantCount(_))
+        matches!(
+            self,
+            Self::ChildCount(_) | Self::DescendantCount(_) | Self::SiblingCount(_)
+        )
     }
 
     /// A stored property's value; `None` when unknown, not indexed, or the
@@ -556,6 +565,18 @@ pub enum Node {
         relation: Relation,
         /// What the related entry must match.
         inner: Box<Node>,
+    },
+    /// `sibling:` with `$property:` references (`sibling:$stem:.jpg`,
+    /// FN-040): entries with another entry of `kinds` in the same folder
+    /// whose whole name matches `spec` with the references replaced by the
+    /// entry's own values.
+    SiblingTemplate {
+        /// The kinds of sibling that count.
+        kinds: Kinds,
+        /// The value with its references.
+        template: crate::props::Template,
+        /// The settings; `text` is the template's text.
+        spec: TextSpec,
     },
     /// Files or folders only.
     Kind(KindFilter),
@@ -902,9 +923,10 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
             Relation::Descendant,
             of_kind(k, exact(&f.value, s, o, false)),
         ),
-        Function::Sibling(k) => {
-            relation(Relation::Sibling, of_kind(k, exact(&f.value, s, o, false)))
-        }
+        Function::Sibling(k) => match sibling_template(k, &f.value, s, o) {
+            Some(node) => node,
+            None => relation(Relation::Sibling, of_kind(k, exact(&f.value, s, o, false))),
+        },
         Function::DatePart(column, part) => {
             let property = match column {
                 DateColumn::Modified => NumberProperty::DateModified,
@@ -928,7 +950,63 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
         Function::DescendantCount(k) => counted(NumberProperty::DescendantCount(k), &f.value),
         Function::FileId => counted(NumberProperty::FileId, &f.value),
         Function::ParentFileId => counted(NumberProperty::ParentFileId, &f.value),
+        Function::NameBytes => counted(NumberProperty::NameBytes, &f.value),
+        Function::PathBytes => counted(NumberProperty::PathBytes, &f.value),
+        Function::SiblingCount(k) => counted(NumberProperty::SiblingCount(k), &f.value),
+        Function::Property(id) => {
+            use crate::props::PropertyKind as K;
+            let metric = s.metric.unwrap_or(false);
+            let values = match crate::props::info(id).kind {
+                K::Number | K::Fixed(_) => {
+                    value::parse_values(&f.value, parse_number, Bounds::Exact)
+                }
+                K::Size => {
+                    value::parse_values(&f.value, |v| parse_size_with(v, metric), Bounds::Exact)
+                }
+                K::Date if !f.value.contains('*') => {
+                    value::parse_values(&f.value, |v| parse_date(v, dates.get()), Bounds::Period)
+                }
+                K::Duration => value::parse_duration(&f.value),
+                K::Date | K::Text | K::Bytes | K::Dimensions | K::None => None,
+            };
+            not_gathered(values)
+        }
     }
+}
+
+/// A property Glass Finder does not gather (D-046): its value is unknown for
+/// every entry, so the term matches everything when its values include
+/// `unknown` and nothing otherwise (also when the value cannot be read).
+fn not_gathered(values: Option<ValueSet>) -> Node {
+    match values {
+        Some(v) if v.contains(value::UNKNOWN) => Node::All,
+        _ => Node::Nothing,
+    }
+}
+
+/// `sibling:` whose value refers to properties of the entry (`$stem:`);
+/// `None` without references, and for regex (whose `$` is an anchor).
+fn sibling_template(k: Kinds, value: &str, s: &Settings, o: &SearchOptions) -> Option<Node> {
+    if s.regex.unwrap_or(false) {
+        return None;
+    }
+    let template = crate::props::Template::parse(value)?;
+    // The settings come from the literal parts: property values are
+    // literal text (the expansion marks their wildcard characters). Like
+    // `exact`, the whole name must match.
+    let spec = text_spec(&template.literal_text(), s, o, Some(false));
+    Some(Node::SiblingTemplate {
+        kinds: k,
+        template,
+        spec: TextSpec {
+            whole_words: false,
+            prefix: false,
+            suffix: false,
+            anchor_start: true,
+            anchor_end: true,
+            ..spec
+        },
+    })
 }
 
 /// A date value with `*` fields (`dm:2024-*-25`, DATE-008): the parts it
