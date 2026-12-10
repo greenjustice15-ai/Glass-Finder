@@ -110,6 +110,12 @@ Release build, 12 threads, 100 timed runs per row after 3 warm-up runs; p50 / p9
 | `dmdow:` + `dmtime:` (M3.1c, battery) | `dmdow:saturday;sunday dmtime:9pm..11pm` | 71 458 | 5.4 / 6.2 / 6.3 ms |
 | Wildcard date (M3.1c, battery) | `dm:*-12-25` | 5 712 | 7.8 / 9.0 / 9.2 ms |
 | `dmyear:` + term (M3.1c, battery) | `dmyear:2020 report` | 1 201 | 5.3 / 5.9 / 6.0 ms |
+| `prefix:` (M3.1d, battery) | `prefix:rep` | 15 770 | 4.4 / 4.8 / 4.9 ms |
+| `nopunc:` (M3.1d, battery) | `nopunc:reportfinal` | 41 | 18.6 / 19.2 / 19.5 ms |
+| Extended wildcards (M3.1d, battery) | `wildcards:*[0-9]#.mp3` | 7 877 | 10.2 / 10.6 / 11.5 ms |
+| Entity (M3.1d, battery) | `report&sp:final` | 13 | 3.9 / 4.1 / 4.3 ms |
+| `audio:` macro (M3.1d, battery) | `audio:` | 35 674 | 10.8 / 11.3 / 11.6 ms |
+| `?no-reorder:` (M3.1d, battery) | `?no-reorder: report final pdf` | 2 | 4.5 / 4.8 / 4.9 ms |
 | Refinement | `repo` → `repor` | | 0.9 / 0.9 / 1.0 ms |
 
 The four M3.1a rows were measured after the others (same machine, mains power, `--runs=30`, 2026-12-09); the 1M and 5M sections do not have them yet. The first `ext:` run, before the ASCII byte comparison, took 12.2 ms p50.
@@ -117,6 +123,8 @@ The four M3.1a rows were measured after the others (same machine, mains power, `
 The five M3.1b rows come from a later run the same day (mains power, 100 runs per row); the other rows of that run were within 0.3 ms of the table, `regex:` at 20.8 ms p50. First versions took 16.5 ms for `stem:report` (no name prefilter) and 20.2 ms for `depth:4 report` (depth computed for every entry before the test).
 
 The four M3.1c rows were measured on battery power (the laptop was unplugged), 100 runs per row; the other rows of that run were within about 0.5 ms of the table. Measure them again on mains power before comparing. Earlier versions in the same conditions: 14 to 17 ms with a zone lookup per entry (`jiff` `to_offset`, 128-bit arithmetic), 9 to 11 ms with the offset table and a binary search; `dmyear:2020 report` took 18.3 ms while the date part ran before the name scan.
+
+The six M3.1d rows come from a run on 2026-12-10, again on battery power, 100 runs per row; the other rows of that run were within about 1 ms of the table. `nopunc:` cannot search the raw names for its literal (punctuation may split it), so it scans for the literal's rarest byte and checks that an ASCII name holds every byte of the literal before folding it: 52.6 ms p50 when every name was folded, 31.7 ms with an ASCII byte loop for the fold, 18.6 ms with the byte checks. `audio:` (41 extensions) took 14.5 ms while the extensions were compared one by one; a binary search brought it to 10.8 ms. Measure the M3.1c and M3.1d rows again on mains power before comparing.
 
 | Sort switch to | Everything (2 000 000 results) | `rep` (17 664 results) |
 |---|---|---|

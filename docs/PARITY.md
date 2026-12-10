@@ -51,12 +51,12 @@ Where 1.4 and 1.5 disagree (for example Ctrl+T, `len:`, the Picture/Image filter
 - [x] SYN-006 `" "` makes text literal (spaces, operators, wildcards). M1.3: quotes escape spaces and operators but not wildcards, per the built-in help (D-027). Tests `query::parse::tests::syn_006_quotes`, `query::tests::syn_006_quotes`
 - [x] SYN-007 Default precedence: OR binds tighter than AND (`a b | c` = `a AND (b OR c)`). M1.3. Tests `query::parse::tests::syn_007_008_precedence`, `query::tests::syn_007_008_precedence`
 - [x] SYN-008 Option: AND binds tighter than OR (Options > Search; INI `operator_precedence` 0 = OR first, 1 = AND first). M1.3: `SearchOptions::precedence`. Same tests as SYN-007
-- [ ] SYN-009 Per-query `?and-precedence:` and `?or-precedence:` **1.5**
+- [x] SYN-009 Per-query `?and-precedence:` and `?or-precedence:` **1.5** M3.1d: as `?` globals anywhere in the text, the last one wins; the text is parsed again with that precedence. On a term or group they do nothing (D-045). Tests `query::modifier_tests::*`, `query_model`
 - [x] SYN-010 "Allow literal operators": `AND`, `OR`, `NOT` words act as operators. Quotes escape them. M1.3: uppercase whole words only (D-034). Tests `query::parse::tests::syn_010_literal_operators`, `query::tests::syn_010_literal_operators`
-- [ ] SYN-011 Terms are reordered so the cheapest run first. `no-reorder:` turns this off **1.5**
+- [x] SYN-011 Terms are reordered so the cheapest run first. `no-reorder:` turns this off **1.5** M3.1d: the planner runs the cheapest terms of an AND or OR first; `?no-reorder:` keeps the written order (D-045). Tests `query::modifier_tests::*`, `query_model`
 - [x] SYN-012 `no-!:` treats `!` as a literal character **1.5**. M1.3: per term, per group and as `?no-!:`. Tests `query::parse::tests::syn_012_no_excl`, `query::tests::syn_012_no_excl`
 - [ ] SYN-013 "Replace forward slashes with backslashes" option (default VERIFY)
-- [ ] SYN-014 Entities `&sp: &vert: &excl: &lt: &gt: &quot: &#n: &#xn: &quest: &ast:` **1.5**
+- [x] SYN-014 Entities `&sp: &vert: &excl: &lt: &gt: &quot: &#n: &#xn: &quest: &ast:` **1.5** M3.1d: in term text and function values, also in quotes; names ignore case; `&#0:`, surrogates and unknown names stay literal. The characters are literal: `&vert:` is no OR, `&ast:` and `&quest:` (and `#`, `[`, `]` from `&#n:`) are no wildcards (D-045). Tests `query::lex::tests::entities`, `query::modifier_tests::entities`, `query_model`
 - [~] SYN-015 Function and modifier names are case-insensitive, and their dashes are optional (`date-modified:` = `datemodified:`). M1.3: modifier names (case-insensitive, dashes optional); function names come with M3.1. Tests `query::lex::tests::names_ignore_case_and_dashes`, `query::parse::tests::syn_015_019_modifier_names`
 - [x] SYN-016 `*` after a modifier or function name makes the rest of the query literal (`regex*:`, `wildcards*:`) **1.5**. M1.3: works after any modifier. Tests `query::parse::tests::syn_016_star_makes_the_rest_literal`, `query::tests::syn_016_star_literal`
 - [ ] SYN-017 `::` prefix forces the built-in meaning when a user macro has the same name **1.5**
@@ -72,9 +72,9 @@ Where 1.4 and 1.5 disagree (for example Ctrl+T, `len:`, the Picture/Image filter
 - [x] WC-003 `?` matches exactly one character, but not `\`. M1.3. Same tests
 - [x] WC-004 A wildcard term must match the whole filename: `foo*` = starts with foo, `*foo*` = contains foo ("Match whole filename when using wildcards", default on). M1.3: anchors both ends of the name, or of the full path for a path term (D-037). Same tests
 - [x] WC-005 With that option off, wildcard terms match anywhere in the name. M1.3: `SearchOptions::match_whole_filename_with_wildcards`. Test `query::tests::wildcards`
-- [ ] WC-006 `wildcards:` extended set: `#` digit, `[abc]`, `[!abc]`, `\` C-style escapes **1.5**
+- [~] WC-006 `wildcards:` extended set: `#` digit, `[abc]`, `[!abc]`, `\` C-style escapes **1.5** M3.1d: `#` (an ASCII digit), `[abc]`, `[a-z]`, `[!abc]` with an explicit `wildcards:`; a class never matches `\`, its members fold like the text. Not built: `\` escapes outside a class, where `\` stays the path separator (`[#]`, `[[]` or an entity instead; D-045, VERIFY against the reference copy). Tests `query::text::tests::extended_wildcard_set`, `query::modifier_tests::extended_wildcards`, `query_model`
 - [x] WC-007 `no-wildcards:` makes `*` and `?` literal. INI `wildcards` (default 1). M1.3: `SearchOptions::wildcards` and `no-wildcards:`. Test `query::tests::wildcards`
-- [ ] WC-008 `star-all:` (`starall:`) lets `*` also match `\` and `/` **1.5**
+- [x] WC-008 `star-all:` (`starall:`) lets `*` also match `\` and `/` **1.5** M3.1d: `*` becomes `**`. Tests `query::text::tests::star_all_and_literal_marks`, `query::modifier_tests::star_all`, `query_model`
 
 ### 1.3 Path matching (P3)
 
@@ -95,10 +95,10 @@ Each option exists as a menu toggle, a status bar indicator, a Home default, a f
 - [x] OPT-002 Match whole word: Ctrl+B, `whole-words:` / `ww:` / `no-whole-words:` (1.4: `wholeword:`, `nowholeword:`, `noww:`). M1.3 (engine side: `SearchOptions::match_whole_word`). Word rule: D-025. Tests `query::text::tests::whole_words`, `query::tests::match_options_and_modifiers`
 - [x] OPT-003 Match path: Ctrl+U. M1.3 (engine side: `SearchOptions::match_path`). Test `query::tests::path_terms`
 - [x] OPT-004 Match diacritics: Ctrl+M, `diacritics:` / `diac:` / `no-diacritics:`. M1.3 (engine side: `SearchOptions::match_diacritics`). Folding: D-024. Tests `query::text::tests::folding`, `query::tests::match_options_and_modifiers`
-- [ ] OPT-005 Match prefix (start of words): `prefix:` / `no-prefix:` **1.5**
-- [ ] OPT-006 Match suffix (end of words): `suffix:` / `no-suffix:` **1.5**
-- [ ] OPT-007 Ignore punctuation: `ignore-punctuation:` / `nopunc:` **1.5**
-- [ ] OPT-008 Ignore white-space: `ignore-whitespace:` / `nows:` **1.5**
+- [~] OPT-005 Match prefix (start of words): `prefix:` / `no-prefix:` **1.5** M3.1d: `SearchOptions::match_prefix` and the modifiers (MOD-008); the menu item waits for M3.6. Tests `query::modifier_tests::*`, `query_model`
+- [~] OPT-006 Match suffix (end of words): `suffix:` / `no-suffix:` **1.5** M3.1d: `SearchOptions::match_suffix` and the modifiers (MOD-009); the menu item waits for M3.6. Tests `query::modifier_tests::*`, `query_model`
+- [~] OPT-007 Ignore punctuation: `ignore-punctuation:` / `nopunc:` **1.5** M3.1d: `SearchOptions::ignore_punctuation` and the modifiers (MOD-003); which characters count: D-045; the menu item waits for M3.6. Tests `query::modifier_tests::*`, `query_model`
+- [~] OPT-008 Ignore white-space: `ignore-whitespace:` / `nows:` **1.5** M3.1d: `SearchOptions::ignore_whitespace` and the modifiers (MOD-004); the menu item waits for M3.6. Tests `query::modifier_tests::*`, `query_model`
 - [ ] OPT-009 Regex (global toggle): Ctrl+R. When on, all normal syntax is off and the whole search is one regex
 - [x] OPT-010 Wildcards on or off (INI `wildcards`). M1.3: `SearchOptions::wildcards`. Test `query::tests::wildcards`
 - [ ] OPT-011 Pinyin (INI `pinyin`, default 0)
@@ -110,13 +110,13 @@ Syntax: `modifier:[function:]text`.
 Text and name matching
 - [x] MOD-001 `case:` / `no-case:`. M1.3. Test `query::tests::match_options_and_modifiers`
 - [x] MOD-002 `diacritics:` (`diac:`) / `no-diacritics:`. M1.3. Test `query::tests::match_options_and_modifiers`
-- [ ] MOD-003 `ignore-punctuation:` (`nopunc:`) / `no-ignore-punctuation:` **1.5**
-- [ ] MOD-004 `ignore-whitespace:` (`nows:`) / `no-ignore-whitespace:` **1.5**
+- [x] MOD-003 `ignore-punctuation:` (`nopunc:`) / `no-ignore-punctuation:` **1.5** M3.1d: punctuation folds away in the name and the term (D-045). Tests `query::modifier_tests::*`, `query_model`
+- [x] MOD-004 `ignore-whitespace:` (`nows:`) / `no-ignore-whitespace:` **1.5** M3.1d: white space folds away in the name and the term. Tests `query::modifier_tests::*`, `query_model`
 - [x] MOD-005 `file:` (files only). 1.4 aliases `files:`, `nofileonly:`. M1.3: `file:`, `files:`, `fileonly:`; `nofileonly:` disables it (D-036). Tests `query::parse::tests::resolve_kind_filters`, `query::tests::match_options_and_modifiers`
 - [x] MOD-006 `folder:` (folders only). 1.4 aliases `folders:`, `nofolderonly:`. M1.3: `folder:`, `folders:`, `folderonly:`; `nofolderonly:` disables it (D-036). Same tests
 - [x] MOD-007 `path:` (`\:`) / `no-path:` (1.4 `nopath:`). M1.3: an explicit `path:`/`no-path:` wins over the `\` rule (D-032). Tests `query::tests::path_terms`, `query::parse::tests::resolve_paths_and_drives`
-- [ ] MOD-008 `prefix:` / `no-prefix:` **1.5**
-- [ ] MOD-009 `suffix:` / `no-suffix:` **1.5**
+- [x] MOD-008 `prefix:` / `no-prefix:` **1.5** M3.1d: a match starts at a word edge. Tests `query::modifier_tests::*`, `query_model`
+- [x] MOD-009 `suffix:` / `no-suffix:` **1.5** M3.1d: a match ends at a word edge. Tests `query::modifier_tests::*`, `query_model`
 - [x] MOD-010 `whole:` (`wfn:`, `whole-filename:`, `entire:`) / `no-whole:` (1.4 `wholefilename:`, `nowfn:`, `nowholefilename:`). M1.3. Tests `query::parse::tests::resolve_anchors_and_wildcards`, `query::tests::match_options_and_modifiers`
 - [x] MOD-011 `whole-words:` (`ww:`) / `no-whole-words:`. M1.3 (D-025). Tests `query::text::tests::whole_words`, `query::tests::match_options_and_modifiers`
 - [x] MOD-012 `start-with:` (`^:`, 1.4 `startwith:`). M1.3. Tests `query::text::tests::substrings_and_anchors`, `query::tests::match_options_and_modifiers`
@@ -132,31 +132,31 @@ Content matching
 Search mode
 - [x] MOD-019 `regex:` / `no-regex:`. Per term, normal syntax stays on elsewhere. `regex:` consumes `|`. M1.3: `|` and `<` belong to the pattern; it ends at white space or a group-closing `>` (D-033); an invalid pattern is literal text (D-026). Tests `query::parse::tests::mod_019_regex_consumes_bar`, `query::tests::match_options_and_modifiers`
 - [ ] MOD-020 `len:` (match by UTF-16 length). See decision D-002 for the 1.4 `len:` function
-- [~] MOD-021 `wildcards:` / `no-wildcards:`. M1.3: `wildcards:` / `no-wildcards:` switch `*`, `?` and `**` per term; the extended set (WC-006) waits for M3.1. Test `query::tests::wildcards`
+- [x] MOD-021 `wildcards:` / `no-wildcards:`. M1.3: `wildcards:` / `no-wildcards:` switch `*`, `?` and `**` per term; the extended set (WC-006) waits for M3.1. Test `query::tests::wildcards` M3.1d: an explicit `wildcards:` also turns on the extended set (WC-006). Tests `query::modifier_tests::*`, `query_model`
 - [ ] MOD-022 `pinyin:` (`py:`), `pinyin-jian:` (`pyj:`), `pinyin-quan:` (`pyq:`)
 - [ ] MOD-023 `soundex:` (SQL soundex, prefix, A to Z only)
 - [ ] MOD-024 `to-string:`, `to-integer:`, `to-number:` (`#:`)
 - [ ] MOD-025 `hex-to-number:`
 - [x] MOD-026 `metric:` / `no-metric:` (1 KB = 1000 instead of 1024) M3.1c: `k`, `kb` ... `eb`; `kib` ... `eib` stay binary, named sizes keep their thresholds (D-044). Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
-- [ ] MOD-027 1.4 modifiers `ascii:` / `noascii:` and `utf8:` (VERIFY meaning; accept them at minimum)
+- [x] MOD-027 1.4 modifiers `ascii:` / `noascii:` and `utf8:` (VERIFY meaning; accept them at minimum) M3.1d: accepted with no effect (names are Unicode; VERIFY the 1.4 meaning). Tests `query::modifier_tests::*`, `query_model`
 
 Result management
 - [ ] MOD-028 `enable-result-omissions:` / `disable-result-omissions:` **1.5**
 - [ ] MOD-029 `enable-temp-result-omissions:` / `disable-temp-result-omissions:` **1.5**
-- [ ] MOD-030 `no-highlight:`
+- [x] MOD-030 `no-highlight:` M3.1d: the term is not highlighted (HL-003). Tests `query::modifier_tests::highlighting`
 - [ ] MOD-031 `search-current-results:` / `no-search-current-results:` (default on) **1.5**
 - [ ] MOD-032 `from-disk:` (`fromdisk:`). Read values from disk, not from the index
 - [ ] MOD-033 `notindexed:` (match properties that are not indexed) **1.5**
 - [ ] MOD-034 `no-substitute:` (turn off `$property:` expansion)
 
 Parsing, filters and menus
-- [ ] MOD-035 `and-precedence:`, `or-precedence:` **1.5**
-- [~] MOD-036 `no-!:`, `no-reorder:` **1.5**. M1.3: `no-!:` done (SYN-012); `no-reorder:` not yet (the planner always orders by cost)
+- [x] MOD-035 `and-precedence:`, `or-precedence:` **1.5** M3.1d: see SYN-009. Tests `query::modifier_tests::*`, `query_model`
+- [x] MOD-036 `no-!:`, `no-reorder:` **1.5**. M1.3: `no-!:` done (SYN-012); `no-reorder:` not yet (the planner always orders by cost) M3.1d: `no-reorder:` as a global (SYN-011). Tests `query::modifier_tests::*`, `query_model`
 - [ ] MOD-037 `and-filter:`, `or-filter:` (how a filter combines with the search; default OR) **1.5**
 - [ ] MOD-038 `menu-break:`, `menu-separator:` (layout of filter and bookmark menus) **1.5**
 
 Regex flags
-- [ ] MOD-039 `dot-all:` (`dotall:`), `global:`, `multi-line:` (`multiline:`), `ungreedy:`, `no-fast-regex:`
+- [x] MOD-039 `dot-all:` (`dotall:`), `global:`, `multi-line:` (`multiline:`), `ungreedy:`, `no-fast-regex:` M3.1d: `dot-all:`, `multi-line:`, `ungreedy:` set the regex flags; `global:` and `no-fast-regex:` are accepted with no effect (D-045). Tests `query::modifier_tests::regex_flags`, `query_model`
 
 Undocumented, found in the 1.5.0.1424b parser's keyword table
 - [ ] MOD-040 `literal:`, `!literal:`, `eval:`, `column-<n>:`, entity forms `&\;:` `&\|:` `quot:` `apos:` `amp:` `lt:` `gt:` (VERIFY behaviour against the reference copy; implement only what can be observed)
@@ -261,7 +261,7 @@ Functions marked † need the property system (Windows Property System, then bui
 - [x] FN-037 `root:` = items with no parent folder (built-in help) M3.1b: the drives; the value is ignored. Tests `query::tests::fn_*`, `query_model`
 - [x] FN-038 `child:`, `child-file:`, `child-folder:` (direct children match) M3.1b: a child's whole name; `child:` alone = folders with children (D-043). Tests `query::tests::fn_*`, `query_model`
 - [x] FN-039 `descendant:`, `descendant-file:`, `descendant-folder:` (any depth) M3.1b (D-043). Tests `query::tests::fn_*`, `query_model`
-- [~] FN-040 `sibling:`, `sibling-file:`, `sibling-folder:` (supports `$stem:` and wildcards) M3.1b: wildcards and whole names, the entry itself excluded; `$stem:` substitution with M3.1d. Tests `query::tests::fn_*`, `query_model`
+- [~] FN-040 `sibling:`, `sibling-file:`, `sibling-folder:` (supports `$stem:` and wildcards) M3.1b: wildcards and whole names, the entry itself excluded; `$stem:` substitution moved to M3.1e (M3.1d). Tests `query::tests::fn_*`, `query_model`
 - [x] FN-041 `empty:` (empty folders, from the index) M3.1b: folders without live children. Tests `query::tests::fn_*`, `query_model`
 - [x] FN-042 `ext:` (`;` list; leading `.`, `*` and `*.` are stripped; wildcards allowed; `ext:` alone = no extension) M3.1a: folders have no extension; `.gitignore` has `gitignore` (D-041). With `case:`, `diacritics:` and `no-wildcards:`. Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
 - [x] FN-043 `extension:` (single value) M3.1a.
@@ -350,8 +350,8 @@ Functions marked † need the property system (Windows Property System, then bui
 ### 1.11 Macros and filters (P3)
 
 - [ ] FLT-001 Default filters: Everything, Audio, Compressed, Document, Executable, Folder, Image (1.4 name: Picture), Video
-- [ ] FLT-002 Default macros: `audio:`, `zip:`, `doc:`, `exe:`, `image:` (1.4 `pic:`, kept as an alias), `video:`. Folder filter = `folder:`
-- [ ] FLT-003 Default filter search text, exactly as built into 1.5.0.1424b:
+- [~] FLT-002 Default macros: `audio:`, `zip:`, `doc:`, `exe:`, `image:` (1.4 `pic:`, kept as an alias), `video:`. Folder filter = `folder:` M3.1d: the six macros are built in (`audio:` ... `video:`, `pic:` too), with a value they AND it (`audio:song`); user filters and macros wait for the filters (M3.6). Tests `query::modifier_tests::*`, `query_model`
+- [x] FLT-003 Default filter search text, exactly as built into 1.5.0.1424b: M3.1d: the macros use these lists verbatim (`query::parse::macro_extensions`). Tests `query::modifier_tests::*`, `query_model`
   - Audio: `ext:aac;ac3;adt;adts;aif;aifc;aiff;amr;ape;au;cda;dts;ec3;fla;flac;lpcm;m1a;m2a;m3u;m3u8;m4a;m4b;m4p;mid;midi;mka;mp2;mp3;mpa;mpc;oga;ogg;opus;ra;rmi;snd;wav;wax;weba;wma`
   - Compressed: `ext:7z;ace;arj;bz2;cab;gz;gzip;jar;r00;r01;r02;r03;r04;r05;r06;r07;r08;r09;r10;r11;r12;r13;r14;r15;r16;r17;r18;r19;r20;r21;r22;r23;r24;r25;r26;r27;r28;r29;rar;tar;tgz;z;zip`
   - Document: `ext:asm;c;cc;chm;cpp;cs;css;csv;cxx;doc;docm;docx;dot;dotm;dotx;efu;epub;h;hpp;htm;html;hxx;ini;java;js;json;lua;md;mht;mhtml;mobi;odp;ods;odt;ofd;pdf;php;pl;potm;potx;ppam;pps;ppsm;ppsx;ppt;pptm;pptx;ps1xml;pssc;pub;py;rtf;sldm;sldx;sql;tsv;txt;vb;vsd;wpd;wps;wri;xlam;xls;xlsb;xlsm;xlsx;xltm;xltx;xml;xsl`
@@ -364,7 +364,7 @@ Functions marked † need the property system (Windows Property System, then bui
 - [ ] FLT-006 Filter is applied without changing the search box text. It combines with the search by OR unless `and-filter:` is used
 - [ ] FLT-007 Search menu > Add to filters...
 - [ ] FLT-008 Filter bar, filters sidebar, filter dropdown **1.5**
-- [ ] FLT-009 Macros combine (`audio:|video:`)
+- [x] FLT-009 Macros combine (`audio:|video:`) M3.1d: macros are function terms, so they combine like any term. Tests `query::modifier_tests::*`, `query_model`
 - [ ] FLT-010 Status bar shows the active filter. Double-click it to clear
 - [ ] FLT-011 Saved to `Filters.csv`
 
@@ -376,7 +376,7 @@ Functions marked † need the property system (Windows Property System, then bui
 - [x] RX-004 Matches the name by default, the full path when Match Path is on or the pattern contains `\\` (VERIFY). M1.3: rule as written (D-032). Test `query::tests::path_terms`
 - [x] RX-005 `case:` applies (`case:regex:content:^FOO`). M1.3 for names and paths (`case:regex:^Song`); `content:` comes later. Test `query::tests::match_options_and_modifiers`
 - [ ] RX-006 `regex:content:` matches file contents
-- [ ] RX-007 Flags `dot-all:`, `global:`, `multi-line:`, `ungreedy:`, `no-fast-regex:`
+- [x] RX-007 Flags `dot-all:`, `global:`, `multi-line:`, `ungreedy:`, `no-fast-regex:` M3.1d: see MOD-039. Tests `query::modifier_tests::regex_flags`
 - [ ] RX-008 Captures feed `regmatch0..9` columns and `$0:..$9:` substitution
 
 ### 1.13 Bookmarks (P3) (VERIFY, the bookmarks page is 404)
@@ -404,7 +404,7 @@ Functions marked † need the property system (Windows Property System, then bui
 
 - [~] HL-001 Highlight matched text in name and path columns (default on). M1.4: engine `results::Highlighter` and the results list (bold); name terms mark the name, path terms both columns; every occurrence of each term's literal text outside a NOT (D-039). No option to turn it off yet (OPTS-006). Tests `results::highlight::tests::*`, `results::tests::rows_carry_path_size_date_and_highlights`
 - [ ] HL-002 "Highlight filename only" option; max highlight length 4096; max OR paths 65536
-- [ ] HL-003 `no-highlight:` per term
+- [x] HL-003 `no-highlight:` per term M3.1d: also as a global or on a group. Tests `query::modifier_tests::highlighting`
 - [~] HL-004 Highlighting for regex matches and text functions. M1.4: regex matches; text functions wait for Phase 3. Test `results::highlight::tests::regex_matches_are_marked`
 - [ ] HL-005 IPC and SDK highlighted fields use `*text*` markup, with `**` for a literal `*`
 
@@ -903,6 +903,7 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-043 | Values of the tree functions (FN-012 to FN-016, FN-033 to FN-041, FN-046) | `parent:`, `ancestor:` compare the whole full path (a trailing `\` ignored), `parent-name:`, `ancestor-name:`, `child:`, `descendant:`, `sibling:` a whole name, with wildcards and the term's case and diacritics settings; `location:` is a substring of the parent's path. An empty value means any entry (`child:` = folders with children, `parent:` = all but the drives). Child and descendant counts are unknown for files; `empty:` = folders without children; `sibling:` never matches the entry itself. `file-id:` is the NTFS file reference number, sequence number << 48 \| record number | VERIFY |
 | D-042 | Meaning of relative dates and the locale (DATE-002 to DATE-004, DATE-007) | `this<unit>` = the calendar unit containing now; `last[N]<unit>` / `prev` / `previous` = the N whole units before it; `next` / `coming` = the N after it; `past[N]<unit>`, `in-the-last-`, `N<unit>` = from now minus N units to now. A month name is that month of this year, a weekday the most recent one (today included). The app takes the week start and the `a/b/c` order from the Windows locale (M3.1c, read once at start); without it (tests, other platforms) weeks start on Monday and dates are day-month-year | VERIFY |
 | D-044 | Date parts, wildcard dates, durations, `metric:` (FN-001 to FN-003, DATE-008, DATE-015 to DATE-019, MOD-026) | Parts are read in local time at the instant's own offset. `dmdow:` numbers run from 0 (Sunday) to 6; `dmhour:` takes `10am`, `12am` = 0; `dmtime:` and `dmdate:` values cover their precision (`dmtime:17:30` is one minute), the others are exact; `dmday:` takes ordinal suffixes. Dates from the year 10000 have no parts. A wildcard date fixes the fields it writes as parts (`*-12-25T10:30` = month, day and that minute); a wildcard in the hour with fixed minutes, or a comparison, matches nothing. Durations cover the precision of their last field (`5m` = 5:00 to 5:59), a year is 365 days and a month 30. `metric:` makes `k` to `eb` powers of 1000 but leaves `kib` to `eib` and the named sizes alone | VERIFY |
+| D-045 | Modifiers, entities and macros of M3.1d (SYN-009, SYN-011, SYN-014, WC-006, WC-008, OPT-005 to OPT-008, MOD-027, MOD-039, FLT-002) | `ignore-punctuation:` drops ASCII punctuation but `\`, the General Punctuation block, CJK punctuation and the full-width ASCII forms; `ignore-whitespace:` drops Unicode white space; both apply to the name (or path) and the term before matching, and word edges are judged on the folded text. `prefix:`/`suffix:` require a word edge at the start/end only. The extended wildcards need an explicit `wildcards:`; `\` outside a class is not an escape (it is the path separator). Entity names ignore case; their characters are always literal. `?and-precedence:`/`?or-precedence:` apply to the whole query wherever they stand; `no-reorder:` changes the evaluation order, never the results. `ascii:`, `utf8:`, `global:`, `no-fast-regex:` are accepted with no effect. A macro with a value ANDs it (`audio:song`) | VERIFY |
 | D-039 | What exactly is highlighted (Highlighting page: "matched text") | Every occurrence of each term's literal text, with the term's case and diacritic folding, for terms outside a NOT; for a wildcard term each literal piece between the wildcards (anchored pieces only at the anchor); whole-word terms only at word edges; `regex:` terms their matches. Name terms in the name column, path terms (`path:`, text with `\`) in both columns. Shown bold | VERIFY |
 
 ## 16. Not implemented (N/A)

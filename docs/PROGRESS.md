@@ -635,12 +635,12 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | M3.1a Values and indexed columns | Comparison and range syntax, sizes, dates, attributes; `size:`, `dm:`, `dc:`, `da:`, `attrib:`, `ext:`, `extension:` | Done locally, 2026-12-09 |
 | M3.1b Names and the tree | `name:`, `stem:`, `full-path:`, `len:`/`name-length:`, `full-path-length:`, `depth:`, `parent:`, `location:`, `ancestor:`, `root:`, `child:`/`descendant:`/`sibling:` and their counts, `empty:`, `file-id:` | Done locally, 2026-12-09 |
 | M3.1c Value syntax, rest | Date parts (`dmyear:` ...), durations, `metric:`, named-size thresholds, `size-on-disk:`, ordinal and wildcard dates, locale order | Done locally, 2026-12-09, without the INI thresholds and `size-on-disk:` (moved to M3.6 and M3.1e) |
-| M3.1d Modifiers, entities, macros, regex options | The remaining modifiers of PARITY 1.4 and 1.5, entities, `$0:` substitution, filters and macros as far as the grammar needs them | Open |
+| M3.1d Modifiers, entities, macros, regex options | The remaining modifiers of PARITY 1.4 and 1.5, entities, `$0:` substitution, filters and macros as far as the grammar needs them | Done locally, 2026-12-10, without `$property:` substitution, `$0:` captures, the global regex toggle and user filters (moved to M3.1e, M3.6 and later) |
 | M3.1e Property catalog | The property table generated from the ES headers (418 ids, 572 names); every property a function, a column and a sort key; gathering properties that are not indexed (with M3.7) | Open |
 
 | Milestone | Status | Date | Commit |
 |---|---|---|---|
-| M3.1 Full grammar | Parts a (values and the indexed columns), b (names and the tree) and c (the rest of the value syntax) done locally; parts d and e open | 2026-12-09 | the M3.1a, M3.1b and M3.1c commits |
+| M3.1 Full grammar | Parts a (values and the indexed columns), b (names and the tree), c (the rest of the value syntax) and d (modifiers, entities, macros) done locally; part e open | 2026-12-10 | the M3.1a to M3.1d commits |
 
 ### M3.1a Values and the indexed columns
 
@@ -715,7 +715,7 @@ The UI is unchanged, so its checks were not run again.
 
 **Limits**
 
-- `sibling:` without `$stem:` substitution (M3.1d); the 1.5 `len:` modifier form (`len:title:5`, MOD-020) and `fsi:` are open.
+- `sibling:` without `$stem:` substitution (moved to M3.1e with the properties); the 1.5 `len:` modifier form (`len:title:5`, MOD-020) and `fsi:` are open.
 - Counts and relations are computed for every search, not cached; a `descendant-count:` term costs about 9 ms at 2M on each keystroke.
 - Not verified: D-043 against the reference copy (M3.2 oracle); the functions in the app on C:; the GitHub Actions run and the tests on Linux.
 
@@ -761,3 +761,43 @@ The UI is unchanged, so its checks were not run again.
 - The locale is read once when the app starts; a change in the Windows settings takes effect after a restart.
 - The app indexes date modified only, so `dc*:` and `da*:` parts find nothing but `unknown` there (as in M3.1a).
 - Not verified: D-044 against the reference copy (M3.2 oracle); the functions in the app on C:; the benchmark on mains power; the GitHub Actions run and the tests on Linux.
+
+### M3.1d Modifiers, entities, macros, regex options
+
+Design: ARCHITECTURE 3.3, "Decisions made in M3.1 (fourth part)". PARITY items marked "M3.1d" (SYN-009, SYN-011, SYN-014, WC-006 in part, WC-008, OPT-005 to OPT-008 in the engine, MOD-003, MOD-004, MOD-008, MOD-009, MOD-021, MOD-027, MOD-030, MOD-035, MOD-036, MOD-039, RX-007, HL-003, FLT-002 in part, FLT-003, FLT-009); decision D-045.
+
+**Built**
+
+- `query::text`: `Folding` drops punctuation (`is_punctuation`) and white space when asked; `Words` (word edge at the start, the end or both); `Syntax` (wildcards, the extended set, `star-all:`); `Token::Digit` and `Token::Class`; `LITERAL_MARK` for entity-made characters; `Pattern::compile` with all of it (`Pattern::new` stays for the old callers).
+- `query::lex`: 14 modifier kinds (`prefix:`, `suffix:`, `ignore-punctuation:`/`nopunc:`, `ignore-whitespace:`/`nows:`, `star-all:`, `no-highlight:`, `dot-all:`, `multi-line:`, `ungreedy:`, `and-precedence:`, `or-precedence:`, `no-reorder:`, and `ascii:`, `utf8:`, `global:`, `no-fast-regex:` accepted); the six macros as functions (`audio:`, `zip:`, `doc:`, `exe:`, `image:`/`pic:`, `video:`); `scan_entity` (SYN-014).
+- `query::parse`: the new `TextSpec` fields with `folding()`, `words()`, `syntax()` and `pattern()`; the macros' extension lists; `?and-precedence:`/`?or-precedence:` parse the text again.
+- `SearchOptions`: `match_prefix`, `match_suffix`, `ignore_punctuation`, `ignore_whitespace` (default off; the app does not set them yet).
+- `query::plan`: `build(node, reorder)` for `?no-reorder:`; the name scan looks for the literal's rarest byte when the fold drops characters (`rarest_byte`); `stem:` without the name prefilter then; the regex flags; `AsciiExtensions` (binary search over an `ext:` list). `query::naive`: its own regex for classes, digits, `star-all:` and entity marks.
+- `results::highlight`: `no-highlight:`, the word-edge rules per side, marks that end at the last character a match used.
+- `bench_report` measures `prefix:`, `nopunc:`, extended wildcards, an entity, `audio:` and `?no-reorder:`.
+
+**Tests**
+
+- Engine library 206 (17 new): ignored characters and the ASCII byte loop against `fold_char`, word edges per side, the extended set (ranges, negation, `]` and `-` as members, unclosed `[`), `star-all:` and entity marks; the modifier table and entities in the lexer; evaluation of every new modifier, entities, macros, precedence and `no-reorder:`, accepted modifiers, regex flags and highlighting, each against the naive evaluator.
+- `query_model` (proptest): 14 more modifiers, 14 extended-wildcard, `star-all:` and entity terms, 7 macro terms, the four new options, and `&`, `[`, `]` in the random text. 400 cases passed locally.
+
+**Results** (2M synthetic entries, `bench_report`, on battery power, p50 / p95): `prefix:rep` 4.4 / 4.8 ms, `nopunc:reportfinal` 18.6 / 19.2 ms (52.6 ms before the rarest-byte scan and the byte checks), `wildcards:*[0-9]#.mp3` 10.2 / 10.6 ms, `report&sp:final` 3.9 / 4.1 ms, `audio:` 10.8 / 11.3 ms (14.5 ms before the binary search), `?no-reorder: report final pdf` 4.5 / 4.8 ms. Other queries within about 1 ms of the table. To be measured again on mains power.
+
+**Commands and results** (Windows 11, Rust 1.100.1, 12 threads, warm `target`)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0; `gf-engine` library 206 |
+| `PROPTEST_CASES=400 cargo test -p gf-engine --test query_model` | 4 passed |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+
+The UI is unchanged, so its checks were not run again.
+
+**Limits**
+
+- Not built: `$stem:` substitution and `no-substitute:` (FN-040, MOD-034), `$0:` captures (RX-008), the global regex toggle (OPT-009, RX-002), user filters and macros, `and-filter:`/`or-filter:` and the filter UI (FLT-004 to FLT-008, MOD-037, MOD-038; M3.6), content modifiers, `::` (SYN-017), the 1.5 `len:` modifier form (MOD-020), `\` escapes in the extended wildcard set (D-045).
+- The four new options have no menu items yet (M3.6); `regex:` with `ignore-punctuation:` ignores the fold (a regex sees the raw name).
+- Not verified: D-045 against the reference copy (M3.2 oracle); the modifiers in the app on C:; the M3.1c and M3.1d benchmarks on mains power; the GitHub Actions run and the tests on Linux.
