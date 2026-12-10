@@ -24,7 +24,9 @@
 //!   first filter on the name with the pattern's last `\`-segment.
 
 use super::parse::{KindFilter, Node, NumberProperty, Relation, TextSpec};
-use super::text::{Folding, Pattern, Token, fold_str};
+use super::text::{
+    Folding, LITERAL_MARK, Pattern, Token, fold_str, has_wildcards, strip_literal_marks,
+};
 use super::value::{AttrTest, DatePart, ExtTest, LocalOffsets, ValueSet, extension_of};
 use crate::index::store::flags;
 use memchr::memmem;
@@ -147,12 +149,28 @@ pub(crate) struct NameTerm {
     /// Match only the part after the name's last `\` (the path prefilter of
     /// [`PathTerm`]; normally the whole name).
     pub last_component: bool,
+    /// When the fold drops characters: the distinct bytes of the scanned
+    /// ASCII literal, rarest first. An ASCII name that lacks one of them (in
+    /// either case unless Match Case) cannot match, without folding it.
+    required: Vec<u8>,
 }
 
 impl NameTerm {
     pub fn new(pattern: Pattern, last_component: bool) -> Self {
         let folding = pattern.folding();
-        let scan = match pattern.scan_literal() {
+        // Characters that fold away can split the literal in a raw name
+        // (`re-port` for `nopunc:report`): scan for its rarest byte alone,
+        // which the raw name of every match still contains.
+        let drops = folding.drops_characters();
+        let literal = pattern.scan_literal().map(|l| {
+            if drops && l.is_ascii() {
+                rarest_byte(l)
+            } else {
+                l
+            }
+        });
+        let scan = match literal {
+            Some([]) => Scan::Every,
             Some(l) if l.is_ascii() => Scan::Ascii {
                 lit: Box::new(Literal {
                     ascii_fold: !folding.match_case && l.iter().any(u8::is_ascii_alphabetic),
@@ -164,7 +182,14 @@ impl NameTerm {
             Some(_) => Scan::NonAsciiOnly,
             None => Scan::Every,
         };
+        let mut required = Vec::new();
+        if drops && let Some(l) = pattern.scan_literal().filter(|l| l.is_ascii()) {
+            required = l.to_vec();
+            required.sort_unstable_by_key(|&b| std::cmp::Reverse(rarity(b)));
+            required.dedup();
+        }
         let exact = !last_component
+            && !drops
             && pattern.plain_literal().is_some()
             && matches!(scan, Scan::Ascii { .. });
         Self {
@@ -172,6 +197,7 @@ impl NameTerm {
             scan,
             exact,
             last_component,
+            required,
         }
     }
 
@@ -182,13 +208,47 @@ impl NameTerm {
         } else {
             name
         };
+        if !self.required.is_empty() && name.is_ascii() {
+            let fold = !self.pattern.folding().match_case;
+            let has = |b: u8| {
+                if fold && b.is_ascii_alphabetic() {
+                    memchr::memchr2(b, b.to_ascii_uppercase(), name).is_some()
+                } else {
+                    memchr::memchr(b, name).is_some()
+                }
+            };
+            if !self.required.iter().all(|&b| has(b)) {
+                return false;
+            }
+        }
         with_folded(name, self.pattern.folding(), |h| self.pattern.is_match(h))
+    }
+}
+
+/// The byte of an ASCII literal least likely in a name (by English letter
+/// frequency; digits in the middle, other bytes rarest), as a one-byte
+/// literal.
+fn rarest_byte(l: &[u8]) -> &[u8] {
+    match (0..l.len()).max_by_key(|&i| rarity(l[i])) {
+        Some(i) => &l[i..=i],
+        None => l,
+    }
+}
+
+/// How rare a byte is in names: its rank in English letter frequency, digits
+/// in the middle, other bytes rarest.
+fn rarity(b: u8) -> usize {
+    const COMMON: &[u8] = b"etaoinsrhldcumfpgwybvkxjqz";
+    match COMMON.iter().position(|&c| c == b.to_ascii_lowercase()) {
+        Some(i) => i,
+        None if b.is_ascii_digit() => 10,
+        None => COMMON.len(),
     }
 }
 
 /// Runs `f` on the folded form of `bytes`, using a per-thread buffer.
 pub(crate) fn with_folded<R>(bytes: &[u8], folding: Folding, f: impl FnOnce(&[u8]) -> R) -> R {
-    if folding.match_case && bytes.is_ascii() {
+    if folding.match_case && !folding.drops_characters() && bytes.is_ascii() {
         return f(bytes);
     }
     thread_local! {
@@ -209,32 +269,84 @@ pub(crate) fn with_folded<R>(bytes: &[u8], folding: Folding, f: impl FnOnce(&[u8
 pub(crate) struct ExtMatcher {
     patterns: Vec<Pattern>,
     folding: Folding,
-    /// Every extension is an ASCII literal: an ASCII extension is compared
-    /// byte by byte (ignoring ASCII case unless Match Case), which is what
+    /// Every extension is an ASCII literal: an ASCII extension is looked up
+    /// byte by byte (ASCII lower case unless Match Case), which is what
     /// folding gives for ASCII text. Other extensions take the folded path.
-    ascii: Option<Vec<Vec<u8>>>,
+    ascii: Option<AsciiExtensions>,
+}
+
+/// ASCII extensions sorted by length, then bytes (lower case unless Match
+/// Case), for a binary search: `audio:` has 41.
+#[derive(Clone, Debug)]
+struct AsciiExtensions {
+    sorted: Vec<Vec<u8>>,
+    longest: usize,
+}
+
+impl AsciiExtensions {
+    fn new(exts: &[String], match_case: bool) -> Self {
+        let mut sorted: Vec<Vec<u8>> = exts
+            .iter()
+            .map(|e| {
+                let mut b = e.as_bytes().to_vec();
+                if !match_case {
+                    b.make_ascii_lowercase();
+                }
+                b
+            })
+            .collect();
+        sorted.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        sorted.dedup();
+        let longest = sorted.last().map_or(0, Vec::len);
+        Self { sorted, longest }
+    }
+
+    fn find(&self, ext: &[u8]) -> bool {
+        self.sorted
+            .binary_search_by(|l| l.len().cmp(&ext.len()).then_with(|| l.as_slice().cmp(ext)))
+            .is_ok()
+    }
+
+    /// An ASCII extension (`fold`: compare ignoring ASCII case).
+    fn contains(&self, ext: &[u8], fold: bool) -> bool {
+        if ext.len() > self.longest {
+            return false;
+        }
+        if !fold || !ext.iter().any(u8::is_ascii_uppercase) {
+            return self.find(ext);
+        }
+        let mut buf = [0u8; 32];
+        match buf.get_mut(..ext.len()) {
+            Some(lower) => {
+                lower.copy_from_slice(ext);
+                lower.make_ascii_lowercase();
+                self.find(lower)
+            }
+            None => self.find(&ext.to_ascii_lowercase()),
+        }
+    }
 }
 
 impl ExtMatcher {
     fn new(t: &ExtTest) -> Self {
-        let folding = Folding {
-            match_case: t.match_case,
-            match_diacritics: t.match_diacritics,
-        };
+        let folding = Folding::new(t.match_case, t.match_diacritics);
         let patterns = t
             .extensions
             .iter()
             .map(|e| {
-                let wildcards = t.wildcards && e.contains(['*', '?']);
+                let wildcards = t.wildcards && has_wildcards(e, false);
                 Pattern::new(e, folding, wildcards, true, true, false)
             })
             .collect();
-        let literal = |e: &String| e.is_ascii() && !(t.wildcards && e.contains(['*', '?']));
+        // An entity-made literal (`&ast:`) carries a mark: the pattern path.
+        let literal = |e: &String| {
+            e.is_ascii() && !e.contains(LITERAL_MARK) && !(t.wildcards && e.contains(['*', '?']))
+        };
         let ascii = t
             .extensions
             .iter()
             .all(literal)
-            .then(|| t.extensions.iter().map(|e| e.as_bytes().to_vec()).collect());
+            .then(|| AsciiExtensions::new(&t.extensions, t.match_case));
         Self {
             patterns,
             folding,
@@ -248,13 +360,7 @@ impl ExtMatcher {
         if let Some(lits) = &self.ascii
             && ext.is_ascii()
         {
-            return lits.iter().any(|l| {
-                if self.folding.match_case {
-                    l == ext
-                } else {
-                    l.eq_ignore_ascii_case(ext)
-                }
-            });
+            return lits.contains(ext, !self.folding.match_case);
         }
         with_folded(ext, self.folding, |h| {
             self.patterns.iter().any(|p| p.is_match(h))
@@ -281,18 +387,7 @@ impl StemTerm {
         } else {
             spec.clone()
         };
-        let folding = Folding {
-            match_case: spec.match_case,
-            match_diacritics: spec.match_diacritics,
-        };
-        Self::Pattern(Pattern::new(
-            &spec.text,
-            folding,
-            spec.wildcards,
-            spec.anchor_start,
-            spec.anchor_end,
-            spec.whole_words,
-        ))
+        Self::Pattern(spec.pattern())
     }
 
     /// Tests an entry's stem (files: the name before the last `.`).
@@ -408,14 +503,41 @@ impl SeqTerm {
     }
 }
 
-/// Builds the plan for a resolved query.
-pub(crate) fn build(node: &Node) -> Plan {
-    let mut preps = Vec::new();
-    let root = build_node(node, &mut preps);
-    Plan { root, preps }
+/// Builds the plan for a resolved query. `reorder` off (`?no-reorder:`,
+/// SYN-011) keeps the terms of an AND or an OR in the order they were
+/// written instead of running the cheapest first. The results are the same.
+pub(crate) fn build(node: &Node, reorder: bool) -> Plan {
+    let mut b = Builder {
+        preps: Vec::new(),
+        reorder,
+    };
+    let root = build_node(node, &mut b);
+    Plan {
+        root,
+        preps: b.preps,
+    }
 }
 
-fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
+/// Plan construction state: the passes so far and the ordering rule.
+struct Builder {
+    preps: Vec<Prep>,
+    reorder: bool,
+}
+
+impl std::ops::Deref for Builder {
+    type Target = Vec<Prep>;
+    fn deref(&self) -> &Vec<Prep> {
+        &self.preps
+    }
+}
+
+impl std::ops::DerefMut for Builder {
+    fn deref_mut(&mut self) -> &mut Vec<Prep> {
+        &mut self.preps
+    }
+}
+
+fn build_node(node: &Node, preps: &mut Builder) -> PNode {
     match node {
         Node::All => PNode::All,
         Node::Nothing => PNode::Nothing,
@@ -451,6 +573,11 @@ fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
             offsets: Arc::new(LocalOffsets::new(zone)),
         },
         Node::Stem(spec) if spec.regex => PNode::Stem(Arc::new(StemTerm::new(spec))),
+        // When characters fold away, word edges in the stem and in the name
+        // differ (`ab.txt` folds to `abtxt`): no name prefilter.
+        Node::Stem(spec) if spec.folding().drops_characters() => {
+            PNode::Stem(Arc::new(StemTerm::new(spec)))
+        }
         // A stem match is a name match without the end anchor (the stem is
         // a prefix of the name, followed by `.`): scan the names first.
         Node::Stem(spec) => PNode::And(vec![
@@ -506,7 +633,9 @@ fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
                     other => items.push(other),
                 }
             }
-            items.sort_by_key(cost);
+            if preps.reorder {
+                items.sort_by_key(cost);
+            }
             match items.len() {
                 0 => PNode::All,
                 1 => items.pop().unwrap_or(PNode::All),
@@ -523,7 +652,9 @@ fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
                     other => items.push(other),
                 }
             }
-            items.sort_by_key(cost);
+            if preps.reorder {
+                items.sort_by_key(cost);
+            }
             match items.len() {
                 0 => PNode::Nothing,
                 1 => items.pop().unwrap_or(PNode::All),
@@ -536,8 +667,11 @@ fn build_node(node: &Node, preps: &mut Vec<Prep>) -> PNode {
 /// Compiles a `regex:` term; `None` when the pattern is invalid (it is then a
 /// literal text term, D-026).
 pub(crate) fn compile_regex(spec: &TextSpec) -> Option<regex::bytes::Regex> {
-    regex::bytes::RegexBuilder::new(&spec.text)
+    regex::bytes::RegexBuilder::new(&strip_literal_marks(&spec.text))
         .case_insensitive(!spec.match_case)
+        .dot_matches_new_line(spec.dot_all)
+        .multi_line(spec.multi_line)
+        .swap_greed(spec.ungreedy)
         .build()
         .ok()
 }
@@ -553,7 +687,7 @@ pub(crate) fn regex_fallback(spec: &TextSpec) -> TextSpec {
     }
 }
 
-fn build_text(spec: &TextSpec, preps: &mut Vec<Prep>) -> PNode {
+fn build_text(spec: &TextSpec, preps: &mut Builder) -> PNode {
     if spec.regex {
         return match compile_regex(spec) {
             Some(regex) => PNode::Regex(Arc::new(RegexTerm {
@@ -563,18 +697,8 @@ fn build_text(spec: &TextSpec, preps: &mut Vec<Prep>) -> PNode {
             None => build_text(&regex_fallback(spec), preps),
         };
     }
-    let folding = Folding {
-        match_case: spec.match_case,
-        match_diacritics: spec.match_diacritics,
-    };
-    let pattern = Pattern::new(
-        &spec.text,
-        folding,
-        spec.wildcards,
-        spec.anchor_start,
-        spec.anchor_end,
-        spec.whole_words,
-    );
+    let folding = spec.folding();
+    let pattern = spec.pattern();
     if !spec.path {
         return PNode::Name(Arc::new(NameTerm::new(pattern, false)));
     }
@@ -616,7 +740,7 @@ fn last_component_filter(p: &Pattern, folding: Folding) -> Option<Pattern> {
         Token::Lit(l) => memchr::memrchr(b'\\', l).map(|pos| (i, pos)),
         _ => None,
     })?;
-    if !p.anchor_end() || p.whole_words() {
+    if !p.anchor_end() || p.words().any() {
         return None;
     }
     let mut suffix = String::new();
@@ -628,7 +752,8 @@ fn last_component_filter(p: &Pattern, folding: Folding) -> Option<Pattern> {
     for t in &toks[ti + 1..] {
         match t {
             Token::Lit(l) => suffix.push_str(std::str::from_utf8(l).ok()?),
-            Token::One => suffix.push('?'),
+            // A digit or a class is one character but `\`: `?` widens it.
+            Token::One | Token::Digit | Token::Class { .. } => suffix.push('?'),
             Token::Star => suffix.push('*'),
             Token::DoubleStar => return None,
         }
@@ -715,10 +840,7 @@ fn implies(d: &Node, c: &Node) -> bool {
                 text: String::new(),
                 ..b.clone()
             };
-            let folding = Folding {
-                match_case: a.match_case,
-                match_diacritics: a.match_diacritics,
-            };
+            let folding = a.folding();
             same_settings && fold_str(&a.text, folding).contains(&fold_str(&b.text, folding))
         }
         _ => false,

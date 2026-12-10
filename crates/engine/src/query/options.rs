@@ -29,6 +29,14 @@ pub struct SearchOptions {
     pub match_path: bool,
     /// Match diacritics (Ctrl+M, OPT-004). Default off: `cafe` finds `café`.
     pub match_diacritics: bool,
+    /// Match prefix: a match starts at a word edge (OPT-005). Default off.
+    pub match_prefix: bool,
+    /// Match suffix: a match ends at a word edge (OPT-006). Default off.
+    pub match_suffix: bool,
+    /// Ignore punctuation in names and terms (OPT-007). Default off.
+    pub ignore_punctuation: bool,
+    /// Ignore white space in names and terms (OPT-008). Default off.
+    pub ignore_whitespace: bool,
     /// `*` and `?` are wildcards (INI `wildcards`, OPT-010). Default on.
     pub wildcards: bool,
     /// A wildcard term must match the whole name ("Match whole filename when
@@ -56,6 +64,10 @@ impl SearchOptions {
         match_whole_word: false,
         match_path: false,
         match_diacritics: false,
+        match_prefix: false,
+        match_suffix: false,
+        ignore_punctuation: false,
+        ignore_whitespace: false,
         wildcards: true,
         match_whole_filename_with_wildcards: true,
         precedence: Precedence::OrFirst,

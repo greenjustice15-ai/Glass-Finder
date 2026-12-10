@@ -13,7 +13,7 @@ use super::parse::{
     KindFilter, Node, NumberProperty, Relation, TextSpec, parse, resolve, resolve_at,
 };
 use super::plan::{compile_regex, regex_fallback};
-use super::text::{Folding, fold_bytes, fold_char, is_word_char};
+use super::text::{Folding, LITERAL_MARK, fold_bytes, fold_char, is_word_char};
 use super::value::DatePart;
 use super::value::{DateContext, ExtTest, UNKNOWN, extension_of};
 use crate::index::store::{EntryId, Store};
@@ -48,7 +48,7 @@ pub fn evaluate_node(store: &Store, node: &Node) -> Vec<u32> {
 #[derive(Default)]
 struct Cache {
     text: HashMap<String, Option<regex::Regex>>,
-    regex: HashMap<(String, bool), Option<regex::bytes::Regex>>,
+    regex: HashMap<(String, bool, bool, bool, bool), Option<regex::bytes::Regex>>,
     children: Option<HashMap<u32, Vec<EntryId>>>,
 }
 
@@ -76,7 +76,13 @@ impl Cache {
 
     fn regex(&mut self, spec: &TextSpec) -> Option<regex::bytes::Regex> {
         self.regex
-            .entry((spec.text.clone(), spec.match_case))
+            .entry((
+                spec.text.clone(),
+                spec.match_case,
+                spec.dot_all,
+                spec.multi_line,
+                spec.ungreedy,
+            ))
             .or_insert_with(|| compile_regex(spec))
             .clone()
     }
@@ -164,10 +170,7 @@ fn matches(store: &Store, id: EntryId, node: &Node, cache: &mut Cache) -> bool {
 
 /// `ext:` as a regex over the folded extension (folders have none).
 fn ext_matches(store: &Store, id: EntryId, t: &ExtTest, cache: &mut Cache) -> bool {
-    let folding = Folding {
-        match_case: t.match_case,
-        match_diacritics: t.match_diacritics,
-    };
+    let folding = Folding::new(t.match_case, t.match_diacritics);
     let ext = if store.is_folder(id) {
         &[][..]
     } else {
@@ -176,10 +179,17 @@ fn ext_matches(store: &Store, id: EntryId, t: &ExtTest, cache: &mut Cache) -> bo
     let hay = fold_bytes(ext, folding);
     t.extensions.iter().any(|e| {
         let mut re = String::from(r"\A(?s:");
+        let mut literal = false;
         for c in e.chars() {
+            // An entity-made literal (`&ast:`): the next character as is.
+            if c == LITERAL_MARK {
+                literal = true;
+                continue;
+            }
+            let wild = t.wildcards && !std::mem::take(&mut literal);
             match c {
-                '*' if t.wildcards => re.push_str(".*"),
-                '?' if t.wildcards => re.push('.'),
+                '*' if wild => re.push_str(".*"),
+                '?' if wild => re.push('.'),
                 c => {
                     if let Some(f) = fold_char(c, folding) {
                         re.push_str(&regex::escape(f.encode_utf8(&mut [0; 4])));
@@ -327,13 +337,11 @@ fn hay_matches(target: &[u8], spec: &TextSpec, cache: &mut Cache) -> bool {
             None => hay_matches(target, &regex_fallback(spec), cache),
         };
     }
-    let folding = Folding {
-        match_case: spec.match_case,
-        match_diacritics: spec.match_diacritics,
-    };
+    let folding = spec.folding();
     let hay = fold_bytes(target, folding);
     let body = pattern_regex(spec, folding);
-    if !spec.whole_words {
+    let words = spec.words();
+    if !words.any() {
         let re = format!(
             "{}(?:{body}){}",
             if spec.anchor_start { r"\A" } else { "" },
@@ -356,31 +364,119 @@ fn hay_matches(target: &[u8], spec: &TextSpec, cache: &mut Cache) -> bool {
     };
     bounds.iter().any(|&s| {
         (!spec.anchor_start || s == 0)
-            && edge_ok(s)
+            && (!words.start || edge_ok(s))
             && bounds.iter().filter(|&&e| e >= s).any(|&e| {
-                (!spec.anchor_end || e == hay.len()) && edge_ok(e) && re.is_match(&hay[s..e])
+                (!spec.anchor_end || e == hay.len())
+                    && (!words.end || edge_ok(e))
+                    && re.is_match(&hay[s..e])
             })
     })
 }
 
-/// The term's text as a regex over folded text: `*` = `[^\\]*`, `**` = any
-/// characters, `?` = one character but `\`.
+/// The term's text as a regex over folded text: `*` = `[^\\]*` (with
+/// `star-all:` any characters), `**` = any characters, `?` = one character
+/// but `\`; in the extended set `#` = an ASCII digit and `[..]` a class of
+/// folded characters but `\`.
 fn pattern_regex(spec: &TextSpec, folding: Folding) -> String {
-    let mut out = String::new();
-    let mut chars = spec.text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if spec.wildcards && c == '*' {
-            let mut run = 1;
-            while chars.peek() == Some(&'*') {
-                chars.next();
-                run += 1;
-            }
-            out.push_str(if run == 1 { r"[^\\]*" } else { r"(?s:.*)" });
-        } else if spec.wildcards && c == '?' {
-            out.push_str(r"[^\\]");
-        } else if let Some(f) = fold_char(c, folding) {
+    let syntax = spec.syntax();
+    let lit = |c: char, out: &mut String| {
+        if let Some(f) = fold_char(c, folding) {
             out.push_str(&regex::escape(f.encode_utf8(&mut [0; 4])));
+        }
+    };
+    let mut out = String::new();
+    let chars: Vec<char> = spec.text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        match c {
+            LITERAL_MARK => {
+                if let Some(&n) = chars.get(i) {
+                    lit(n, &mut out);
+                    i += 1;
+                }
+            }
+            '*' if syntax.wildcards => {
+                let mut run = 1;
+                while chars.get(i) == Some(&'*') {
+                    i += 1;
+                    run += 1;
+                }
+                let any = run > 1 || syntax.star_all;
+                out.push_str(if any { r"(?s:.*)" } else { r"[^\\]*" });
+            }
+            '?' if syntax.wildcards => out.push_str(r"[^\\]"),
+            '#' if syntax.extended => out.push_str("[0-9]"),
+            '[' if syntax.extended => match class_regex(&chars[i..], folding) {
+                Some((re, used)) => {
+                    out.push_str(&re);
+                    i += used;
+                }
+                None => lit(c, &mut out),
+            },
+            _ => lit(c, &mut out),
         }
     }
     out
+}
+
+/// A `[...]` class (after the `[`) as a regex over folded text, written
+/// independently of the pattern compiler: members, `a-z` ranges (ends
+/// folded, swapped when reversed), `!` negates, `\` escapes, a leading `]`
+/// is a member. `None` without a closing `]` or when every member folds
+/// away. Returns the regex and the characters used.
+fn class_regex(chars: &[char], folding: Folding) -> Option<(String, usize)> {
+    let mut i = 0;
+    let negated = chars.first() == Some(&'!');
+    if negated {
+        i += 1;
+    }
+    let mut items: Vec<(char, char)> = Vec::new();
+    let mut pending: Option<char> = None;
+    loop {
+        let c = *chars.get(i)?;
+        i += 1;
+        let member = match c {
+            ']' if pending.is_some() || !items.is_empty() => break,
+            '\\' => {
+                let n = *chars.get(i)?;
+                i += 1;
+                n
+            }
+            '-' if pending.is_some() && chars.get(i).is_some_and(|&n| n != ']') => {
+                let lo = pending.take()?;
+                let mut hi = *chars.get(i)?;
+                i += 1;
+                if hi == '\\' {
+                    hi = *chars.get(i)?;
+                    i += 1;
+                }
+                if let (Some(a), Some(b)) = (fold_char(lo, folding), fold_char(hi, folding)) {
+                    items.push((a.min(b), a.max(b)));
+                }
+                continue;
+            }
+            c => c,
+        };
+        if let Some(p) = pending.replace(member)
+            && let Some(f) = fold_char(p, folding)
+        {
+            items.push((f, f));
+        }
+    }
+    if let Some(p) = pending
+        && let Some(f) = fold_char(p, folding)
+    {
+        items.push((f, f));
+    }
+    if items.is_empty() {
+        return None;
+    }
+    let mut re = String::from(if negated { "[^\\\\" } else { "[" });
+    for (a, b) in items {
+        re.push_str(&format!("\\x{{{:X}}}-\\x{{{:X}}}", a as u32, b as u32));
+    }
+    re.push_str(if negated { "]" } else { "&&[^\\\\]]" });
+    Some((re, i))
 }

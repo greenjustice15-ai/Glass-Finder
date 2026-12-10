@@ -50,6 +50,12 @@ const QUERIES: &[(&str, &str)] = &[
     ("Wildcard date", "dm:*-12-25"),
     ("`dmyear:` + term", "dmyear:2020 report"),
     ("`regex:`", "regex:^report.*\\.pdf$"),
+    ("`prefix:`", "prefix:rep"),
+    ("`nopunc:`", "nopunc:reportfinal"),
+    ("Extended wildcards", "wildcards:*[0-9]#.mp3"),
+    ("Entity", "report&sp:final"),
+    ("`audio:` macro", "audio:"),
+    ("`?no-reorder:`", "?no-reorder: report final pdf"),
 ];
 
 const COLUMNS: &[(&str, SortColumn)] = &[

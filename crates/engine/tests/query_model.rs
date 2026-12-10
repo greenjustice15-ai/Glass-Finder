@@ -77,6 +77,21 @@ const WILDCARDS: &[&str] = &[
     "c:\\**.txt",
     "*\\docs\\*",
     "*.*",
+    // M3.1d: the extended set (only with `wildcards:`), star-all, entities.
+    "wildcards:*#*",
+    "wildcards:[a-m]*",
+    "wildcards:*[!aeiou].?s",
+    "wildcards:[[]*",
+    "wildcards:\\[s]rc\\*",
+    "wildcards:d[!\\]*",
+    "star-all:c:\\*.txt",
+    "star-all:*src*",
+    "a&ast:*",
+    "*&quest:*",
+    "&#x2a:",
+    "rep&sp:",
+    "x&vert:y",
+    "&#46:js",
 ];
 
 const PATHS: &[&str] = &[
@@ -195,6 +210,13 @@ const FUNCTIONS: &[&str] = &[
     "dmmonth:abc",
     "dm:1/2/2015",
     "dm:3.4.10..5/2020",
+    "audio:",
+    "doc:",
+    "image:|video:",
+    "exe:",
+    "zip:rep",
+    "doc:report",
+    "ext:&ast:",
 ];
 
 const MODIFIERS: &[&str] = &[
@@ -214,6 +236,20 @@ const MODIFIERS: &[&str] = &[
     "^:",
     "$:",
     "\\:",
+    "prefix:",
+    "suffix:",
+    "no-prefix:",
+    "nopunc:",
+    "nows:",
+    "star-all:",
+    "wildcards:",
+    "no-highlight:",
+    "and-precedence:",
+    "or-precedence:",
+    "no-reorder:",
+    "utf8:",
+    "dotall:",
+    "ungreedy:",
 ];
 
 fn pick(list: &'static [&'static str]) -> impl Strategy<Value = String> {
@@ -265,8 +301,18 @@ fn query() -> impl Strategy<Value = String> {
 }
 
 fn options() -> impl Strategy<Value = SearchOptions> {
-    (any::<[bool; 7]>(), any::<bool>(), 0u8..7, 0u8..3).prop_map(|(b, and_first, day, order)| {
-        SearchOptions {
+    (
+        any::<[bool; 7]>(),
+        any::<[bool; 4]>(),
+        any::<bool>(),
+        0u8..7,
+        0u8..3,
+    )
+        .prop_map(|(b, w, and_first, day, order)| SearchOptions {
+            match_prefix: w[0],
+            match_suffix: w[1],
+            ignore_punctuation: w[2] && w[3],
+            ignore_whitespace: w[3] && !w[0],
             match_case: b[0],
             match_whole_word: b[1],
             match_path: b[2],
@@ -285,8 +331,7 @@ fn options() -> impl Strategy<Value = SearchOptions> {
                 1 => DateOrder::MonthDayYear,
                 _ => DateOrder::YearMonthDay,
             },
-        }
-    })
+        })
 }
 
 #[derive(Clone, Debug)]
@@ -354,7 +399,7 @@ fn any_text() -> impl Strategy<Value = String> {
         proptest::sample::select(
             &[
                 ' ', 'a', 'Z', '0', '<', '>', '|', '!', '"', '*', '?', ':', '\\', '^', '$', '#',
-                '.', '-', 'é', '\u{301}',
+                '.', '-', 'é', '\u{301}', '&', '[', ']', ';', 's', 'p', 'x',
             ][..],
         ),
         0..40,

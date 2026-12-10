@@ -14,12 +14,14 @@
 //! Name terms mark the name; path terms (`path:`, or text with `\`) are
 //! matched against the full path and marked in both columns. Ranges are in
 //! UTF-16 code units of the shown strings (what the UI slices), sorted and
-//! merged. Not yet: `no-highlight:` (HL-003) and the "highlight filename only"
-//! option (HL-002).
+//! merged. A term with `no-highlight:` (HL-003) marks nothing. With
+//! punctuation or white space ignored, a mark spans the source text from the
+//! first to the last character the match used. Not yet: the "highlight
+//! filename only" option (HL-002).
 
 use crate::query::Query;
 use crate::query::parse::{Node, TextSpec};
-use crate::query::text::{Folding, Pattern, Token, fold_char, word_edge_ok};
+use crate::query::text::{Folding, Token, Words, fold_char, word_edge_ok};
 
 /// A highlighted range: start and end in UTF-16 code units.
 pub type Range16 = [u32; 2];
@@ -33,7 +35,7 @@ enum Marker {
         folding: Folding,
         anchor_start: bool,
         anchor_end: bool,
-        whole_words: bool,
+        words: Words,
     },
     Regex(regex::bytes::Regex),
 }
@@ -111,6 +113,7 @@ impl Highlighter {
 
 fn collect(node: &Node, out: &mut Vec<Term>) {
     match node {
+        Node::Text(spec) if spec.no_highlight => {}
         Node::Text(spec) => out.push(term(spec)),
         Node::And(items) | Node::Or(items) => {
             for n in items {
@@ -145,18 +148,8 @@ fn term(spec: &TextSpec) -> Term {
     } else {
         spec.clone()
     };
-    let folding = Folding {
-        match_case: spec.match_case,
-        match_diacritics: spec.match_diacritics,
-    };
-    let pattern = Pattern::new(
-        &spec.text,
-        folding,
-        spec.wildcards,
-        spec.anchor_start,
-        spec.anchor_end,
-        spec.whole_words,
-    );
+    let folding = spec.folding();
+    let pattern = spec.pattern();
     let tokens = pattern.tokens();
     let first_lit = matches!(tokens.first(), Some(Token::Lit(_)));
     let last_lit = matches!(tokens.last(), Some(Token::Lit(_)));
@@ -174,7 +167,7 @@ fn term(spec: &TextSpec) -> Term {
             folding,
             anchor_start: spec.anchor_start && first_lit,
             anchor_end: spec.anchor_end && last_lit,
-            whole_words: spec.whole_words,
+            words: spec.words(),
         },
     }
 }
@@ -217,8 +210,8 @@ impl<'a> Shown<'a> {
                 folding,
                 anchor_start,
                 anchor_end,
-                whole_words,
-            } => self.pieces(pieces, *folding, *anchor_start, *anchor_end, *whole_words),
+                words,
+            } => self.pieces(pieces, *folding, *anchor_start, *anchor_end, *words),
         }
     }
 
@@ -228,7 +221,7 @@ impl<'a> Shown<'a> {
         folding: Folding,
         anchor_start: bool,
         anchor_end: bool,
-        whole_words: bool,
+        words: Words,
     ) -> Vec<Range16> {
         // Fold the text, remembering where each folded character came from.
         let mut folded: Vec<u8> = Vec::with_capacity(self.text.len());
@@ -242,13 +235,11 @@ impl<'a> Shown<'a> {
                 }
             }
         }
-        from.push(self.text.len());
-        // The source byte just after the folded character ending at `j`.
+        // The source byte just after the folded character ending at `j`
+        // (`j > 0`): characters folded away after it are not part of it.
         let end_of = |j: usize| -> usize {
-            if j >= folded.len() {
-                return self.text.len();
-            }
-            from[j]
+            let s = from[j - 1];
+            s + self.text[s..].chars().next().map_or(0, char::len_utf8)
         };
         let last = pieces.len().saturating_sub(1);
         let mut out = Vec::new();
@@ -257,7 +248,8 @@ impl<'a> Shown<'a> {
                 let q = p + piece.len();
                 if (anchor_start && k == 0 && p != 0)
                     || (anchor_end && k == last && q != folded.len())
-                    || (whole_words && !(word_edge_ok(&folded, p) && word_edge_ok(&folded, q)))
+                    || (words.start && !word_edge_ok(&folded, p))
+                    || (words.end && !word_edge_ok(&folded, q))
                     || (p < folded.len() && folded[p] & 0xC0 == 0x80)
                 {
                     continue;

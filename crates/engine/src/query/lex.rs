@@ -7,6 +7,7 @@
 //! of the query literal (SYN-016). Nothing here fails: text that does not form
 //! a known construct is literal text.
 
+use super::text::LITERAL_MARK;
 use super::value::DatePart;
 
 /// What a modifier changes. M3.1 adds the rest of PARITY section 1.5 here.
@@ -38,6 +39,33 @@ pub enum ModifierKind {
     ExclOperator,
     /// `metric:` (MOD-026, SIZE-003): size units are powers of 1000.
     Metric,
+    /// `prefix:` (MOD-008, OPT-005): a match starts at a word edge.
+    Prefix,
+    /// `suffix:` (MOD-009, OPT-006): a match ends at a word edge.
+    Suffix,
+    /// `ignore-punctuation:`, `nopunc:` (MOD-003, OPT-007).
+    IgnorePunctuation,
+    /// `ignore-whitespace:`, `nows:` (MOD-004, OPT-008).
+    IgnoreWhitespace,
+    /// `star-all:` (WC-008): `*` crosses `\`.
+    StarAll,
+    /// `highlight:`; spelled `no-highlight:` (MOD-030).
+    Highlight,
+    /// `dot-all:` (MOD-039): `.` in a regex matches a line break.
+    DotAll,
+    /// `multi-line:` (MOD-039): `^` and `$` match at line breaks.
+    MultiLine,
+    /// `ungreedy:` (MOD-039): quantifiers are lazy by default.
+    Ungreedy,
+    /// `and-precedence:` (MOD-035, SYN-009): AND binds tighter, as a global.
+    AndPrecedence,
+    /// `or-precedence:` (MOD-035, SYN-009): OR binds tighter, as a global.
+    OrPrecedence,
+    /// `reorder:`; spelled `no-reorder:` (MOD-036, SYN-011).
+    Reorder,
+    /// Accepted without an effect in Glass Finder (`global:`,
+    /// `no-fast-regex:`, 1.4 `ascii:`, `utf8:`; MOD-027, MOD-039, D-045).
+    Accepted,
 }
 
 /// A modifier as written: its kind and whether it enables (`case:`) or
@@ -56,21 +84,39 @@ const MODIFIERS: &[(&str, ModifierKind)] = &[
     ("$", ModifierKind::EndWith),
     ("\\", ModifierKind::Path),
     ("^", ModifierKind::StartWith),
+    ("andprecedence", ModifierKind::AndPrecedence),
+    ("ascii", ModifierKind::Accepted),
     ("case", ModifierKind::Case),
     ("diac", ModifierKind::Diacritics),
     ("diacritics", ModifierKind::Diacritics),
+    ("dotall", ModifierKind::DotAll),
     ("endwith", ModifierKind::EndWith),
     ("entire", ModifierKind::Whole),
+    ("fastregex", ModifierKind::Accepted),
     ("file", ModifierKind::File),
     ("fileonly", ModifierKind::File),
     ("files", ModifierKind::File),
     ("folder", ModifierKind::Folder),
     ("folderonly", ModifierKind::Folder),
     ("folders", ModifierKind::Folder),
+    ("global", ModifierKind::Accepted),
+    ("highlight", ModifierKind::Highlight),
+    ("ignorepunctuation", ModifierKind::IgnorePunctuation),
+    ("ignorewhitespace", ModifierKind::IgnoreWhitespace),
     ("metric", ModifierKind::Metric),
+    ("multiline", ModifierKind::MultiLine),
+    ("nopunc", ModifierKind::IgnorePunctuation),
+    ("nows", ModifierKind::IgnoreWhitespace),
+    ("orprecedence", ModifierKind::OrPrecedence),
     ("path", ModifierKind::Path),
+    ("prefix", ModifierKind::Prefix),
     ("regex", ModifierKind::Regex),
+    ("reorder", ModifierKind::Reorder),
+    ("starall", ModifierKind::StarAll),
     ("startwith", ModifierKind::StartWith),
+    ("suffix", ModifierKind::Suffix),
+    ("ungreedy", ModifierKind::Ungreedy),
+    ("utf8", ModifierKind::Accepted),
     ("wfn", ModifierKind::Whole),
     ("whole", ModifierKind::Whole),
     ("wholefilename", ModifierKind::Whole),
@@ -136,10 +182,30 @@ pub enum Function {
     /// `dmyear:`, `date-modified-year:` ... (FN-001 to FN-003, DATE-015):
     /// a part of a date.
     DatePart(DateColumn, DatePart),
+    /// A built-in macro (`audio:`, `zip:`, `doc:`, `exe:`, `image:`/`pic:`,
+    /// `video:`; FLT-002): files with the filter's extensions.
+    Macro(Macro),
     /// `file-id:`, `frn:` (FN-046).
     FileId,
     /// `parent-file-id:`, `parentfrn:` (FN-046).
     ParentFileId,
+}
+
+/// The built-in macros and the filters they stand for (FLT-001 to FLT-003).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Macro {
+    /// `audio:`.
+    Audio,
+    /// `zip:` (the Compressed filter).
+    Compressed,
+    /// `doc:`.
+    Document,
+    /// `exe:`.
+    Executable,
+    /// `image:`, 1.4 `pic:`.
+    Image,
+    /// `video:`.
+    Video,
 }
 
 /// The date column a date-part function reads.
@@ -171,6 +237,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("attr", Function::Attributes),
     ("attrib", Function::Attributes),
     ("attributes", Function::Attributes),
+    ("audio", Function::Macro(Macro::Audio)),
     ("child", Function::Child(Kinds::All)),
     ("childcount", Function::ChildCount(Kinds::All)),
     ("childfile", Function::Child(Kinds::Files)),
@@ -388,7 +455,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
         "dmyear",
         Function::DatePart(DateColumn::Modified, DatePart::Year),
     ),
+    ("doc", Function::Macro(Macro::Document)),
     ("empty", Function::Empty),
+    ("exe", Function::Macro(Macro::Executable)),
     ("ext", Function::Ext),
     ("extension", Function::Extension),
     ("fileid", Function::FileId),
@@ -396,6 +465,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("fullpath", Function::FullPath),
     ("fullpathlen", Function::PathLength),
     ("fullpathlength", Function::PathLength),
+    ("image", Function::Macro(Macro::Image)),
     ("len", Function::NameLength),
     ("loc", Function::Location),
     ("location", Function::Location),
@@ -408,12 +478,15 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("parentfrn", Function::ParentFileId),
     ("parentname", Function::ParentName),
     ("parents", Function::Depth),
+    ("pic", Function::Macro(Macro::Image)),
     ("root", Function::Root),
     ("sibling", Function::Sibling(Kinds::All)),
     ("siblingfile", Function::Sibling(Kinds::Files)),
     ("siblingfolder", Function::Sibling(Kinds::Folders)),
     ("size", Function::Size),
     ("stem", Function::Stem),
+    ("video", Function::Macro(Macro::Video)),
+    ("zip", Function::Macro(Macro::Compressed)),
 ];
 
 /// Looks up a function name as written (before the `:`). Unknown names give
@@ -693,10 +766,61 @@ pub fn scan_text(cur: &mut Cursor, mode: TextMode) -> TermText {
                 break;
             }
         }
+        if c == '&'
+            && let Some((replacement, len)) = scan_entity(cur)
+        {
+            text.push_str(&replacement);
+            cur.set_pos(cur.pos() + len);
+            continue;
+        }
         text.push(c);
         cur.bump();
     }
     TermText { text, quoted }
+}
+
+/// An entity at the cursor (SYN-014): `&sp:` ` `, `&vert:` `|`, `&excl:` `!`,
+/// `&lt:` `<`, `&gt:` `>`, `&quot:` `"`, `&quest:` `?`, `&ast:` `*`,
+/// `&#n:` and `&#xn:` (a code point). The characters are literal: never an
+/// operator, and `?`, `*`, `#`, `[`, `]` never a wildcard ([`LITERAL_MARK`]). Names
+/// ignore case (D-045). Returns the text and the entity's length.
+pub fn scan_entity(cur: &Cursor) -> Option<(String, usize)> {
+    let mut name = String::new();
+    let mut i = 1;
+    loop {
+        let c = cur.peek_at(i)?;
+        i += 1;
+        if c == ':' {
+            break;
+        }
+        if name.len() >= 12 || !(c.is_ascii_alphanumeric() || c == '#') {
+            return None;
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    let marked = |c: char| format!("{LITERAL_MARK}{c}");
+    let text = match name.as_str() {
+        "sp" => " ".to_owned(),
+        "vert" => "|".to_owned(),
+        "excl" => "!".to_owned(),
+        "lt" => "<".to_owned(),
+        "gt" => ">".to_owned(),
+        "quot" => "\"".to_owned(),
+        "quest" => marked('?'),
+        "ast" => marked('*'),
+        n => {
+            let code = n.strip_prefix('#')?;
+            let v = match code.strip_prefix('x') {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => code.parse().ok()?,
+            };
+            match char::from_u32(v).filter(|&c| c != LITERAL_MARK)? {
+                c @ ('*' | '?' | '#' | '[' | ']') => marked(c),
+                c => c.to_string(),
+            }
+        }
+    };
+    Some((text, i))
 }
 
 #[cfg(test)]
@@ -824,5 +948,74 @@ mod tests {
         assert!(Cursor::new("OR").at_word("OR"));
         assert!(!Cursor::new("ORANGE").at_word("OR"));
         assert!(!Cursor::new("and").at_word("AND"));
+    }
+
+    #[test]
+    fn m31d_modifiers() {
+        use ModifierKind as K;
+        let cases = [
+            ("prefix", K::Prefix, true),
+            ("no-suffix", K::Suffix, false),
+            ("nopunc", K::IgnorePunctuation, true),
+            ("no-ignore-punctuation", K::IgnorePunctuation, false),
+            ("Ignore-WhiteSpace", K::IgnoreWhitespace, true),
+            ("nows", K::IgnoreWhitespace, true),
+            ("star-all", K::StarAll, true),
+            ("no-highlight", K::Highlight, false),
+            ("dot-all", K::DotAll, true),
+            ("multiline", K::MultiLine, true),
+            ("ungreedy", K::Ungreedy, true),
+            ("and-precedence", K::AndPrecedence, true),
+            ("or-precedence", K::OrPrecedence, true),
+            ("no-reorder", K::Reorder, false),
+            ("noascii", K::Accepted, false),
+            ("utf8", K::Accepted, true),
+            ("no-fast-regex", K::Accepted, false),
+            ("global", K::Accepted, true),
+        ];
+        for (name, kind, on) in cases {
+            assert_eq!(lookup_modifier(name), m(kind, on), "{name}");
+        }
+        assert_eq!(lookup_function("pic"), Some(Function::Macro(Macro::Image)));
+        assert_eq!(
+            lookup_function("ZIP"),
+            Some(Function::Macro(Macro::Compressed))
+        );
+    }
+
+    #[test]
+    fn entities() {
+        // SYN-014
+        let e = |s: &str| scan_entity(&Cursor::new(s));
+        assert_eq!(e("&sp:x"), Some((" ".into(), 4)));
+        assert_eq!(e("&VERT:"), Some(("|".into(), 6)));
+        assert_eq!(e("&excl:"), Some(("!".into(), 6)));
+        assert_eq!(e("&lt:"), Some(("<".into(), 4)));
+        assert_eq!(e("&gt:"), Some((">".into(), 4)));
+        assert_eq!(e("&quot:"), Some(("\"".into(), 6)));
+        assert_eq!(e("&quest:"), Some(("\0?".into(), 7)));
+        assert_eq!(e("&ast:"), Some(("\0*".into(), 5)));
+        assert_eq!(e("&#65:"), Some(("A".into(), 5)));
+        assert_eq!(e("&#x263A:"), Some(("\u{263A}".into(), 8)));
+        assert_eq!(e("&#X41:"), Some(("A".into(), 6)));
+        assert_eq!(e("&#x5b:"), Some(("\0[".into(), 6)));
+        assert_eq!(e("&#0:"), None);
+        assert_eq!(e("&#xD800:"), None);
+        assert_eq!(e("&#99999999999:"), None);
+        assert_eq!(e("&nope:"), None);
+        assert_eq!(e("&sp"), None);
+        assert_eq!(e("&s p:"), None);
+        // Entities make operators literal.
+        let mut c = Cursor::new("a&vert:b&sp:c d");
+        let t = scan_text(
+            &mut c,
+            TextMode {
+                regex: false,
+                in_group: false,
+                groups_allowed: true,
+            },
+        );
+        assert_eq!(t.text, "a|b c");
+        assert_eq!(c.peek(), Some(' '));
     }
 }

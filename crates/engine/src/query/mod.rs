@@ -69,7 +69,14 @@ impl Query {
     }
 
     fn from_parts(text: &str, options: &SearchOptions, ast: Ast, node: Node) -> Self {
-        let plan = plan::build(&node);
+        // `?no-reorder:` (SYN-011, MOD-036): the last one wins.
+        let reorder = ast
+            .globals
+            .iter()
+            .rev()
+            .find(|m| m.kind == lex::ModifierKind::Reorder)
+            .is_none_or(|m| m.on);
+        let plan = plan::build(&node, reorder);
         Self {
             text: text.to_owned(),
             options: *options,
@@ -191,5 +198,7 @@ impl Searcher {
 
 #[cfg(test)]
 mod function_tests;
+#[cfg(test)]
+mod modifier_tests;
 #[cfg(test)]
 mod tests;

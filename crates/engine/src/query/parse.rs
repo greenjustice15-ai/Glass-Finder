@@ -26,8 +26,11 @@
 //! applies the options and the inherited modifiers, gives every term its
 //! final settings and reads function values ([`super::value`]).
 
-use super::lex::{self, Cursor, DateColumn, Function, Kinds, Modifier, ModifierKind, TextMode};
+use super::lex::{
+    self, Cursor, DateColumn, Function, Kinds, Macro, Modifier, ModifierKind, TextMode,
+};
 use super::options::{Precedence, SearchOptions};
+use super::text::{self, Folding, Pattern, Syntax, Words};
 use super::value::{
     self, AttrTest, Bounds, DateContext, DatePart, ExtTest, ValueSet, parse_attributes, parse_date,
     parse_number, parse_part, parse_size_with, wildcard_date,
@@ -98,9 +101,28 @@ pub struct FunctionTerm {
 
 /// Parses search text. Never fails.
 pub fn parse(text: &str, options: &SearchOptions) -> Ast {
+    let ast = parse_with(text, options, options.precedence);
+    // `?and-precedence:` / `?or-precedence:` (SYN-009) anywhere in the text
+    // set the precedence for the whole query: the last one wins.
+    let wanted = ast.globals.iter().rev().find_map(|m| match (m.kind, m.on) {
+        (ModifierKind::AndPrecedence, true) | (ModifierKind::OrPrecedence, false) => {
+            Some(Precedence::AndFirst)
+        }
+        (ModifierKind::OrPrecedence, true) | (ModifierKind::AndPrecedence, false) => {
+            Some(Precedence::OrFirst)
+        }
+        _ => None,
+    });
+    match wanted {
+        Some(p) if p != options.precedence => parse_with(text, options, p),
+        _ => ast,
+    }
+}
+
+fn parse_with(text: &str, options: &SearchOptions, precedence: Precedence) -> Ast {
     let mut p = Parser {
         cur: Cursor::new(text),
-        precedence: options.precedence,
+        precedence,
         literal_ops: options.allow_literal_operators,
         globals: Vec::new(),
         global_regex: None,
@@ -550,7 +572,7 @@ pub enum Node {
 }
 
 /// A term with its settings resolved from the options and modifiers.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextSpec {
     /// The text (not folded).
     pub text: String,
@@ -570,16 +592,76 @@ pub struct TextSpec {
     pub wildcards: bool,
     /// Match the full path instead of the name.
     pub path: bool,
+    /// A match starts at a word edge (`prefix:`, OPT-005).
+    pub prefix: bool,
+    /// A match ends at a word edge (`suffix:`, OPT-006).
+    pub suffix: bool,
+    /// Punctuation is ignored (`ignore-punctuation:`, OPT-007).
+    pub ignore_punctuation: bool,
+    /// White space is ignored (`ignore-whitespace:`, OPT-008).
+    pub ignore_whitespace: bool,
+    /// The extended wildcard set (`#`, `[...]`, `\` escapes; an explicit
+    /// `wildcards:`, WC-006).
+    pub extended_wildcards: bool,
+    /// `*` crosses `\` (`star-all:`, WC-008).
+    pub star_all: bool,
+    /// Regex: `.` matches a line break (`dot-all:`).
+    pub dot_all: bool,
+    /// Regex: `^` and `$` match at line breaks (`multi-line:`).
+    pub multi_line: bool,
+    /// Regex: quantifiers are lazy (`ungreedy:`).
+    pub ungreedy: bool,
+    /// The term is not highlighted in results (`no-highlight:`, MOD-030).
+    pub no_highlight: bool,
 }
 
 impl TextSpec {
-    /// A plain substring term: no regex, wildcards, anchors or whole words.
+    /// A plain substring term: no regex, wildcards, anchors or word rules.
     pub fn is_plain_substring(&self) -> bool {
         !self.regex
             && !self.wildcards
             && !self.anchor_start
             && !self.anchor_end
-            && !self.whole_words
+            && !self.words().any()
+    }
+
+    /// The folding the term compares with.
+    pub fn folding(&self) -> Folding {
+        Folding {
+            match_case: self.match_case,
+            match_diacritics: self.match_diacritics,
+            ignore_punctuation: self.ignore_punctuation,
+            ignore_whitespace: self.ignore_whitespace,
+        }
+    }
+
+    /// The word-edge rules: whole words, `prefix:` and `suffix:`.
+    pub fn words(&self) -> Words {
+        Words {
+            start: self.whole_words || self.prefix,
+            end: self.whole_words || self.suffix,
+        }
+    }
+
+    /// How the text is read.
+    pub fn syntax(&self) -> Syntax {
+        Syntax {
+            wildcards: self.wildcards,
+            extended: self.wildcards && self.extended_wildcards,
+            star_all: self.star_all,
+        }
+    }
+
+    /// The compiled pattern (for a text term, not a regex).
+    pub fn pattern(&self) -> Pattern {
+        Pattern::compile(
+            &self.text,
+            self.folding(),
+            self.syntax(),
+            self.anchor_start,
+            self.anchor_end,
+            self.words(),
+        )
     }
 }
 
@@ -596,6 +678,15 @@ struct Settings {
     regex: Option<bool>,
     wildcards: Option<bool>,
     metric: Option<bool>,
+    prefix: Option<bool>,
+    suffix: Option<bool>,
+    punctuation: Option<bool>,
+    whitespace: Option<bool>,
+    star_all: Option<bool>,
+    highlight: Option<bool>,
+    dot_all: Option<bool>,
+    multi_line: Option<bool>,
+    ungreedy: Option<bool>,
 }
 
 impl Settings {
@@ -611,10 +702,33 @@ impl Settings {
             ModifierKind::Regex => &mut self.regex,
             ModifierKind::Wildcards => &mut self.wildcards,
             ModifierKind::Metric => &mut self.metric,
-            // Filters are applied where they are written; `!` is lexing only.
-            ModifierKind::File | ModifierKind::Folder | ModifierKind::ExclOperator => return,
+            ModifierKind::Prefix => &mut self.prefix,
+            ModifierKind::Suffix => &mut self.suffix,
+            ModifierKind::IgnorePunctuation => &mut self.punctuation,
+            ModifierKind::IgnoreWhitespace => &mut self.whitespace,
+            ModifierKind::StarAll => &mut self.star_all,
+            ModifierKind::Highlight => &mut self.highlight,
+            ModifierKind::DotAll => &mut self.dot_all,
+            ModifierKind::MultiLine => &mut self.multi_line,
+            ModifierKind::Ungreedy => &mut self.ungreedy,
+            // Filters are applied where they are written; `!` is lexing
+            // only; precedence and reordering are read from the globals
+            // (`parse`, `Query`).
+            ModifierKind::File
+            | ModifierKind::Folder
+            | ModifierKind::ExclOperator
+            | ModifierKind::AndPrecedence
+            | ModifierKind::OrPrecedence
+            | ModifierKind::Reorder
+            | ModifierKind::Accepted => return,
         };
         *slot = Some(m.on);
+    }
+
+    /// The text has a wildcard: the extended set counts with an explicit
+    /// `wildcards:` (WC-006).
+    fn has_wildcards(&self, text: &str) -> bool {
+        text::has_wildcards(text, self.wildcards == Some(true))
     }
 
     fn with(mut self, mods: &[Modifier]) -> Self {
@@ -760,6 +874,13 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
         Function::Extension => {
             Node::Extension(ExtTest::single(&f.value, wildcards, case, diacritics))
         }
+        Function::Macro(m) => {
+            let filter = Node::Extension(ExtTest::list(macro_extensions(m), false, false, false));
+            match resolve_term(&f.value, s, o) {
+                Node::All => filter,
+                term => Node::And(vec![filter, term]),
+            }
+        }
         Function::Name => text_node(&f.value, s, o, Some(false)),
         Function::FullPath => text_node(&f.value, s, o, Some(true)),
         Function::Stem => {
@@ -880,6 +1001,29 @@ fn of_kind(k: Kinds, inner: Node) -> Node {
     }
 }
 
+/// The extensions of a built-in macro: the default filters of 1.5.0.1424b,
+/// verbatim (FLT-003).
+fn macro_extensions(m: Macro) -> &'static str {
+    match m {
+        Macro::Audio => {
+            "aac;ac3;adt;adts;aif;aifc;aiff;amr;ape;au;cda;dts;ec3;fla;flac;lpcm;m1a;m2a;m3u;m3u8;m4a;m4b;m4p;mid;midi;mka;mp2;mp3;mpa;mpc;oga;ogg;opus;ra;rmi;snd;wav;wax;weba;wma"
+        }
+        Macro::Compressed => {
+            "7z;ace;arj;bz2;cab;gz;gzip;jar;r00;r01;r02;r03;r04;r05;r06;r07;r08;r09;r10;r11;r12;r13;r14;r15;r16;r17;r18;r19;r20;r21;r22;r23;r24;r25;r26;r27;r28;r29;rar;tar;tgz;z;zip"
+        }
+        Macro::Document => {
+            "asm;c;cc;chm;cpp;cs;css;csv;cxx;doc;docm;docx;dot;dotm;dotx;efu;epub;h;hpp;htm;html;hxx;ini;java;js;json;lua;md;mht;mhtml;mobi;odp;ods;odt;ofd;pdf;php;pl;potm;potx;ppam;pps;ppsm;ppsx;ppt;pptm;pptx;ps1xml;pssc;pub;py;rtf;sldm;sldx;sql;tsv;txt;vb;vsd;wpd;wps;wri;xlam;xls;xlsb;xlsm;xlsx;xltm;xltx;xml;xsl"
+        }
+        Macro::Executable => "bat;cmd;exe;msi;msp;msu;ps1;scr;vbs",
+        Macro::Image => {
+            "ani;apng;avif;avifs;bmp;bpg;cur;dds;gif;heic;heics;heif;heifs;hif;ico;jfi;jfif;jif;jpe;jpeg;jpg;jxl;jxr;pcx;png;psb;psd;svg;tga;tif;tiff;wdp;webp;wmf"
+        }
+        Macro::Video => {
+            "3g2;3gp;3gp2;3gpp;amv;asf;asx;avi;bdmv;bik;d2v;divx;drc;dsa;dsm;dss;dsv;evo;f4v;flc;fli;flic;flv;hdmov;ifo;ivf;m1v;m2p;m2t;m2ts;m2v;m4v;mkv;mod;mov;mp2v;mp4;mp4v;mpe;mpeg;mpg;mpls;mpv2;mpv4;mts;ogm;ogv;ogx;pss;pva;qt;ram;ratdvd;rm;rmm;rmvb;roq;rpm;smil;smk;swf;tod;tp;tpr;ts;tts;uvu;vob;vp6;webm;wm;wmp;wmv;wmx;wvx"
+        }
+    }
+}
+
 /// A path value without its trailing `\` (`C:\` is the root `C:`).
 fn path_value(v: &str) -> String {
     v.strip_suffix('\\').unwrap_or(v).to_owned()
@@ -894,6 +1038,8 @@ fn exact(text: &str, s: &Settings, o: &SearchOptions, path: bool) -> Node {
     let spec = text_spec(text, s, o, Some(path));
     Node::Text(TextSpec {
         whole_words: false,
+        prefix: false,
+        suffix: false,
         anchor_start: true,
         anchor_end: true,
         ..spec
@@ -915,7 +1061,7 @@ fn resolve_term(text: &str, s: &Settings, o: &SearchOptions) -> Node {
         return Node::All;
     }
     let regex = s.regex.unwrap_or(false);
-    let wildcards = !regex && s.wildcards.unwrap_or(o.wildcards) && text.contains(['*', '?']);
+    let wildcards = !regex && s.wildcards.unwrap_or(o.wildcards) && s.has_wildcards(text);
     if !regex && !wildcards {
         let b = text.as_bytes();
         if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
@@ -929,7 +1075,7 @@ fn resolve_term(text: &str, s: &Settings, o: &SearchOptions) -> Node {
 /// a `\` in the text decide).
 fn text_spec(text: &str, s: &Settings, o: &SearchOptions, path: Option<bool>) -> TextSpec {
     let regex = s.regex.unwrap_or(false);
-    let wildcards = !regex && s.wildcards.unwrap_or(o.wildcards) && text.contains(['*', '?']);
+    let wildcards = !regex && s.wildcards.unwrap_or(o.wildcards) && s.has_wildcards(text);
     let has_backslash = if regex {
         text.contains("\\\\")
     } else {
@@ -947,6 +1093,16 @@ fn text_spec(text: &str, s: &Settings, o: &SearchOptions, path: Option<bool>) ->
         anchor_end: whole || s.end.unwrap_or(false) || wildcard_whole,
         wildcards,
         path: path.unwrap_or_else(|| s.path.unwrap_or(o.match_path || has_backslash)),
+        prefix: s.prefix.unwrap_or(o.match_prefix),
+        suffix: s.suffix.unwrap_or(o.match_suffix),
+        ignore_punctuation: s.punctuation.unwrap_or(o.ignore_punctuation),
+        ignore_whitespace: s.whitespace.unwrap_or(o.ignore_whitespace),
+        extended_wildcards: s.wildcards == Some(true),
+        star_all: s.star_all.unwrap_or(false),
+        dot_all: s.dot_all.unwrap_or(false),
+        multi_line: s.multi_line.unwrap_or(false),
+        ungreedy: s.ungreedy.unwrap_or(false),
+        no_highlight: s.highlight == Some(false),
     }
 }
 

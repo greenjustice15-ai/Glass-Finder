@@ -319,14 +319,7 @@ fn r_with(text: &str, o: &SearchOptions) -> Node {
 fn spec(text: &str) -> TextSpec {
     TextSpec {
         text: text.into(),
-        regex: false,
-        match_case: false,
-        match_diacritics: false,
-        whole_words: false,
-        anchor_start: false,
-        anchor_end: false,
-        wildcards: false,
-        path: false,
+        ..TextSpec::default()
     }
 }
 
