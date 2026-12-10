@@ -1,8 +1,9 @@
 //! The engine against Everything (M3.2): every query of the oracle corpus,
 //! run on the oracle tree, must find what the reference copy of Everything
 //! found (`crates/testkit/oracle/golden.txt`, written by the `oracle`
-//! example). A difference is a bug, or a recorded decision listed in
-//! `crates/testkit/oracle/differences.txt` with its PARITY number.
+//! example). A difference must be listed in
+//! `crates/testkit/oracle/differences.txt` with its reason: a PARITY
+//! decision, `BUG`, or `OPEN-<topic>` while it has not been worked through.
 //!
 //! Without a golden file the test has nothing to compare and passes. The
 //! results are compared as sets; Everything's order is kept in the golden

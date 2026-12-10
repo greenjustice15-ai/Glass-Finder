@@ -48,7 +48,9 @@ mod windows {
 
     const INSTANCE: &str = "gf-oracle";
 
-    /// Settings of the oracle instance: no volumes, no updates, no history.
+    /// Settings of the oracle instance: no volumes, no updates, no history;
+    /// size, dates and attributes indexed (the defaults leave out date
+    /// created and attributes, which the EFU file list has).
     const INI: &str = "[Everything]\r\n\
         auto_include_fixed_volumes=0\r\n\
         auto_include_removable_volumes=0\r\n\
@@ -64,7 +66,11 @@ mod windows {
         run_history_enabled=0\r\n\
         filelist_monitor_changes=0\r\n\
         db_auto_save_on_close=0\r\n\
-        run_as_admin=0\r\n";
+        run_as_admin=0\r\n\
+        index_size=1\r\n\
+        index_date_modified=1\r\n\
+        index_date_created=1\r\n\
+        index_attributes=1\r\n";
 
     struct Args {
         everything: PathBuf,

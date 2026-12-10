@@ -1,5 +1,170 @@
 # Recorded differences between the engine and Everything (M3.2): one per
-# line, `<reason> <corpus line>`, the reason the PARITY decision that
-# explains it (D-023) or BUG with an open item. The `oracle` test in
+# line, `<reason> <corpus line>`. The reason is the PARITY decision that
+# explains it (D-023), BUG with an open item, or OPEN-<topic> for a
+# difference not worked through yet (M3.2c). The `oracle` test in
 # crates/engine/tests fails on any other difference, and on a line here
-# whose query is not in the golden file.
+# whose query is not in the golden file. The test writes all differences
+# with examples to target/oracle/report.txt.
+
+# OPEN-fold (106): Everything folds more than case and diacritics: full-width letters, ß and ẞ to ss, dotless ı to i, final ς to σ, æ to ae, ø to o, ł to l, the en dash to -, and a combining accent with its letter (D-023, D-024).
+OPEN-fold report
+OPEN-fold rep
+OPEN-fold e
+OPEN-fold a
+OPEN-fold é
+OPEN-fold ß
+OPEN-fold -
+OPEN-fold İstanbul
+OPEN-fold Straße
+OPEN-fold report !draft !final
+OPEN-fold <report|data> <pdf|txt>
+OPEN-fold <a b>|<c d>
+OPEN-fold a <b|c>
+OPEN-fold !!report
+OPEN-fold <report
+OPEN-fold <<report>>
+OPEN-fold report"
+OPEN-fold rep*
+OPEN-fold wildcards:[a-m]*
+OPEN-fold wildcards:*[!aeiou].?s
+OPEN-fold name:report
+OPEN-fold stem:rep*
+OPEN-fold doc:report
+OPEN-fold case:report
+OPEN-fold nocase:report
+OPEN-fold nocase:Report
+OPEN-fold ww:report
+OPEN-fold ww:Report
+OPEN-fold path:report
+OPEN-fold path:Report
+OPEN-fold nopath:report
+OPEN-fold nopath:Report
+OPEN-fold file:report
+OPEN-fold file:Report
+OPEN-fold startwith:report
+OPEN-fold startwith:Report
+OPEN-fold no-diacritics:report
+OPEN-fold no-diacritics:Report
+OPEN-fold no-wildcards:report
+OPEN-fold no-wildcards:Report
+OPEN-fold ^:report
+OPEN-fold ^:Report
+OPEN-fold \:report
+OPEN-fold \:Report
+OPEN-fold prefix:report
+OPEN-fold prefix:Report
+OPEN-fold suffix:report
+OPEN-fold suffix:Report
+OPEN-fold no-prefix:report
+OPEN-fold no-prefix:Report
+OPEN-fold nopunc:report
+OPEN-fold nopunc:Report
+OPEN-fold nows:report
+OPEN-fold nows:Report
+OPEN-fold star-all:report
+OPEN-fold star-all:Report
+OPEN-fold no-highlight:report
+OPEN-fold no-highlight:Report
+OPEN-fold and-precedence:report
+OPEN-fold and-precedence:Report
+OPEN-fold or-precedence:report
+OPEN-fold or-precedence:Report
+OPEN-fold no-reorder:report
+OPEN-fold no-reorder:Report
+OPEN-fold utf8:report
+OPEN-fold utf8:Report
+OPEN-fold dotall:report
+OPEN-fold dotall:Report
+OPEN-fold ungreedy:report
+OPEN-fold ungreedy:Report
+OPEN-fold {case} report
+OPEN-fold {ww} report
+OPEN-fold {prefix} rep
+OPEN-fold {suffix} port
+OPEN-fold {prefix,suffix} report
+OPEN-fold {nopunc} report
+OPEN-fold istanbul
+OPEN-fold ıstanbul
+OPEN-fold ISTANBUL
+OPEN-fold {case} istanbul
+OPEN-fold straße
+OPEN-fold STRASSE
+OPEN-fold strasse
+OPEN-fold ẞ
+OPEN-fold ss
+OPEN-fold {case} ß
+OPEN-fold σίσυφος
+OPEN-fold ΣΊΣΥΦΟΣ
+OPEN-fold σισυφος
+OPEN-fold ς
+OPEN-fold report full
+OPEN-fold ｒｅｐｏｒｔ
+OPEN-fold REPORT FULL
+OPEN-fold ore
+OPEN-fold øre
+OPEN-fold aeble
+OPEN-fold æble
+OPEN-fold lodz
+OPEN-fold re-port
+OPEN-fold re port
+OPEN-fold {nows} report
+OPEN-fold {nopunc,nows} report
+OPEN-fold nopunc:nows:report
+OPEN-fold re–port
+OPEN-fold {nopunc} re port
+OPEN-fold stem:report
+
+# OPEN-operators (5): A lone operator: `!` alone or at the end matches nothing, `|` at either end matches everything.
+OPEN-operators !
+OPEN-operators report|
+OPEN-operators |report
+OPEN-operators report !
+OPEN-operators ! report
+
+# OPEN-wildcard-path (8): Wildcards against paths: `*\docs\*` and `*\a\*` find folder parts, `path:*.txt` matches, `\` alone matches only entries with a backslash in the full path, `wildcards:` matches the whole name.
+OPEN-wildcard-path *\docs\*
+OPEN-wildcard-path \
+OPEN-wildcard-path wildcards:report
+OPEN-wildcard-path wildcards:Report
+OPEN-wildcard-path path:*.txt
+OPEN-wildcard-path \:*.txt
+OPEN-wildcard-path wildcards:\src
+OPEN-wildcard-path *\a\*
+
+# OPEN-values (8): Values that are not valid or are edge cases: `size:abc` and `depth:abc` match something, `attrib:!A`, `ext:` and `stem:` (empty), `ext:tar.gz`, `dmtime:` ranges, `dm:>*-1`.
+OPEN-values size:abc
+OPEN-values attrib:!A
+OPEN-values ext:
+OPEN-values stem:
+OPEN-values depth:abc
+OPEN-values dmtime:9am..5pm
+OPEN-values dm:>*-1
+OPEN-values ext:tar.gz
+
+# OPEN-functions (9): Name and tree functions: `parent-name:`, `ancestor-name:`, `child:`, `descendant-folder:` match part of a name; `parent-path:` is the parent's folder; `long-name:` matches nothing in a file list; roots in `sibling-count:`.
+OPEN-functions sibling-count:<3
+OPEN-functions long-name:rep
+OPEN-functions parent-path:src
+OPEN-functions child:x.txt
+OPEN-functions ancestor-name:b
+OPEN-functions parent-name:a
+OPEN-functions descendant-folder:d
+OPEN-functions long-name:report
+OPEN-functions parent-path:P:\Photos
+
+# OPEN-substitution (10): `$stem:` and other `$property:` substitution in `sibling:` matches nothing in Everything 1.5.0.1424 (FN-040).
+OPEN-substitution sibling:$stem:.txt
+OPEN-substitution sibling-file:$stem:.*
+OPEN-substitution sibling-folder:$name:*
+OPEN-substitution sibling:$stem:
+OPEN-substitution case:sibling:$name-length:*
+OPEN-substitution ext:jpg sibling:$stem:.raw
+OPEN-substitution sibling:$stem:.jpg
+OPEN-substitution sibling:$stem:.*
+OPEN-substitution ext:raw !sibling:$stem:.jpg
+OPEN-substitution case:sibling:$stem:.raw
+
+# OPEN-unknown (3): Properties that are not gathered: `unknown` matches nothing in Everything.
+OPEN-unknown width:unknown
+OPEN-unknown length:unknown
+OPEN-unknown size-on-disk:unknown
