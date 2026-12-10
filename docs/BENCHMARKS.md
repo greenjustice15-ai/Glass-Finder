@@ -116,6 +116,11 @@ Release build, 12 threads, 100 timed runs per row after 3 warm-up runs; p50 / p9
 | Entity (M3.1d, battery) | `report&sp:final` | 13 | 3.9 / 4.1 / 4.3 ms |
 | `audio:` macro (M3.1d, battery) | `audio:` | 35 674 | 10.8 / 11.3 / 11.6 ms |
 | `?no-reorder:` (M3.1d, battery) | `?no-reorder: report final pdf` | 2 | 4.5 / 4.8 / 4.9 ms |
+| Property not gathered (M3.1e, battery) | `width:>1000` | 0 | 0.3 / 0.3 / 0.3 ms |
+| `sibling-count:` (M3.1e, battery) | `sibling-count:<3` | 33 687 | 8.9 / 9.5 / 10.7 ms |
+| UTF-8 path length (M3.1e, battery) | `path-and-name-length-in-utf-8-bytes:>100` | 713 828 | 8.8 / 9.8 / 11.1 ms |
+| `sibling:$stem:` (M3.1e, battery) | `ext:jpg sibling:$stem:.raw` | 1 | 31.2 / 32.3 / 32.9 ms |
+| `sibling:$stem:` wildcards (M3.1e, battery) | `sibling:$stem:.*` | 18 605 | 253.7 / 272.1 / 290.5 ms |
 | Refinement | `repo` → `repor` | | 0.9 / 0.9 / 1.0 ms |
 
 The four M3.1a rows were measured after the others (same machine, mains power, `--runs=30`, 2026-12-09); the 1M and 5M sections do not have them yet. The first `ext:` run, before the ASCII byte comparison, took 12.2 ms p50.
@@ -125,6 +130,8 @@ The five M3.1b rows come from a later run the same day (mains power, 100 runs pe
 The four M3.1c rows were measured on battery power (the laptop was unplugged), 100 runs per row; the other rows of that run were within about 0.5 ms of the table. Measure them again on mains power before comparing. Earlier versions in the same conditions: 14 to 17 ms with a zone lookup per entry (`jiff` `to_offset`, 128-bit arithmetic), 9 to 11 ms with the offset table and a binary search; `dmyear:2020 report` took 18.3 ms while the date part ran before the name scan.
 
 The six M3.1d rows come from a run on 2026-12-10, again on battery power, 100 runs per row; the other rows of that run were within about 1 ms of the table. `nopunc:` cannot search the raw names for its literal (punctuation may split it), so it scans for the literal's rarest byte and checks that an ASCII name holds every byte of the literal before folding it: 52.6 ms p50 when every name was folded, 31.7 ms with an ASCII byte loop for the fold, 18.6 ms with the byte checks. `audio:` (41 extensions) took 14.5 ms while the extensions were compared one by one; a binary search brought it to 10.8 ms. Measure the M3.1c and M3.1d rows again on mains power before comparing.
+
+The five M3.1e rows come from a run on 2026-12-10, on battery power, 100 runs per row; the other rows of that run were within about 0.5 ms of the table. A property that is not gathered resolves to nothing when the query is parsed. `sibling:$stem:.raw` took 242 ms as a pass over the whole store with the standard hasher, 58 ms once the pass only built the table and the term became a per-entry test on what the other terms leave (the JPEGs), and 31 ms with only the names ending in the template's literal tail (`.raw`) in the table. With wildcards in the template every name goes into a table sorted by folder and folded name, and each entry looks up the siblings that start with its expansion's literal prefix; `sibling:$stem:.*` alone expands all 2 million entries, hence 254 ms. Measure the M3.1c to M3.1e rows again on mains power before comparing.
 
 | Sort switch to | Everything (2 000 000 results) | `rep` (17 664 results) |
 |---|---|---|

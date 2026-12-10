@@ -182,7 +182,7 @@ Undocumented, found in the 1.5.0.1424b parser's keyword table
 - [x] SIZE-005 Named sizes (from the built-in Search Syntax help, 1.5.0.1424b): M3.1a: fixed thresholds (SIZE-006 not yet).
   `empty` = 0 bytes · `tiny` = 0 KB < size ≤ 10 KB · `small` = 10 KB < size ≤ 100 KB · `medium` = 100 KB < size ≤ 1 MB · `large` = 1 MB < size ≤ 16 MB · `huge` = 16 MB < size ≤ 128 MB · `gigantic` = size > 128 MB · `unknown`
 - [ ] SIZE-006 INI thresholds for named sizes (`size_tiny` .. `size_huge`) (VERIFY)
-- [ ] SIZE-007 `size-on-disk:` uses the same units, rounded to cluster size
+- [ ] SIZE-007 `size-on-disk:` uses the same units, rounded to cluster size M3.1e: the function reads size values; the allocation size is not gathered yet, so only `unknown` matches (D-046, M3.7). Tests `props::tests::*`, `query_model`
 - [~] SIZE-008 IEC prefixes `ki mi gi ti pi ei` (`KiB` ...): present in the parser's unit table, so accepted, 1024-based (VERIFY exact spellings) M3.1a: `kib` to `eib` accepted (other spellings VERIFY).
 
 ### 1.8 Date and duration syntax (P3)
@@ -223,7 +223,7 @@ Undocumented, found in the 1.5.0.1424b parser's keyword table
 
 Syntax `[modifier:]function:value`. Empty value = any non-zero or non-empty value.
 
-**Authoritative catalog.** `Everything3.h` (ES 1.1.1.40) defines 418 built-in property IDs (0 to 417), each with a value type. `property_name_to_id_macro.h` maps 572 accepted names and aliases to those IDs. Phase 3 generates the engine's property table from these two files, so every property below, and any the website omits, gets a function, a column and a sort key. The lists below are the documented subset, kept for readability.
+**Authoritative catalog.** `Everything3.h` (ES 1.1.1.40) defines 418 built-in property IDs (0 to 417), each with a value type. `property_name_to_id_macro.h` maps 572 accepted names and aliases to those IDs. Phase 3 generates the engine's property table from these two files, so every property below, and any the website omits, gets a function, a column and a sort key. M3.1e: done in the engine (`props`, D-046): every name of the catalog is a function and every property an engine column; properties that are not gathered yet are unknown for every entry, and the catalog names of computed properties (`stem:`, `long-name:`, `parent-path:`, `folder-depth:`, the UTF-8 lengths, `sibling-count:` and its file and folder forms) work now. The lists below are the documented subset, kept for readability.
 Functions marked † need the property system (Windows Property System, then built-in handlers, then `.metadata.efu`, then ADS; see IDX-060). Target: core functions P3, † functions P3 to P5.
 
 **Dates**
@@ -238,7 +238,7 @@ Functions marked † need the property system (Windows Property System, then bui
 
 **Size and counts**
 - [x] FN-010 `size:` M3.1a: folder sizes for folders. Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
-- [ ] FN-011 `size-on-disk:`
+- [ ] FN-011 `size-on-disk:` M3.1e: a catalog function with size values, unknown until gathered (D-046, M3.7).
 - [x] FN-012 `name-length:` (`namelen:`) M3.1b: the name in UTF-16 units; also `len:` (D-002). Tests `query::tests::fn_*`, `query_model`
 - [x] FN-013 `full-path-length:` (`fullpathlen:`) M3.1b: UTF-16 units of the full path (`C:` has 2). Tests `query::tests::fn_*`, `query_model`
 - [x] FN-014 `child-count:`, `child-file-count:`, `child-folder-count:` (1.4 `childcount:` ...) M3.1b: files have no count (D-043). Tests `query::tests::fn_*`, `query_model`
@@ -261,7 +261,7 @@ Functions marked † need the property system (Windows Property System, then bui
 - [x] FN-037 `root:` = items with no parent folder (built-in help) M3.1b: the drives; the value is ignored. Tests `query::tests::fn_*`, `query_model`
 - [x] FN-038 `child:`, `child-file:`, `child-folder:` (direct children match) M3.1b: a child's whole name; `child:` alone = folders with children (D-043). Tests `query::tests::fn_*`, `query_model`
 - [x] FN-039 `descendant:`, `descendant-file:`, `descendant-folder:` (any depth) M3.1b (D-043). Tests `query::tests::fn_*`, `query_model`
-- [~] FN-040 `sibling:`, `sibling-file:`, `sibling-folder:` (supports `$stem:` and wildcards) M3.1b: wildcards and whole names, the entry itself excluded; `$stem:` substitution moved to M3.1e (M3.1d). Tests `query::tests::fn_*`, `query_model`
+- [x] FN-040 `sibling:`, `sibling-file:`, `sibling-folder:` (supports `$stem:` and wildcards) M3.1b: wildcards and whole names, the entry itself excluded. M3.1e: `$stem:` and the other `$property:` references, expanded per entry as literal text; literal expansions are looked up by hash (D-046). Tests `query::tests::fn_*`, `props::tests::stem_substitution_in_sibling`, `query_model`
 - [x] FN-041 `empty:` (empty folders, from the index) M3.1b: folders without live children. Tests `query::tests::fn_*`, `query_model`
 - [x] FN-042 `ext:` (`;` list; leading `.`, `*` and `*.` are stripped; wildcards allowed; `ext:` alone = no extension) M3.1a: folders have no extension; `.gitignore` has `gitignore` (D-041). With `case:`, `diacritics:` and `no-wildcards:`. Tests `query::value::tests::*`, `query::function_tests::*`, `query_model`
 - [x] FN-043 `extension:` (single value) M3.1a.
@@ -297,11 +297,11 @@ Functions marked † need the property system (Windows Property System, then bui
 
 **Regex captures and substitution**
 - [ ] FN-090 `regular-expression-match0:` to `9:` (`regmatch0:` to `regmatch9:`)
-- [ ] FN-091 `$0:` to `$9:` capture substitution; `$property-name:` substitution per item
+- [~] FN-091 `$0:` to `$9:` capture substitution; `$property-name:` substitution per item M3.1e: `$property:` in `sibling:` values (FN-040); `$0:` to `$9:` and substitution in other functions open.
 
 **Audio** †
 - [ ] FN-100 `album:`, `album-artist:`, `artist:` (multi), `composer:`, `conductor:`, `genre:`, `mood:`, `period:`, `subtitle:`, `title:`, `year:`, `track:`, `part-of-set:`, `part-of-a-compilation:` (boolean), `initial-key:`, `beats-per-minute:` (`bpm:`)
-- [ ] FN-101 `length:` (`duration:`), `audio-bitrate:`, `total-bitrate:`, `audio-bits-per-sample:`, `audio-channels:`, `audio-format:`, `audio-sample-rate:`, `audio-track-count:`
+- [ ] FN-101 `length:` (`duration:`), `audio-bitrate:`, `total-bitrate:`, `audio-bits-per-sample:`, `audio-channels:`, `audio-format:`, `audio-sample-rate:`, `audio-track-count:` M3.1e: `length:` and `duration:` read durations (`length:>3m`), unknown until gathered (D-046).
 - [ ] FN-102 `encoded-by:`, `protected:` (DRM, boolean), `publisher:`, `producer:`, `software:`, `parental-rating:`, `parental-rating-reason:`, `copyright:`, `comment:`, `description:`, `authors:` (`author:`, multi), `tags:` (`tag:`)
 - [ ] FN-103 1.4 `bitrate:` alias (VERIFY)
 
@@ -533,7 +533,7 @@ Name and path are always indexed and always fast-sorted.
 
 - [ ] COL-001 Core: Name, Path, Size, Extension, Type, Date Modified, Date Created, Date Accessed, Attributes, Date Recently Changed, Run Count, Date Run, File List Filename
 - [ ] COL-002 Folder size shown in the Size column for folders when indexed
-- [ ] COL-003 Every property in section 1.10 is available as a column (Add Columns dialog, "Show advanced properties")
+- [ ] COL-003 Every property in section 1.10 is available as a column (Add Columns dialog, "Show advanced properties") M3.1e: the engine side, `props::Column` (a value for any entry and a sort key, unknown last) for all 418 properties; the dialog comes with M3.4. Tests `props::tests::columns_read_and_sort`
 - [ ] COL-004 Show, hide, reorder, resize; auto-fit (Ctrl+Plus); widths saved
 - [ ] COL-005 Header right-click: Add column(s), Search &lt;property&gt;... (appends that function), Find &lt;property&gt; Duplicates **1.5**
 - [ ] COL-006 Size display: standard JEDEC / IEC / Metric; format Auto / Bytes / KB / MB
@@ -904,6 +904,7 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-042 | Meaning of relative dates and the locale (DATE-002 to DATE-004, DATE-007) | `this<unit>` = the calendar unit containing now; `last[N]<unit>` / `prev` / `previous` = the N whole units before it; `next` / `coming` = the N after it; `past[N]<unit>`, `in-the-last-`, `N<unit>` = from now minus N units to now. A month name is that month of this year, a weekday the most recent one (today included). The app takes the week start and the `a/b/c` order from the Windows locale (M3.1c, read once at start); without it (tests, other platforms) weeks start on Monday and dates are day-month-year | VERIFY |
 | D-044 | Date parts, wildcard dates, durations, `metric:` (FN-001 to FN-003, DATE-008, DATE-015 to DATE-019, MOD-026) | Parts are read in local time at the instant's own offset. `dmdow:` numbers run from 0 (Sunday) to 6; `dmhour:` takes `10am`, `12am` = 0; `dmtime:` and `dmdate:` values cover their precision (`dmtime:17:30` is one minute), the others are exact; `dmday:` takes ordinal suffixes. Dates from the year 10000 have no parts. A wildcard date fixes the fields it writes as parts (`*-12-25T10:30` = month, day and that minute); a wildcard in the hour with fixed minutes, or a comparison, matches nothing. Durations cover the precision of their last field (`5m` = 5:00 to 5:59), a year is 365 days and a month 30. `metric:` makes `k` to `eb` powers of 1000 but leaves `kib` to `eib` and the named sizes alone | VERIFY |
 | D-045 | Modifiers, entities and macros of M3.1d (SYN-009, SYN-011, SYN-014, WC-006, WC-008, OPT-005 to OPT-008, MOD-027, MOD-039, FLT-002) | `ignore-punctuation:` drops ASCII punctuation but `\`, the General Punctuation block, CJK punctuation and the full-width ASCII forms; `ignore-whitespace:` drops Unicode white space; both apply to the name (or path) and the term before matching, and word edges are judged on the folded text. `prefix:`/`suffix:` require a word edge at the start/end only. The extended wildcards need an explicit `wildcards:`; `\` outside a class is not an escape (it is the path separator). Entity names ignore case; their characters are always literal. `?and-precedence:`/`?or-precedence:` apply to the whole query wherever they stand; `no-reorder:` changes the evaluation order, never the results. `ascii:`, `utf8:`, `global:`, `no-fast-regex:` are accepted with no effect. A macro with a value ANDs it (`audio:song`) | VERIFY |
+| D-046 | The property catalog of M3.1e (PARITY 1.10, FN-040, COL-003) | Generated from `Everything3.h` and `property_name_to_id_macro.h` of ES 1.1.1.40: 418 properties, 572 names, all distinct after ASCII lower case without `-`. Names are read after the function table and the modifiers (`path:` stays a modifier); one-character names (`a:` to `f:` = columns, `0:` to `9:` = captures) are not functions, so drive letters keep working. A property's kind follows its value type, and for 64-bit values its name: `DATE_*` dates, `LENGTH` and `TOTAL_EDITING_TIME` durations, `*SIZE*` sizes. Until values are gathered (M3.7), a property the engine does not compute is unknown for every entry: `width:unknown` matches everything, every other readable value nothing, an unreadable value and text properties nothing. `$property:` in a `sibling:` value is the entry's own value as literal text; a property without a value expands to nothing; regex values are not substituted. VERIFY against Everything (M3.2 oracle): unknown semantics, root siblings, the display name chosen for each id. |
 | D-039 | What exactly is highlighted (Highlighting page: "matched text") | Every occurrence of each term's literal text, with the term's case and diacritic folding, for terms outside a NOT; for a wildcard term each literal piece between the wildcards (anchored pieces only at the anchor); whole-word terms only at word edges; `regex:` terms their matches. Name terms in the name column, path terms (`path:`, text with `\`) in both columns. Shown bold | VERIFY |
 
 ## 16. Not implemented (N/A)
