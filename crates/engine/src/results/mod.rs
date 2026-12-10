@@ -6,9 +6,11 @@
 //!   `get_rows(start, count)` of ARCHITECTURE 3.3.
 //! - [`Highlighter`]: the ranges of matched text in the rows a window shows.
 
+mod collate;
 mod highlight;
 mod sort;
 
+pub use collate::collate;
 pub use highlight::{Highlighter, Range16};
 pub(crate) use sort::SortParts;
 pub use sort::{SortColumn, SortIndex, cmp_names, delta_limit};
@@ -174,10 +176,12 @@ mod tests {
         assert_eq!(rows[0].path, "C:");
         assert!(rows[0].folder);
         assert_eq!(rows[0].size, Some(20));
-        assert_eq!(rows[1].name, "beta.txt");
-        assert_eq!(rows[1].path, "C:\\A");
-        assert_eq!(rows[1].date_modified, Some(2));
-        assert!(rows[1].name_highlights.is_empty());
+        // Folders first (D-018).
+        assert_eq!(rows[1].name, "C:");
+        assert_eq!(rows[2].name, "beta.txt");
+        assert_eq!(rows[2].path, "C:\\A");
+        assert_eq!(rows[2].date_modified, Some(2));
+        assert!(rows[2].name_highlights.is_empty());
         let gamma = &all.rows(&s, 3, 5)[0];
         assert_eq!(gamma.name, "gamma");
         assert_eq!(gamma.size, None);
@@ -186,8 +190,8 @@ mod tests {
         let h = Highlighter::new(&Query::parse("a", &SearchOptions::default()));
         let rows = all.rows_highlighted(&s, 0, 4, Some(&h));
         assert_eq!(rows[0].name_highlights, [[0, 1]]);
-        assert_eq!(rows[1].name_highlights, [[3, 4]]);
+        assert_eq!(rows[2].name_highlights, [[3, 4]]);
         assert_eq!(rows[3].name_highlights, [[1, 2], [4, 5]]);
-        assert!(rows[1].path_highlights.is_empty());
+        assert!(rows[2].path_highlights.is_empty());
     }
 }

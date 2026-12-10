@@ -209,7 +209,7 @@ fn ext_matches(store: &Store, id: EntryId, t: &ExtTest, cache: &mut Cache) -> bo
                 '*' if wild => re.push_str(".*"),
                 '?' if wild => re.push('.'),
                 c => {
-                    if let Some(f) = fold_char(c, folding) {
+                    for f in fold_char(c, folding) {
                         re.push_str(&regex::escape(f.encode_utf8(&mut [0; 4])));
                     }
                 }
@@ -419,7 +419,7 @@ fn hay_matches(target: &[u8], spec: &TextSpec, cache: &mut Cache) -> bool {
 fn pattern_regex(spec: &TextSpec, folding: Folding) -> String {
     let syntax = spec.syntax();
     let lit = |c: char, out: &mut String| {
-        if let Some(f) = fold_char(c, folding) {
+        for f in fold_char(c, folding) {
             out.push_str(&regex::escape(f.encode_utf8(&mut [0; 4])));
         }
     };
@@ -491,7 +491,10 @@ fn class_regex(chars: &[char], folding: Folding) -> Option<(String, usize)> {
                     hi = *chars.get(i)?;
                     i += 1;
                 }
-                if let (Some(a), Some(b)) = (fold_char(lo, folding), fold_char(hi, folding)) {
+                if let (Some(a), Some(b)) = (
+                    fold_char(lo, folding).single(),
+                    fold_char(hi, folding).single(),
+                ) {
                     items.push((a.min(b), a.max(b)));
                 }
                 continue;
@@ -499,13 +502,13 @@ fn class_regex(chars: &[char], folding: Folding) -> Option<(String, usize)> {
             c => c,
         };
         if let Some(p) = pending.replace(member)
-            && let Some(f) = fold_char(p, folding)
+            && let Some(f) = fold_char(p, folding).single()
         {
             items.push((f, f));
         }
     }
     if let Some(p) = pending
-        && let Some(f) = fold_char(p, folding)
+        && let Some(f) = fold_char(p, folding).single()
     {
         items.push((f, f));
     }

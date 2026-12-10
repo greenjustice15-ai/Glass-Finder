@@ -6,15 +6,26 @@
 //! Matching compares folded text with a folded pattern. Folding works one
 //! character at a time ([`fold_char`]):
 //!
-//! - **Diacritics** (when not matched): the character's canonical
-//!   decomposition without its combining marks (`é` → `e`, `Å` → `A`);
-//!   combining marks are dropped; characters without a decomposition (`ø`,
-//!   `ß`, `æ`) stay; Hangul syllables stay (their decomposition is jamo, not
-//!   marks).
+//! - **Diacritics** (when not matched; measured against Everything in
+//!   M3.2c): the character's compatibility decomposition without its
+//!   combining marks, up to four characters (`é` → `e`, `Å` → `A`, `ｒ` → `r`,
+//!   the ideographic space → space, `ﬁ` → `fi`); combining marks are dropped;
+//!   the letters Everything expands without a decomposition: `æ` → `ae`,
+//!   `œ` → `oe`, `ø` → `o`, `ł` → `l`, `đ` and `ð` → `d`, `ß` → `ss`, `ẞ` →
+//!   `SS`, `ı` → `i`, `þ` → `th`, `ħ` → `h`, and the hyphens U+2010, U+2011
+//!   and the en dash → `-`. Hangul syllables stay (their decomposition is
+//!   jamo, not marks). This happens with Match Case too (`{case} ß` finds
+//!   `ss`), so it can turn a non-ASCII character into ASCII.
+//! - **Single characters** ([`Folding::single`]): wildcard patterns fold
+//!   each character to exactly one: an expansion keeps the character, and
+//!   combining marks stay (Everything's `*a?e*` finds `Straße`, `a*.txt`
+//!   does not find `æble.txt`).
 //! - **Case** (when not matched): the simple lower-case mapping, when it is a
-//!   single character. A non-ASCII character never folds to an ASCII one
-//!   (the Kelvin sign `K` stays itself), so an ASCII pattern can only match
-//!   ASCII characters and the name scan may look for it in raw bytes.
+//!   single character; final sigma folds like sigma. The case fold alone
+//!   never turns a non-ASCII character into an ASCII one (the Kelvin sign
+//!   `K` stays itself), so with Match Diacritics an ASCII pattern can only
+//!   match ASCII characters and the name scan may look for it in raw bytes;
+//!   with diacritics folded, the scan also folds the non-ASCII names.
 //!   Diacritic folding comes first, so with both folds on `K` (Kelvin) →
 //!   `K` → `k`.
 //!
@@ -24,7 +35,7 @@
 //! These decisions are recorded in PARITY section 15 (D-023, D-024).
 
 use std::sync::OnceLock;
-use unicode_normalization::char::{decompose_canonical, is_combining_mark};
+use unicode_normalization::char::{decompose_compatible, is_combining_mark};
 
 /// What a fold ignores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,6 +48,10 @@ pub struct Folding {
     pub ignore_punctuation: bool,
     /// White space folds away (`ignore-whitespace:`, OPT-008).
     pub ignore_whitespace: bool,
+    /// Every character folds to exactly one: no expansions (`ß` stays one
+    /// character) and combining marks stay. Wildcard patterns match this
+    /// way (D-024).
+    pub single: bool,
 }
 
 impl Folding {
@@ -50,6 +65,7 @@ impl Folding {
             match_diacritics,
             ignore_punctuation: false,
             ignore_whitespace: false,
+            single: false,
         }
     }
 
@@ -81,87 +97,212 @@ pub fn is_punctuation(c: char) -> bool {
     )
 }
 
-/// Folds one character; `None` when it folds away (a combining mark with
-/// diacritics ignored, punctuation or white space when ignored).
-pub fn fold_char(c: char, f: Folding) -> Option<char> {
+/// The folded form of one character: up to four characters (an expansion
+/// like `ß` → `ss`), or none (a character folded away).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Folded {
+    buf: [char; 4],
+    len: u8,
+    pos: u8,
+}
+
+impl Folded {
+    const NONE: Self = Self {
+        buf: ['\0'; 4],
+        len: 0,
+        pos: 0,
+    };
+
+    fn one(c: char) -> Self {
+        Self {
+            buf: [c, '\0', '\0', '\0'],
+            len: 1,
+            pos: 0,
+        }
+    }
+
+    fn of(chars: &[char]) -> Self {
+        let mut f = Self::NONE;
+        for &c in chars.iter().take(4) {
+            f.buf[usize::from(f.len)] = c;
+            f.len += 1;
+        }
+        f
+    }
+
+    /// The single character, when the fold is exactly one.
+    pub fn single(self) -> Option<char> {
+        (self.len == 1).then_some(self.buf[0])
+    }
+
+    /// The folded characters.
+    pub fn as_slice(&self) -> &[char] {
+        &self.buf[usize::from(self.pos)..usize::from(self.len)]
+    }
+}
+
+impl Iterator for Folded {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        (self.pos < self.len).then(|| {
+            self.pos += 1;
+            self.buf[usize::from(self.pos - 1)]
+        })
+    }
+}
+
+/// Folds one character (see the module docs); empty when it folds away (a
+/// combining mark with diacritics ignored, punctuation or white space when
+/// ignored).
+pub fn fold_char(c: char, f: Folding) -> Folded {
     if f.ignore_whitespace && c.is_whitespace() {
-        return None;
+        return Folded::NONE;
     }
     if f.ignore_punctuation && is_punctuation(c) {
-        return None;
+        return Folded::NONE;
     }
     if c.is_ascii() {
-        return Some(if f.match_case {
+        return Folded::one(if f.match_case {
             c
         } else {
             c.to_ascii_lowercase()
         });
     }
-    let c = if f.match_diacritics {
-        c
+    let mut out = if f.match_diacritics {
+        Folded::one(c)
     } else {
-        strip_diacritics(c)?
+        match strip_diacritics(c) {
+            s if f.single && s.len != 1 => Folded::one(c),
+            s => s,
+        }
     };
-    if f.match_case || c.is_ascii() {
-        return Some(if f.match_case {
-            c
-        } else {
-            c.to_ascii_lowercase()
-        });
+    if !f.match_case {
+        for i in 0..usize::from(out.len) {
+            out.buf[i] = fold_case(out.buf[i]);
+        }
+    }
+    out
+}
+
+/// The case fold of one character: the simple lower-case mapping when it is
+/// one character and not ASCII for a non-ASCII character; final sigma folds
+/// like sigma.
+fn fold_case(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
+    if c == 'ς' {
+        return 'σ';
     }
     let mut lower = c.to_lowercase();
     match (lower.next(), lower.next()) {
-        (Some(l), None) if !l.is_ascii() => Some(l),
-        _ => Some(c),
+        (Some(l), None) if !l.is_ascii() => l,
+        _ => c,
     }
 }
 
 /// Removes diacritics from one non-ASCII character (see the module docs).
-fn strip_diacritics(c: char) -> Option<char> {
+fn strip_diacritics(c: char) -> Folded {
     let cp = c as u32;
     if cp < 0x1_0000 {
         let v = bmp_table()[cp as usize];
-        return if v == DROP { None } else { char::from_u32(v) };
+        return match v {
+            DROP => Folded::NONE,
+            v if v & EXPANSION != 0 => Folded::of(expansions()[(v & !EXPANSION) as usize]),
+            v => char::from_u32(v).map_or(Folded::NONE, Folded::one),
+        };
     }
     compute_strip(c)
 }
 
 const DROP: u32 = u32::MAX;
+/// Marks a table entry that is an index into [`expansions`].
+const EXPANSION: u32 = 0x8000_0000;
 
 fn bmp_table() -> &'static [u32] {
     static TABLE: OnceLock<Box<[u32]>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        (0..0x1_0000u32)
+        let mut list: Vec<&'static [char]> = Vec::new();
+        let table = (0..0x1_0000u32)
             .map(|cp| match char::from_u32(cp) {
                 None => cp, // surrogate code points never reach the table
                 Some(c) if c.is_ascii() => cp,
-                Some(c) => compute_strip(c).map_or(DROP, u32::from),
+                Some(c) => {
+                    let f = compute_strip(c);
+                    match f.as_slice() {
+                        [] => DROP,
+                        [one] => u32::from(*one),
+                        more => {
+                            let i = list.iter().position(|e| *e == more).unwrap_or_else(|| {
+                                list.push(Box::leak(more.to_vec().into_boxed_slice()));
+                                list.len() - 1
+                            });
+                            EXPANSION | i as u32
+                        }
+                    }
+                }
             })
-            .collect()
+            .collect();
+        let _ = EXPANSIONS.set(list);
+        table
     })
 }
 
-fn compute_strip(c: char) -> Option<char> {
+static EXPANSIONS: OnceLock<Vec<&'static [char]>> = OnceLock::new();
+
+fn expansions() -> &'static [&'static [char]] {
+    bmp_table();
+    EXPANSIONS.get().map_or(&[], Vec::as_slice)
+}
+
+/// Letters without a decomposition that Everything folds (D-024).
+fn special(c: char) -> Option<&'static str> {
+    Some(match c {
+        'æ' => "ae",
+        'Æ' => "AE",
+        'œ' => "oe",
+        'Œ' => "OE",
+        'ø' => "o",
+        'Ø' => "O",
+        'ł' => "l",
+        'Ł' => "L",
+        'ŀ' => "l",
+        'Ŀ' => "L",
+        'đ' | 'ð' => "d",
+        'Đ' | 'Ð' => "D",
+        'ß' => "ss",
+        'ẞ' => "SS",
+        'ı' => "i",
+        'þ' => "th",
+        'Þ' => "TH",
+        'ħ' => "h",
+        'Ħ' => "H",
+        '\u{2010}' | '\u{2011}' | '\u{2013}' => "-",
+        _ => return None,
+    })
+}
+
+fn compute_strip(c: char) -> Folded {
     if is_combining_mark(c) {
-        return None;
+        return Folded::NONE;
     }
     if ('\u{AC00}'..='\u{D7A3}').contains(&c) {
-        return Some(c);
+        return Folded::one(c);
     }
-    let mut base = None;
-    let mut others = 0;
-    decompose_canonical(c, |d| {
+    if let Some(s) = special(c) {
+        let v: Vec<char> = s.chars().collect();
+        return Folded::of(&v);
+    }
+    let mut out: Vec<char> = Vec::new();
+    decompose_compatible(c, |d| {
         if !is_combining_mark(d) {
-            if base.is_none() {
-                base = Some(d);
-            } else {
-                others += 1;
-            }
+            out.push(d);
         }
     });
-    match base {
-        Some(b) if others == 0 => Some(b),
-        _ => Some(c),
+    match out.len() {
+        1..=4 => Folded::of(&out),
+        _ => Folded::one(c),
     }
 }
 
@@ -169,7 +310,7 @@ fn compute_strip(c: char) -> Option<char> {
 pub fn fold_str(s: &str, f: Folding) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if let Some(c) = fold_char(c, f) {
+        for c in fold_char(c, f) {
             out.push(c);
         }
     }
@@ -224,7 +365,7 @@ pub fn fold_bytes_into(bytes: &[u8], f: Folding, out: &mut Vec<u8>) {
             }
         };
         for c in valid.chars() {
-            if let Some(c) = fold_char(c, f) {
+            for c in fold_char(c, f) {
                 out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
             }
         }
@@ -386,6 +527,10 @@ impl Pattern {
         anchor_end: bool,
         words: Words,
     ) -> Self {
+        let folding = Folding {
+            single: folding.single || (syntax.wildcards && has_wildcards(text, syntax.extended)),
+            ..folding
+        };
         let mut tokens = Vec::new();
         let mut lit = String::new();
         let mut chars = text.chars().peekable();
@@ -395,7 +540,7 @@ impl Pattern {
             }
         };
         let push_lit = |lit: &mut String, c: char| {
-            if let Some(f) = fold_char(c, folding) {
+            for f in fold_char(c, folding) {
                 lit.push(f);
             }
         };
@@ -600,7 +745,7 @@ fn class(
             c => members.push(c),
         }
     }
-    let fold = |c: char| fold_char(c, folding);
+    let fold = |c: char| fold_char(c, folding).single();
     let mut out: Vec<(char, char)> = Vec::new();
     for c in members {
         if let Some(f) = fold(c) {
@@ -721,7 +866,19 @@ mod tests {
         assert_eq!(fold_str("Café", DIAC), "café");
         assert_eq!(fold_str("cafe\u{301}", CI), "cafe");
         assert_eq!(fold_str("cafe\u{301}", DIAC), "cafe\u{301}");
-        assert_eq!(fold_str("Ærø Straße", CI), "ærø straße");
+        // Everything's expansions (D-024), also with Match Case.
+        assert_eq!(fold_str("Ærø Straße", CI), "aero strasse");
+        assert_eq!(fold_str("Ærø Straße", CASE), "AEro Strasse");
+        assert_eq!(fold_str("Ærø Straße", DIAC), "ærø straße");
+        assert_eq!(fold_str("ıł–ｒ\u{3000}ﬁ", CASE), "il-r fi");
+        assert_eq!(fold_str("ΣΊΣΥΦΟΣ σίσυφος", CI), "σισυφοσ σισυφοσ");
+        // Wildcard patterns fold one character to one (no expansion, marks
+        // stay).
+        let single = Folding { single: true, ..CI };
+        assert_eq!(
+            fold_str("Ærø Straße cafe\u{301}", single),
+            "æro straße cafe\u{301}"
+        );
         assert_eq!(fold_str("ÅNGSTRÖM", CI), "angstrom");
         // The Kelvin sign folds to `k` only through its decomposition.
         assert_eq!(fold_str("\u{212A}", DIAC), "\u{212A}");

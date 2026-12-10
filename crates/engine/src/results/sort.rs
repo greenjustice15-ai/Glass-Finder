@@ -12,9 +12,10 @@
 //!
 //! The orders are total, so every sort is deterministic:
 //!
-//! - **Name**: case-insensitive ([`cmp_names`]), then the exact bytes, then
-//!   the folder path (Everything's default "Name, then Path", PARITY SORT-002),
-//!   then the id.
+//! - **Name**: folders before files, then Everything's collation
+//!   ([`collate`](super::collate), D-018), then the folder path
+//!   (Everything's default "Name, then Path", PARITY SORT-002), then the
+//!   exact bytes, then the id.
 //! - **Path**: the folder path, compared folder name by folder name (each in
 //!   name order, a folder before what is below it), then the name.
 //! - **Size, date modified**: the value (unknown last), then the name order.
@@ -36,6 +37,7 @@
 //! everything below it in path order; the log then says `restructured` and
 //! the sort data is built again.
 
+use super::collate::collate;
 use crate::index::store::{EntryId, NO_PARENT, Store};
 use crate::query::ResultSet;
 use rayon::prelude::*;
@@ -195,7 +197,7 @@ impl SortIndex {
         // Folder path ranks: a depth-first walk over the folders, children in
         // name order, numbers each folder in path order (a folder before
         // everything below it). Sibling folders never share a name byte for
-        // byte, so their order is (case-folded name, bytes, id).
+        // byte, so their order is (collation, bytes, id).
         let mut folders: Vec<u32> = store
             .iter()
             .filter(|&id| store.is_folder(id))
@@ -239,10 +241,14 @@ impl SortIndex {
             }
         };
 
+        let folder = |id: u32| store.is_folder(EntryId::new(id));
         let mut name_order: Vec<u32> = store.iter().map(EntryId::as_u32).collect();
         name_order.par_sort_unstable_by(|&a, &b| {
-            cmp_names(name(a), name(b))
+            folder(b)
+                .cmp(&folder(a))
+                .then_with(|| collate(name(a), name(b)))
                 .then_with(|| parent_key(a).cmp(&parent_key(b)))
+                .then_with(|| name(a).cmp(name(b)))
                 .then(a.cmp(&b))
         });
         let mut name_rank = vec![u32::MAX; n];
@@ -250,18 +256,15 @@ impl SortIndex {
             name_rank[id as usize] = rank as u32;
         }
 
-        let mut keyed: Vec<(u64, u32)> = store
-            .iter()
-            .map(|id| {
-                let i = id.as_u32();
-                (
-                    (u64::from(parent_key(i)) << 32) | u64::from(name_rank[i as usize]),
-                    i,
-                )
-            })
-            .collect();
-        keyed.par_sort_unstable();
-        let path_order = keyed.into_iter().map(|(_, id)| id).collect();
+        // Path order: the folder path, then the name among the siblings
+        // (files and folders mixed).
+        let mut path_order: Vec<u32> = store.iter().map(EntryId::as_u32).collect();
+        path_order.par_sort_unstable_by(|&a, &b| {
+            parent_key(a)
+                .cmp(&parent_key(b))
+                .then_with(|| cmp_names(name(a), name(b)))
+                .then(a.cmp(&b))
+        });
 
         let (size_order, date_order) = rayon::join(
             || store.size_column().map(|col| value_order(&name_order, col)),
@@ -605,10 +608,16 @@ fn name_of(store: &Store, id: u32) -> &[u8] {
     store.name(EntryId::new(id)).as_bytes()
 }
 
-/// Name order: the name, then the folder path, then the id.
+/// Name order: folders first, the collation, the folder path, the bytes,
+/// then the id.
 fn cmp_by_name(store: &Store, a: u32, b: u32) -> Ordering {
-    cmp_names(name_of(store, a), name_of(store, b))
+    let (x, y) = (name_of(store, a), name_of(store, b));
+    store
+        .is_folder(EntryId::new(b))
+        .cmp(&store.is_folder(EntryId::new(a)))
+        .then_with(|| collate(x, y))
         .then_with(|| cmp_folder_paths(store, a, b))
+        .then_with(|| x.cmp(y))
         .then(a.cmp(&b))
 }
 
@@ -658,25 +667,10 @@ fn cmp_folder_paths(store: &Store, a: u32, b: u32) -> Ordering {
     cmp_siblings(store, x, y)
 }
 
-/// Name order: case-insensitive, then the exact bytes.
+/// A total order of names: Everything's collation ([`collate`]), then the
+/// exact bytes.
 pub fn cmp_names(a: &[u8], b: &[u8]) -> Ordering {
-    let folded = if a.is_ascii() && b.is_ascii() {
-        a.iter()
-            .map(u8::to_ascii_lowercase)
-            .cmp(b.iter().map(u8::to_ascii_lowercase))
-    } else {
-        match (std::str::from_utf8(a), std::str::from_utf8(b)) {
-            (Ok(x), Ok(y)) => x
-                .chars()
-                .flat_map(char::to_lowercase)
-                .cmp(y.chars().flat_map(char::to_lowercase)),
-            _ => a
-                .iter()
-                .map(u8::to_ascii_lowercase)
-                .cmp(b.iter().map(u8::to_ascii_lowercase)),
-        }
-    };
-    folded.then_with(|| a.cmp(b))
+    collate(a, b).then_with(|| a.cmp(b))
 }
 
 #[cfg(test)]

@@ -653,6 +653,8 @@ impl TextSpec {
             match_diacritics: self.match_diacritics,
             ignore_punctuation: self.ignore_punctuation,
             ignore_whitespace: self.ignore_whitespace,
+            single: self.wildcards
+                && super::text::has_wildcards(&self.text, self.extended_wildcards),
         }
     }
 

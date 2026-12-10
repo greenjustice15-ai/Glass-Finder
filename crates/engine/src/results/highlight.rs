@@ -229,7 +229,7 @@ impl<'a> Shown<'a> {
         let mut from: Vec<usize> = Vec::with_capacity(self.text.len() + 1);
         let mut buf = [0u8; 4];
         for (i, c) in self.text.char_indices() {
-            if let Some(f) = fold_char(c, folding) {
+            for f in fold_char(c, folding) {
                 for &b in f.encode_utf8(&mut buf).as_bytes() {
                     folded.push(b);
                     from.push(i);

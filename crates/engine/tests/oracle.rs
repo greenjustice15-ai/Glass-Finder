@@ -103,6 +103,7 @@ fn engine_matches_everything() {
     let mut unexplained = Vec::new();
     let mut explained = 0;
     let mut refused = 0;
+    let mut fixed = Vec::new();
     let mut out = String::new();
     for e in &golden.entries {
         let Ok(want) = &e.rows else {
@@ -119,6 +120,9 @@ fn engine_matches_everything() {
             .collect();
         let want: BTreeSet<u32> = want.iter().copied().collect();
         if got == want {
+            if known.contains_key(&e.query.line()) {
+                fixed.push(e.query.line());
+            }
             continue;
         }
         let line = e.query.line();
@@ -163,6 +167,10 @@ fn engine_matches_everything() {
         "differences.txt names queries not in the golden file: {stale:?}"
     );
     assert!(
+        fixed.is_empty(),
+        "these queries now match Everything: remove them from differences.txt: {fixed:?}"
+    );
+    assert!(
         unexplained.is_empty(),
         "{} queries differ from Everything without a recorded reason:\n{out}",
         unexplained.len()
@@ -193,4 +201,44 @@ fn corpus_runs_on_the_oracle_tree() {
         let slow = naive::evaluate_at(&store, &text, &options, &dates);
         assert_eq!(fast, slow, "optimised vs naive for {:?}", q.line());
     }
+}
+
+/// D-018: the name order of the whole oracle tree (the empty search, sorted
+/// by name) is Everything's, entry for entry.
+#[test]
+fn name_order_matches_everything() {
+    use gf_engine::results::{SortColumn, SortIndex};
+    let Ok(text) = std::fs::read_to_string(oracle_dir().join("golden.txt")) else {
+        return;
+    };
+    let golden = Golden::parse(&text).expect("golden file");
+    let tree = OracleTree::build();
+    let options = EfuReadOptions {
+        columns: ColumnConfig::ALL,
+        base_dir: None,
+    };
+    let (store, _) = read_efu(&tree.efu, &options).expect("oracle tree");
+    let rows = tree.rows_by_path();
+    let everything = golden
+        .entries
+        .iter()
+        .find(|e| e.query.text.is_empty() && e.query.flags == Flags::default())
+        .and_then(|e| e.rows.clone().ok())
+        .expect("the empty search");
+    let engine: Vec<u32> = SortIndex::build(&store)
+        .all(&store, SortColumn::Name)
+        .into_iter()
+        .map(|id| {
+            let path = store.full_path(gf_engine::index::store::EntryId::new(id));
+            rows[&path.to_ascii_lowercase()] as u32
+        })
+        .collect();
+    let first = everything.iter().zip(&engine).position(|(a, b)| a != b);
+    if let Some(i) = first {
+        panic!(
+            "name order differs at position {i}: Everything {:?}, engine {:?}",
+            tree.paths[everything[i] as usize], tree.paths[engine[i] as usize]
+        );
+    }
+    assert_eq!(everything.len(), engine.len());
 }

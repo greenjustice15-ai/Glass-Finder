@@ -345,7 +345,8 @@ fn metadata_only_changes_keep_the_orders_of_untouched_entries() {
     assert_eq!(delta.sorted(SortColumn::Size).len(), 4);
     assert_eq!(
         names(&s, &updated.all(&s, SortColumn::Size))[..4],
-        ["Gamma.txt", "x", "D:", "delta"]
+        // Equal sizes: the name order, folders first.
+        ["x", "Gamma.txt", "D:", "delta"]
     );
     assert_same_sorts(&s, &updated, &SortIndex::build(&s));
 }

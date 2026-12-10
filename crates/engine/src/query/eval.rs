@@ -627,7 +627,7 @@ fn sibling_hit(
                 '#' | '[' if extended => break,
                 c => c,
             };
-            if let Some(f) = super::text::fold_char(c, folding) {
+            for f in super::text::fold_char(c, folding) {
                 bufs.needle
                     .extend_from_slice(f.encode_utf8(&mut [0; 4]).as_bytes());
             }
@@ -653,7 +653,7 @@ fn sibling_hit(
     }
     bufs.needle.clear();
     for c in text.chars().filter(|&c| c != super::text::LITERAL_MARK) {
-        if let Some(f) = super::text::fold_char(c, folding) {
+        for f in super::text::fold_char(c, folding) {
             bufs.needle
                 .extend_from_slice(f.encode_utf8(&mut [0; 4]).as_bytes());
         }
