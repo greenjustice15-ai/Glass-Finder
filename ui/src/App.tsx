@@ -6,6 +6,7 @@ import { Dialogs } from "./components/Dialogs";
 import { MenuBar } from "./components/MenuBar";
 import { SearchBar } from "./components/SearchBar";
 import { matches } from "./keys";
+import { commandFor } from "./keymap";
 import { StatusBar } from "./components/StatusBar";
 import { actions, applyReply, type OptionKey, type SelectMode, useUi } from "./store";
 import { pageRows } from "./virtual";
@@ -13,31 +14,65 @@ import { runBenchmark } from "./benchmark";
 
 let benchmarkStarted = false;
 
-const TOGGLES: Record<string, OptionKey> = {
-  i: "matchCase",
-  b: "matchWholeWord",
-  u: "matchPath",
-  m: "matchDiacritics",
-  r: "regex",
-};
+/** Runs a command of the keymap (keymap.ts). */
+function runCommand(id: string, input: HTMLInputElement | null): void {
+  const s = useUi.getState();
+  const option: Record<string, OptionKey> = {
+    "search.matchCase": "matchCase",
+    "search.matchWholeWord": "matchWholeWord",
+    "search.matchPath": "matchPath",
+    "search.matchDiacritics": "matchDiacritics",
+    "search.regex": "regex",
+  };
+  if (option[id]) return actions.toggleOption(option[id]);
+  if (id.startsWith("sort.")) return actions.sortBy(id.slice(5));
+  switch (id) {
+    case "search.focus":
+      input?.focus();
+      input?.select();
+      return;
+    case "search.advanced":
+      return actions.openDialog({ kind: "advancedSearch" });
+    case "filters.organize":
+      return actions.openDialog({ kind: "organizeFilters" });
+    case "bookmarks.add":
+      return actions.openDialog({ kind: "addBookmark" });
+    case "bookmarks.organize":
+      return actions.openDialog({ kind: "organizeBookmarks" });
+    case "history.show":
+      return actions.openDialog({ kind: "searchHistory" });
+    case "history.back":
+      return actions.navigate("back");
+    case "history.forward":
+      return actions.navigate("forward");
+    case "history.home":
+      return actions.navigate("home");
+    case "columns.autoFit":
+      return actions.autoFit(s.columns.map((c) => c.name));
+    case "list.selectAll":
+      return actions.selectAll();
+    case "list.invertSelection":
+      return actions.invertSelection();
+    case "list.copyPath":
+      return void actions.copyPath(actions.target());
+    case "list.openPath":
+      return void actions.open(actions.target(), true);
+    case "tools.keyboard":
+      return actions.openDialog({ kind: "keyboard" });
+  }
+}
 
-/** Window shortcuts of M3.3 (Ctrl+Shift+F, Ctrl+D, ...), and the filters' and
- * bookmarks' own shortcuts. True when the key was handled. */
-function listKeys(e: KeyboardEvent): boolean {
-  const ctrl = e.ctrlKey || e.metaKey;
-  const key = e.key.toLowerCase();
+/** The keymap's commands, then the filters' and bookmarks' own shortcuts.
+ * True when the key was handled. */
+function commandKeys(e: KeyboardEvent, input: HTMLInputElement | null): boolean {
   const run = (f: () => void) => {
     e.preventDefault();
     f();
     return true;
   };
-  if (ctrl && e.shiftKey && key === "f") return run(() => actions.openDialog({ kind: "organizeFilters" }));
-  if (ctrl && e.shiftKey && key === "b") return run(() => actions.openDialog({ kind: "organizeBookmarks" }));
-  if (ctrl && !e.shiftKey && key === "d") return run(() => actions.openDialog({ kind: "addBookmark" }));
-  if (ctrl && key === "h") return run(() => actions.openDialog({ kind: "searchHistory" }));
-  if (e.altKey && e.key === "ArrowLeft") return run(() => actions.navigate("back"));
-  if (e.altKey && e.key === "ArrowRight") return run(() => actions.navigate("forward"));
-  if (e.altKey && e.key === "Home") return run(() => actions.navigate("home"));
+  const scope = document.activeElement === input ? "search" : "list";
+  const id = commandFor(e, scope, useUi.getState().keymap);
+  if (id) return run(() => runCommand(id, input));
   const { filters, bookmarks } = useUi.getState().lists;
   const f = filters.find((x) => matches(e, x.key));
   if (f) return run(() => actions.setFilter(f.name));
@@ -46,11 +81,33 @@ function listKeys(e: KeyboardEvent): boolean {
   return false;
 }
 
+/** Type-ahead in the list (SEL-003): letters typed within a second jump to
+ * the next row whose name starts with them. */
+const typeAhead = { text: "", at: 0 };
+
+function typeAheadKey(e: KeyboardEvent): boolean {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.key === " ") return false;
+  const now = performance.now();
+  const again = now - typeAhead.at < 1000;
+  typeAhead.text = again ? typeAhead.text + e.key : e.key;
+  typeAhead.at = now;
+  e.preventDefault();
+  const s = useUi.getState();
+  // A repeated single letter cycles through the rows starting with it.
+  const same = typeAhead.text.length > 1 && [...typeAhead.text].every((c) => c === typeAhead.text[0]);
+  const prefix = same ? typeAhead.text[0]! : typeAhead.text;
+  const from = Math.max(0, s.selected) + (prefix.length === 1 ? 1 : 0);
+  void api.findRow(s.viewId, prefix, from).then((row) => {
+    if (row !== null && useUi.getState().viewId === s.viewId) actions.select(row);
+  });
+  return true;
+}
+
 /** Keyboard handling for the whole window, Everything-style. */
 function onKeyDown(e: KeyboardEvent, input: HTMLInputElement | null): void {
   const s = useUi.getState();
   if (s.dialog) return;
-  if (listKeys(e)) return;
+  if (commandKeys(e, input)) return;
   const ctrl = e.ctrlKey || e.metaKey;
   const page = pageRows(ROW_HEIGHT, Math.max(ROW_HEIGHT, window.innerHeight - 90));
   const inList = document.activeElement !== input;
@@ -72,27 +129,6 @@ function onKeyDown(e: KeyboardEvent, input: HTMLInputElement | null): void {
   if (inList && !e.altKey && (e.key === " " )) {
     e.preventDefault();
     actions.selectFocused(ctrl);
-    return;
-  }
-  if (ctrl && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
-    e.preventDefault();
-    actions.sortByShortcut(Number(e.key));
-    return;
-  }
-  if (ctrl && (e.key === "+" || e.key === "=" || e.code === "NumpadAdd")) {
-    e.preventDefault();
-    actions.autoFit(s.columns.map((c) => c.name));
-    return;
-  }
-  if (ctrl && !e.shiftKey && e.key.toLowerCase() === "a" && inList) {
-    e.preventDefault();
-    actions.selectAll();
-    return;
-  }
-  if (e.key === "F3" || (ctrl && !e.shiftKey && e.key.toLowerCase() === "f") || (e.altKey && e.key.toLowerCase() === "d")) {
-    e.preventDefault();
-    input?.focus();
-    input?.select();
     return;
   }
   switch (e.key) {
@@ -125,16 +161,7 @@ function onKeyDown(e: KeyboardEvent, input: HTMLInputElement | null): void {
       else void api.hideWindow();
       return;
   }
-  if (ctrl && e.shiftKey && e.key.toLowerCase() === "c") {
-    e.preventDefault();
-    void actions.copyPath(actions.target());
-    return;
-  }
-  const toggle = TOGGLES[e.key.toLowerCase()];
-  if (ctrl && !e.shiftKey && !e.altKey && toggle) {
-    e.preventDefault();
-    actions.toggleOption(toggle);
-  }
+  if (inList) typeAheadKey(e);
 }
 
 export function App() {

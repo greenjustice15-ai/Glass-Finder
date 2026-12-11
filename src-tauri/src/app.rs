@@ -80,6 +80,16 @@ async fn selection_summary(
 }
 
 #[tauri::command]
+async fn find_row(
+    state: State<'_, AppState>,
+    view_id: u64,
+    prefix: String,
+    from: u64,
+) -> Result<Option<u64>, String> {
+    Ok(state.core.find_row(view_id, &prefix, from))
+}
+
+#[tauri::command]
 async fn get_columns() -> Result<Vec<crate::columns::ColumnInfo>, String> {
     Ok(crate::columns::all_columns())
 }
@@ -442,6 +452,7 @@ pub fn run() {
             full_path,
             open_result,
             get_columns,
+            find_row,
             selection_summary,
             get_lists,
             set_filters,

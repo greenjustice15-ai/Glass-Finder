@@ -35,6 +35,7 @@ import { NavHistory } from "./nav";
 import * as Sel from "./selection";
 import { RowCache } from "./rowCache";
 import { SORT_SHORTCUTS } from "./columns";
+import { formatOverrides, type Overrides, parseOverrides } from "./keymap";
 
 export type OptionKey =
   | "matchCase"
@@ -75,7 +76,8 @@ export type Dialog =
   | { kind: "advancedSearch" }
   | { kind: "setRunCount"; row: number; count: number }
   | { kind: "historyOptions" }
-  | { kind: "addColumns" };
+  | { kind: "addColumns" }
+  | { kind: "keyboard" };
 
 export interface UiState {
   request: SearchRequest;
@@ -94,6 +96,8 @@ export interface UiState {
   columnInfo: ColumnInfo[];
   /** Size format and standard. */
   display: DisplaySettings;
+  /** Changed keyboard shortcuts (keymap.ts). */
+  keymap: Overrides;
   /** Bumped when a new view should start at the top. */
   scrollReset: number;
   /** Bumped when the selection should be scrolled into view. */
@@ -154,6 +158,7 @@ export const useUi = create<UiState>(() => ({
   columns: DEFAULT_COLUMNS,
   columnInfo: [],
   display: DEFAULT_DISPLAY,
+  keymap: {},
   scrollReset: 0,
   reveal: 0,
   rowsVersion: 0,
@@ -435,6 +440,11 @@ export const actions = {
     actions.setText(`${text}${text === "" || text.endsWith(" ") ? "" : " "}${name}:`);
     useUi.setState((x) => ({ focusSearch: x.focusSearch + 1 }));
   },
+  /** Saves changed keyboard shortcuts (Tools > Keyboard Shortcuts). */
+  setKeymap(keymap: Overrides): void {
+    useUi.setState({ keymap });
+    void api.setSettings([["keyboard_shortcuts", formatOverrides(keymap)]]).catch(() => {});
+  },
   /** Ctrl+A (SEL-002). */
   selectAll(): void {
     useUi.setState((s) => ({ selection: { ...Sel.all(s.count), focus: s.selected, anchor: s.selected } }));
@@ -554,6 +564,7 @@ export const actions = {
       useUi.setState({
         lists,
         settings: s,
+        keymap: parseOverrides(s["keyboard_shortcuts"]),
         display: {
           sizeFormat: (["auto", "bytes", "kb", "mb"] as SizeFormat[])[Number(s["size_format"] ?? 2)] ?? "kb",
           sizeStandard: (["jedec", "iec", "metric"] as SizeStandard[])[Number(s["size_standard"] ?? 0)] ?? "jedec",

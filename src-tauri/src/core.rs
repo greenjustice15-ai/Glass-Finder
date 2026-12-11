@@ -726,6 +726,30 @@ impl Core {
         }
     }
 
+    /// The first row from `from` on (wrapping around) whose name starts with
+    /// `prefix`, ignoring case (type-ahead, SEL-003, KEY-020). `None` when no
+    /// row does or the view is stale.
+    pub fn find_row(&self, view_id: u64, prefix: &str, from: u64) -> Option<u64> {
+        let v = self.view().filter(|v| v.id == view_id)?;
+        let n = v.results.len();
+        if n == 0 || prefix.is_empty() {
+            return None;
+        }
+        let want: Vec<char> = prefix.chars().flat_map(char::to_lowercase).collect();
+        let store = &v.index.store;
+        let from = (from as usize).min(n - 1);
+        (from..n)
+            .chain(0..from)
+            .find(|&row| {
+                v.results.id_at(row).is_some_and(|id| {
+                    let name = store.name(id).to_string();
+                    let mut have = name.chars().flat_map(char::to_lowercase);
+                    want.iter().all(|c| have.next() == Some(*c))
+                })
+            })
+            .map(|r| r as u64)
+    }
+
     /// Counts and sizes of rows `ranges` (inclusive) of view `view_id`, or of
     /// every row when `ranges` is empty (SB-001). Folder sizes count only
     /// with `include_folders` (`include_selected_folder_size_in_statusbar`).

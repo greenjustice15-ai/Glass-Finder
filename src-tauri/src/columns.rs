@@ -350,5 +350,12 @@ mod tests {
         let two = core.selection_summary(r.view_id, &[(1, 2)], false).unwrap();
         assert_eq!(two.count, 2);
         assert!(core.selection_summary(r.view_id + 1, &[], false).is_none());
+        // Type-ahead finds names by prefix from a row on, wrapping around.
+        assert_eq!(
+            core.find_row(r.view_id, "C.", 0),
+            Some(rows.iter().position(|x| x.name == "c.txt").unwrap() as u64)
+        );
+        assert_eq!(core.find_row(r.view_id, "a", 2), Some(0));
+        assert_eq!(core.find_row(r.view_id, "zz", 0), None);
     }
 }

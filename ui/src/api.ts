@@ -210,6 +210,8 @@ export const api = {
   getRows: (viewId: number, start: number, count: number, columns: string[] = []) =>
     invoke<RowsReply>("get_rows", { viewId, start, count, columns }),
   getColumns: () => invoke<ColumnInfo[]>("get_columns"),
+  findRow: (viewId: number, prefix: string, from: number) =>
+    invoke<number | null>("find_row", { viewId, prefix, from }),
   selectionSummary: (viewId: number, ranges: [number, number][], includeFolders: boolean) =>
     invoke<SelectionSummary | null>("selection_summary", { viewId, ranges, includeFolders }),
   getStatus: () => invoke<IndexStatus>("get_status"),

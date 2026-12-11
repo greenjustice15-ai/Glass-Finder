@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { normalizeShortcut } from "../keys";
+import { bindings } from "../keymap";
 import { actions, nav, OPTION_KEYS, OPTION_LABELS, useUi } from "../store";
 
 interface Item {
@@ -14,24 +15,42 @@ interface Item {
 
 const SEP: Item = { label: "-" };
 
-const OPTION_KEYS_TEXT: Partial<Record<(typeof OPTION_KEYS)[number], string>> = {
-  matchCase: "Ctrl+I",
-  matchWholeWord: "Ctrl+B",
-  matchPath: "Ctrl+U",
-  matchDiacritics: "Ctrl+M",
-  regex: "Ctrl+R",
+const OPTION_COMMANDS: Partial<Record<(typeof OPTION_KEYS)[number], string>> = {
+  matchCase: "search.matchCase",
+  matchWholeWord: "search.matchWholeWord",
+  matchPath: "search.matchPath",
+  matchDiacritics: "search.matchDiacritics",
+  regex: "search.regex",
 };
+
+const SORTS: [string, string][] = [
+  ["name", "Name"],
+  ["path", "Path"],
+  ["size", "Size"],
+  ["extension", "Extension"],
+  ["type", "Type"],
+  ["date-modified", "Date Modified"],
+  ["date-created", "Date Created"],
+  ["attributes", "Attributes"],
+  ["date-recently-changed", "Date Recently Changed"],
+  ["run-count", "Run Count"],
+  ["date-run", "Date Run"],
+];
 
 function useMenus(): { name: string; items: Item[] }[] {
   const request = useUi((s) => s.request);
   const lists = useUi((s) => s.lists);
+  const keymap = useUi((s) => s.keymap);
   useUi((s) => s.viewId);
+  const b = bindings(keymap);
+  // The first key of a command, as the menus show it.
+  const k = (id: string | undefined) => (id ? b.get(id)?.[0] : undefined);
   const search: Item[] = [
-    ...OPTION_KEYS.map((k) => ({
-      label: OPTION_LABELS[k],
-      keys: OPTION_KEYS_TEXT[k],
-      checked: request[k],
-      run: () => actions.toggleOption(k),
+    ...OPTION_KEYS.map((key) => ({
+      label: OPTION_LABELS[key],
+      keys: k(OPTION_COMMANDS[key]),
+      checked: request[key],
+      run: () => actions.toggleOption(key),
     })),
     SEP,
     { label: "Advanced Search...", run: () => actions.openDialog({ kind: "advancedSearch" }) },
@@ -51,11 +70,11 @@ function useMenus(): { name: string; items: Item[] }[] {
         if (name && name.trim() !== "") actions.addSearchAsFilter(name.trim());
       },
     },
-    { label: "Organize Filters...", keys: "Ctrl+Shift+F", run: () => actions.openDialog({ kind: "organizeFilters" }) },
+    { label: "Organize Filters...", keys: k("filters.organize"), run: () => actions.openDialog({ kind: "organizeFilters" }) },
   ];
   const bookmarks: Item[] = [
-    { label: "Add to Bookmarks...", keys: "Ctrl+D", run: () => actions.openDialog({ kind: "addBookmark" }) },
-    { label: "Organize Bookmarks...", keys: "Ctrl+Shift+B", run: () => actions.openDialog({ kind: "organizeBookmarks" }) },
+    { label: "Add to Bookmarks...", keys: k("bookmarks.add"), run: () => actions.openDialog({ kind: "addBookmark" }) },
+    { label: "Organize Bookmarks...", keys: k("bookmarks.organize"), run: () => actions.openDialog({ kind: "organizeBookmarks" }) },
   ];
   const folders = new Map<string, typeof lists.bookmarks>();
   for (const b of lists.bookmarks) folders.set(b.folder, [...(folders.get(b.folder) ?? []), b]);
@@ -67,20 +86,46 @@ function useMenus(): { name: string; items: Item[] }[] {
     }
   }
   const history: Item[] = [
-    { label: "Back", keys: "Alt+Left", disabled: !nav.canBack(), run: () => actions.navigate("back") },
-    { label: "Forward", keys: "Alt+Right", disabled: !nav.canForward(), run: () => actions.navigate("forward") },
-    { label: "Home", keys: "Alt+Home", run: () => actions.navigate("home") },
+    { label: "Back", keys: k("history.back"), disabled: !nav.canBack(), run: () => actions.navigate("back") },
+    { label: "Forward", keys: k("history.forward"), disabled: !nav.canForward(), run: () => actions.navigate("forward") },
+    { label: "Home", keys: k("history.home"), run: () => actions.navigate("home") },
     SEP,
     { label: "Search Suggestions", keys: "Ctrl+Space", run: () => void actions.suggest(useUi.getState().request.text) },
-    { label: "Show Search History...", keys: "Ctrl+H", run: () => actions.openDialog({ kind: "searchHistory" }) },
+    { label: "Show Search History...", keys: k("history.show"), run: () => actions.openDialog({ kind: "searchHistory" }) },
     { label: "Show Run History...", run: () => actions.openDialog({ kind: "runHistory" }) },
     SEP,
     { label: "History Options...", run: () => actions.openDialog({ kind: "historyOptions" }) },
   ];
+  const edit: Item[] = [
+    { label: "Copy Full Path", keys: k("list.copyPath"), run: () => void actions.copyPath(actions.target()) },
+    SEP,
+    { label: "Select All", keys: k("list.selectAll"), run: () => actions.selectAll() },
+    { label: "Invert Selection", keys: k("list.invertSelection"), run: () => actions.invertSelection() },
+  ];
+  const view: Item[] = [
+    ...SORTS.map(([name, label]) => ({
+      label: `Sort by ${label}`,
+      keys: k(`sort.${name}`),
+      checked: request.sort === name,
+      run: () => actions.sortBy(name),
+    })),
+    SEP,
+    { label: "Ascending", checked: !request.descending, run: () => request.descending && actions.sortBy(request.sort) },
+    { label: "Descending", checked: request.descending, run: () => !request.descending && actions.sortBy(request.sort) },
+    { label: "Mix Files and Folders", checked: request.sortMix, run: () => actions.setSortMix(!request.sortMix) },
+    { label: "Clear Secondary Sort", disabled: request.secondarySort === "", run: () => actions.clearSecondarySort() },
+    SEP,
+    { label: "Columns...", run: () => actions.openDialog({ kind: "addColumns" }) },
+    { label: "Size Columns to Fit", keys: k("columns.autoFit"), run: () => actions.autoFit(useUi.getState().columns.map((c) => c.name)) },
+  ];
+  const tools: Item[] = [{ label: "Keyboard Shortcuts...", keys: k("tools.keyboard"), run: () => actions.openDialog({ kind: "keyboard" }) }];
   return [
+    { name: "Edit", items: edit },
+    { name: "View", items: view },
     { name: "Search", items: search },
     { name: "Bookmarks", items: bookmarks },
     { name: "History", items: history },
+    { name: "Tools", items: tools },
   ];
 }
 

@@ -44,6 +44,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("clear_selection_on_search", "1"),
     ("show_size_in_statusbar", "1"),
     ("include_selected_folder_size_in_statusbar", "0"),
+    ("keyboard_shortcuts", ""),
 ];
 
 /// An INI file's values.

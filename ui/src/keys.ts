@@ -13,6 +13,7 @@ export interface KeyLike {
 
 /** Normalises a key name: letters upper case, named keys as written here. */
 function keyName(key: string): string {
+  if (key === "+") return "Plus";
   if (key.length === 1) return key === " " ? "Space" : key.toUpperCase();
   const named: Record<string, string> = {
     arrowup: "Up",
@@ -21,6 +22,7 @@ function keyName(key: string): string {
     arrowright: "Right",
     escape: "Esc",
     " ": "Space",
+    "+": "Plus",
   };
   return named[key.toLowerCase()] ?? key[0]!.toUpperCase() + key.slice(1);
 }

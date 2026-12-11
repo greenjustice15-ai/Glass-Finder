@@ -15,6 +15,7 @@ import {
 import { formatCount, formatDate } from "../format";
 import { toggleColumn } from "../columns";
 import { shortcutOf } from "../keys";
+import { bindings, COMMANDS, setKeys, usersOf } from "../keymap";
 import { actions, flagsOf, NO_FLAGS, OPTION_KEYS, OPTION_LABELS, useUi } from "../store";
 import { Button, Check, Dialog, Field, Select } from "./Dialog";
 
@@ -607,6 +608,68 @@ function AddColumns() {
   );
 }
 
+/** Tools > Keyboard Shortcuts (PARITY section 4): each command's keys,
+ * changeable; a key another command uses is taken from it. */
+function KeyboardShortcuts() {
+  const keymap = useUi((s) => s.keymap);
+  const [filter, setFilter] = useState("");
+  const [at, setAt] = useState(COMMANDS[0]!.id);
+  const current = bindings(keymap);
+  const f = filter.toLowerCase();
+  const shown = COMMANDS.filter((c) => f === "" || c.label.toLowerCase().includes(f) || (current.get(c.id) ?? []).join(" ").toLowerCase().includes(f));
+  const cmd = COMMANDS.find((c) => c.id === at)!;
+  const keys = current.get(at) ?? [];
+  const [typed, setTyped] = useState("");
+  const others = typed === "" ? [] : usersOf(typed, keymap).filter((id) => id !== at);
+  const add = () => {
+    if (typed === "") return;
+    let next = keymap;
+    for (const id of others) next = setKeys(next, id, (current.get(id) ?? []).filter((k) => k !== typed));
+    actions.setKeymap(setKeys(next, at, [...keys.filter((k) => k !== typed), typed]));
+    setTyped("");
+  };
+  return (
+    <Dialog title="Keyboard Shortcuts" width={560}>
+      <div className="flex flex-col gap-2">
+        <Field label="Show commands containing" value={filter} onChange={setFilter} />
+        <div className="h-64 overflow-auto rounded border border-neutral-300 bg-white dark:border-neutral-600 dark:bg-neutral-900" role="listbox">
+          {shown.map((c) => (
+            <div
+              key={c.id}
+              role="option"
+              aria-selected={c.id === at}
+              onClick={() => setAt(c.id)}
+              className={`flex cursor-default justify-between px-2 py-0.5 text-[13px] ${c.id === at ? "bg-blue-600 text-white" : ""}`}
+            >
+              <span>{c.label}</span>
+              <span className="opacity-70">{(current.get(c.id) ?? []).join(", ")}</span>
+            </div>
+          ))}
+        </div>
+        <div className="text-[13px]">
+          {cmd.label}: {keys.length === 0 ? "no shortcut" : keys.join(", ")}
+        </div>
+        <div className="flex items-end gap-2">
+          <div className="flex-1">
+            <ShortcutField value={typed} onChange={setTyped} />
+          </div>
+          <Button onClick={add} disabled={typed === ""}>Add</Button>
+          <Button onClick={() => actions.setKeymap(setKeys(keymap, at, []))} disabled={keys.length === 0}>Remove All</Button>
+          <Button onClick={() => actions.setKeymap(setKeys(keymap, at, cmd.keys))}>Default</Button>
+        </div>
+        {others.length > 0 && (
+          <div className="text-xs text-amber-700 dark:text-amber-400">
+            {typed} is used by {others.map((id) => COMMANDS.find((c) => c.id === id)?.label ?? id).join(", ")}; Add takes it from there.
+          </div>
+        )}
+        <div className="flex justify-end">
+          <Button onClick={() => actions.setKeymap({})}>Reset All</Button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
 /** The open dialog, if any. */
 export function Dialogs() {
   const dialog = useUi((s) => s.dialog);
@@ -630,5 +693,7 @@ export function Dialogs() {
       return <SetRunCount row={dialog.row} count={dialog.count} />;
     case "addColumns":
       return <AddColumns />;
+    case "keyboard":
+      return <KeyboardShortcuts />;
   }
 }
