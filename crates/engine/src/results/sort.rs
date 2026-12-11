@@ -37,7 +37,7 @@
 //! everything below it in path order; the log then says `restructured` and
 //! the sort data is built again.
 
-use super::collate::collate;
+use super::collate::{collate, collation_key};
 use crate::index::store::{EntryId, NO_PARENT, Store};
 use crate::query::ResultSet;
 use rayon::prelude::*;
@@ -187,32 +187,28 @@ pub(crate) struct SortParts {
 }
 
 impl SortIndex {
-    /// Builds the sort data for `store` (parallel; about half a second for
-    /// two million entries on a desktop CPU, see BENCHMARKS.md).
+    /// Builds the sort data for `store` (parallel; about 0.4 s for two
+    /// million entries on a desktop CPU, see BENCHMARKS.md). The names are
+    /// sorted once by their collation keys and ranked; the orders are then
+    /// sorts of integer keys.
     pub fn build(store: &Store) -> Self {
         let n = store.len();
-        let name = |id: u32| store.name(EntryId::new(id)).as_bytes();
         let parents = store.parents();
+        let folder = |id: u32| store.is_folder(EntryId::new(id));
+
+        // Every comparison below is of integers: the names are ranked once.
+        let NameRanks { collated, exact } = NameRanks::build(store);
 
         // Folder path ranks: a depth-first walk over the folders, children in
         // name order, numbers each folder in path order (a folder before
         // everything below it). Sibling folders never share a name byte for
-        // byte, so their order is (collation, bytes, id).
-        let mut folders: Vec<u32> = store
+        // byte, so their order is (collation, bytes, id): the exact rank.
+        let mut by_parent: Vec<(u32, u32, u32)> = store
             .iter()
-            .filter(|&id| store.is_folder(id))
             .map(EntryId::as_u32)
+            .filter(|&f| folder(f))
+            .map(|f| (parents[f as usize], exact[f as usize], f))
             .collect();
-        folders.par_sort_unstable_by(|&a, &b| cmp_names(name(a), name(b)).then(a.cmp(&b)));
-        let mut sibling_rank = vec![u32::MAX; n];
-        for (rank, &id) in folders.iter().enumerate() {
-            sibling_rank[id as usize] = rank as u32;
-        }
-        let mut by_parent: Vec<(u32, u32, u32)> = folders
-            .iter()
-            .map(|&f| (parents[f as usize], sibling_rank[f as usize], f))
-            .collect();
-        drop(sibling_rank);
         by_parent.par_sort_unstable();
         let mut folder_rank = vec![u32::MAX; n];
         let mut next = 0u32;
@@ -241,30 +237,39 @@ impl SortIndex {
             }
         };
 
-        let folder = |id: u32| store.is_folder(EntryId::new(id));
-        let mut name_order: Vec<u32> = store.iter().map(EntryId::as_u32).collect();
-        name_order.par_sort_unstable_by(|&a, &b| {
-            folder(b)
-                .cmp(&folder(a))
-                .then_with(|| collate(name(a), name(b)))
-                .then_with(|| parent_key(a).cmp(&parent_key(b)))
-                .then_with(|| name(a).cmp(name(b)))
-                .then(a.cmp(&b))
-        });
+        // Name order: folders first, the collation, the folder path, the
+        // bytes (the exact rank among names equal in the collation), the id.
+        let live: Vec<u32> = store.iter().map(EntryId::as_u32).collect();
+        let mut keyed: Vec<(u64, u64, u32)> = live
+            .par_iter()
+            .map(|&id| {
+                let i = id as usize;
+                let first = (u64::from(!folder(id)) << 32) | u64::from(collated[i]);
+                let then = (u64::from(parent_key(id)) << 32) | u64::from(exact[i]);
+                (first, then, id)
+            })
+            .collect();
+        keyed.par_sort_unstable();
+        let name_order: Vec<u32> = keyed.par_iter().map(|k| k.2).collect();
+        drop(keyed);
         let mut name_rank = vec![u32::MAX; n];
         for (rank, &id) in name_order.iter().enumerate() {
             name_rank[id as usize] = rank as u32;
         }
 
         // Path order: the folder path, then the name among the siblings
-        // (files and folders mixed).
-        let mut path_order: Vec<u32> = store.iter().map(EntryId::as_u32).collect();
-        path_order.par_sort_unstable_by(|&a, &b| {
-            parent_key(a)
-                .cmp(&parent_key(b))
-                .then_with(|| cmp_names(name(a), name(b)))
-                .then(a.cmp(&b))
-        });
+        // (files and folders mixed): collation, bytes, id.
+        let mut keyed: Vec<(u64, u32)> = live
+            .par_iter()
+            .map(|&id| {
+                let k = (u64::from(parent_key(id)) << 32) | u64::from(exact[id as usize]);
+                (k, id)
+            })
+            .collect();
+        drop(live);
+        keyed.par_sort_unstable();
+        let path_order: Vec<u32> = keyed.par_iter().map(|k| k.1).collect();
+        drop((keyed, collated, exact, folder_rank));
 
         let (size_order, date_order) = rayon::join(
             || store.size_column().map(|col| value_order(&name_order, col)),
@@ -403,20 +408,43 @@ impl SortIndex {
         if self.delta.is_none() {
             return self.clone();
         }
-        let [name_order, path_order, size_order, date_order] =
-            SortColumn::ALL.map(|column| self.all(store, column));
+        let (name_order, path_order) = rayon::join(
+            || self.all(store, SortColumn::Name),
+            || self.all(store, SortColumn::Path),
+        );
         let mut name_rank = vec![u32::MAX; store.len()];
         for (rank, &id) in name_order.iter().enumerate() {
             name_rank[id as usize] = rank as u32;
         }
+        // The value orders break ties by the new name ranks instead of
+        // comparing names.
+        let by_value = |column: SortColumn, col: &[u64]| {
+            self.merged(column, |a, b| {
+                col[a as usize]
+                    .cmp(&col[b as usize])
+                    .then(name_rank[a as usize].cmp(&name_rank[b as usize]))
+            })
+        };
+        let (size_order, date_order) = rayon::join(
+            || {
+                store
+                    .size_column()
+                    .map(|col| by_value(SortColumn::Size, col))
+            },
+            || {
+                store
+                    .date_modified_column()
+                    .map(|col| by_value(SortColumn::DateModified, col))
+            },
+        );
         Self::from_base(Base {
             generation: store.generation(),
             universe: store.len(),
             name_order,
             name_rank,
             path_order,
-            size_order: store.size_column().map(|_| size_order),
-            date_order: store.date_modified_column().map(|_| date_order),
+            size_order,
+            date_order,
         })
     }
 
@@ -446,15 +474,20 @@ impl SortIndex {
 
     /// The live ids in ascending `column` order.
     pub fn all(&self, store: &Store, column: SortColumn) -> Vec<u32> {
+        self.merged(column, |a, b| cmp_entries(store, column, a, b))
+    }
+
+    /// The live ids in ascending `column` order, `cmp` comparing them in
+    /// that order.
+    fn merged(&self, column: SortColumn, cmp: impl Fn(u32, u32) -> Ordering) -> Vec<u32> {
         let order = self.base.order(column);
         match &self.delta {
             None => order.to_vec(),
-            Some(d) => {
-                let kept = filter(order, None, d.left_out(column));
-                merge(kept, d.sorted(column), |a, b| {
-                    cmp_entries(store, column, a, b)
-                })
-            }
+            Some(d) => merge(
+                filter(order, None, d.left_out(column)),
+                d.sorted(column),
+                cmp,
+            ),
         }
     }
 
@@ -506,6 +539,92 @@ impl SortIndex {
                 merge(ids, &extra, |a, b| cmp_entries(store, column, a, b))
             }
         }
+    }
+}
+
+/// Two ranks per entry's name, `u32::MAX` for tombstones: equal ranks for
+/// equal names, and rank order is name order.
+struct NameRanks {
+    /// In [`collate`]'s order (names equal in the collation share a rank).
+    collated: Vec<u32>,
+    /// In [`cmp_names`]' order (the collation, then the bytes).
+    exact: Vec<u32>,
+}
+
+impl NameRanks {
+    /// Sorts the live names once, by their collation keys
+    /// ([`collation_key`]) and bytes. The keys (about a byte per character)
+    /// are temporary.
+    fn build(store: &Store) -> Self {
+        const PIECE: usize = 1 << 14;
+        let n = store.len();
+        let name = |id: u32| store.name(EntryId::new(id)).as_bytes();
+        let live: Vec<u32> = store.iter().map(EntryId::as_u32).collect();
+        // The keys of each piece of `live`, back to back, and their ends.
+        let pieces: Vec<(Vec<u8>, Vec<u32>)> = live
+            .par_chunks(PIECE)
+            .map(|chunk| {
+                let mut keys = Vec::with_capacity(chunk.len() * 24);
+                let mut ends = Vec::with_capacity(chunk.len());
+                for &id in chunk {
+                    collation_key(name(id), &mut keys);
+                    ends.push(keys.len() as u32);
+                }
+                (keys, ends)
+            })
+            .collect();
+        let key = |pos: u32| {
+            let (keys, ends) = &pieces[pos as usize / PIECE];
+            let j = pos as usize % PIECE;
+            let start = if j == 0 { 0 } else { ends[j - 1] as usize };
+            &keys[start..ends[j] as usize]
+        };
+        // (the key's first 8 bytes, the position in `live`), so most
+        // comparisons are of integers.
+        let mut order: Vec<(u64, u32)> = (0..live.len() as u32)
+            .into_par_iter()
+            .map(|pos| {
+                let k = key(pos);
+                let mut head = [0u8; 8];
+                let len = k.len().min(8);
+                head[..len].copy_from_slice(&k[..len]);
+                (u64::from_be_bytes(head), pos)
+            })
+            .collect();
+        let bytes = |pos: u32| name(live[pos as usize]);
+        order.par_sort_unstable_by(|x, y| {
+            x.0.cmp(&y.0)
+                .then_with(|| key(x.1).cmp(key(y.1)))
+                .then_with(|| bytes(x.1).cmp(bytes(y.1)))
+        });
+        // Per place in `order`: 2 when the key differs from the previous
+        // one, 1 when only the bytes do.
+        let steps: Vec<u8> = (0..order.len())
+            .into_par_iter()
+            .map(|i| {
+                let Some(prev) = i.checked_sub(1).map(|p| order[p]) else {
+                    return 0;
+                };
+                let cur = order[i];
+                if prev.0 != cur.0 || key(prev.1) != key(cur.1) {
+                    2
+                } else {
+                    u8::from(bytes(prev.1) != bytes(cur.1))
+                }
+            })
+            .collect();
+        drop(pieces);
+        let mut collated = vec![u32::MAX; n];
+        let mut exact = vec![u32::MAX; n];
+        let (mut c, mut e) = (0u32, 0u32);
+        for (&(_, pos), &step) in order.iter().zip(&steps) {
+            c += u32::from(step == 2);
+            e += u32::from(step != 0);
+            let id = live[pos as usize] as usize;
+            collated[id] = c;
+            exact[id] = e;
+        }
+        Self { collated, exact }
     }
 }
 

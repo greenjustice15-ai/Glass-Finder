@@ -10,7 +10,7 @@ mod collate;
 mod highlight;
 mod sort;
 
-pub use collate::collate;
+pub use collate::{collate, collation_key};
 pub use highlight::{Highlighter, Range16};
 pub(crate) use sort::SortParts;
 pub use sort::{SortColumn, SortIndex, cmp_names, delta_limit};
