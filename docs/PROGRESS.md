@@ -643,6 +643,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | M3.1 Full grammar | Parts a (values and the indexed columns), b (names and the tree), c (the rest of the value syntax), d (modifiers, entities, macros) and e (the property catalog) done locally | 2026-12-10 | the M3.1a to M3.1e commits |
 | M3.2 Oracle | Done: a (the harness: IPC3 client, oracle tree, 660-query corpus, golden format, runner, comparison test), b (the golden file from the reference copy, 149 differences) and c (136 differences resolved in the engine, 13 recorded as decisions; Everything's name order D-018); follow-up: collation keys bring the sort build back to 0.4 s at 2M | 2026-12-11 | the M3.2a to M3.2c commits and the collation-key commit |
 | M3.3 Search features | Done locally: filters, bookmarks, user macros, search and run history in Everything's CSV files, the global regex toggle, Advanced Search, highlighting options; menus, dialogs and shortcuts in the UI | 2026-12-11 | f4b2b76 |
+| M3.4 Results view | Done locally: any column, secondary and tertiary sorts, sort-mix, columns shown, moved, resized and saved, size formats, multi-selection, type-ahead, selection size in the status bar, editable keyboard shortcuts, Edit, View and Tools menus | 2026-12-11 | b0dac5c, 6e556f2 |
 
 ### M3.1a Values and the indexed columns
 
@@ -1040,3 +1041,48 @@ Design: ARCHITECTURE 3.3 ("Decisions made in M3.3"), 10; PARITY 1.11 to 1.15 and
 - `bookmark_remember_*` (BM-001), the date keywords of the Advanced Search dialog (ADV-007) and the other INI keys come with the Options (M3.6); `-bookmark` with the command line (M3.8); sessions (HIST-010) later.
 - The keyboard shortcuts are fixed for now; Everything's numeric shortcut codes in an imported `Filters.csv` read as none (D-050).
 - Not verified: the app in a real window (no simulated keystrokes on this machine; the dialogs were checked by type checks and the build only), the GitHub Actions run, the tests on Linux.
+
+### M3.4 Results view
+
+Design: ARCHITECTURE 3.3 ("Decisions made in M3.4"), 3.6, 9; PARITY 3.1, 3.2, 3.4, 3.5 and 4; D-052 (results view details), D-053 (editable shortcuts).
+
+**Built**
+
+- Engine, `results::spec`: `SortSpec` (up to three `SortKey`s, each a saved column or any property, with its direction, and `mix`). `SortedResults::with_spec` reads the saved order when the spec is one saved column (the fast path of M1.4, unchanged); any other spec sorts the result ids: saved columns by their ranks (a small result set is ranked by sorting it with the saved order, a large one by one pass over the order), sizes and dates by value, names with folders mixed by collation key, other properties by `props::Column` values or by `ExtraValues` (values the app keeps, such as the run count). Unknown values come last in both directions; ties go by the name order, then the id. Large sets sort in parallel; the sort checks the cancel token between steps.
+- Engine, `props`: the Type column has a fallback text ("File folder", "PDF File", "File"); `type:` searches are unchanged.
+- App, `columns.rs`: column names to sort keys, the sort spec from a request, `RunValues` (run count and date run as sort keys), cell values for any column (`RowColumns`, dates in ms), the column catalog (`ColumnInfo`, the thirteen core columns first). `SearchRequest` takes the sort by property name, the secondary and tertiary sorts and `sortMix`; rows carry the values of the extra columns asked for (`get_rows` with `columns`); `get_columns`, `selection_summary` (count, files, folders and size over row ranges), `find_row` (type-ahead). Results settings in the INI with Everything's keys (`sort`, `sort_ascending`, `secondary_sort`, ..., `sort_mix`, `size_descending_first`, `date_descending_first`, `size_standard`, `clear_selection_on_search`, `include_selected_folder_size_in_statusbar`) and `columns`, `size_format`, `keyboard_shortcuts`.
+- UI, `columns.ts`: the column layout (parse, format, show and hide, move, resize, clamp), cell formatting for every kind (size formats and standards, attributes, durations, dates, numbers), Ctrl+1 to Ctrl+9. `selection.ts`: a selection as sorted row ranges with anchor and focus (single, extend, extend and keep, toggle, focus only, all, invert, contains, count, clamp).
+- UI, the results list: columns in pixels from the layout; header click sorts, Shift+click sets the secondary sort, arrows show all three; drag the edge to resize, double-click it to auto-fit, drag a header to move it; the header menu (core columns, More Columns..., Size Columns to Fit, Remove, Search &lt;column&gt;..., Mix Files and Folders, Clear Secondary Sort); the More Columns dialog with every property. Multi-selection with click, Shift, Ctrl, Ctrl+Shift and the keys (Shift extends, Ctrl moves the focus, Space and Ctrl+Space, Ctrl+A); right-click keeps a selection that contains the row; type-ahead jumps by name. The status bar shows the selection count and size. The sort and the columns are saved and read at start.
+- UI, `keymap.ts`: every window command with Everything's default keys, in the global, search and list scopes; Tools > Keyboard Shortcuts changes them (a key another command uses is taken from it) and saves only the changes. Edit (Copy Full Path, Select All, Invert Selection), View (Sort by eleven columns, Ascending, Descending, Mix Files and Folders, Clear Secondary Sort, Columns..., Size Columns to Fit) and Tools menus; the menus show the current keys.
+- `bench_report`: three sorts without a saved order (extension then size, size then path, name with folders mixed).
+
+**Tests**
+
+- `results::spec::tests` (5): one saved column reads its order; secondary and tertiary keys; unknown values last in both directions; extra keys (the run count) and mixed folders; a cancelled sort returns nothing.
+- App, `columns::tests` (4): names become keys; the column list starts with the core columns; views sort by any column, rows carry values, the selection summary and type-ahead through `Core`. The `core` tests use the new request fields.
+- `props::tests::every_name_is_a_function` allows the Type column's text source.
+- UI: `columns.test.ts` (4: layout parse and format, show, move, resize; formats; cells), `selection.test.ts` (2), `keymap.test.ts` (2: default keys in their scopes; changing, saving and resetting keys).
+
+**Results** (2M synthetic entries, `bench_report`, the M3.3 build and this one alternately from a detached worktree, on battery power): the search and saved-order rows are within the spread of the two builds (`rep` 4.2 and 4.1 ms p50 for the old build, 4.4 and 4.7 ms for the new one; `regex:` 19.6 and 20.3 against 20.0 and 22.8 ms; `audio:` 10.7 and 10.9 against 10.7 and 11.1 ms; switching to a saved order 0.9 to 1.2 ms for all results in both). The new sorts: for `rep` (17 664 results) 3.8 to 5.4 ms p50, for all 2M entries 160 ms (size then path) to 640 to 720 ms (extension then size, names with folders mixed). At 1M on the same machine, ranking a small result set by sorting it instead of reading the whole order took the `rep` case from 5.7 to 6.3 ms down to 1.7 to 2.5 ms. To be measured again on mains power.
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo test --release -p gf-engine --test oracle` | 3 passed |
+| `cargo test --workspace` | Exit 0, 336 tests in 33 binaries |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npx tsc --noEmit`, `npx vitest run`, `npx vite build` (in `ui`) | Exit 0; 28 tests in 8 files; 292 kB of JavaScript |
+| `bench_report -- 2000000`, old and new build alternately, twice (battery) | No regression in the existing rows |
+
+**Limits**
+
+- A sort over all 2M entries by a column without a saved order takes 0.2 to 0.7 s; it runs on the search thread and can be cancelled by the next keystroke, but shows no progress yet (SORT-007). Properties that are not gathered (P5) sort as unknown.
+- The filter bar and the filter and bookmark sidebars (FLT-008, BM-004) moved to the views of P4 (VIEW-008); `runcount:` and `daterun:` as search functions wait for the property work (HIST-006).
+- Type shows a fallback name, not the shell's type name (D-052); folder sizes in the Size column wait for the indexing options (M3.7).
+- Type-ahead has no Backspace editing and the status bar shows no jump text (SEL-003, SB-007; VERIFY how Everything edits it). Selected item details in the status bar and its format tokens (SB-002, SB-003) come with the Options (M3.6), the views other than details with P4.
+- The app's `core` snapshot and journal tests failed three times while `bench_report` ran at the same time on all cores, and passed in each run without it: their waits are timing-sensitive under full load (a follow-up, not caused by this milestone).
+- Not verified: the app in a real window (no simulated keystrokes on this machine; column dragging, the dialogs and the keys were checked by type checks, unit tests and the build only), the GitHub Actions run, the tests on Linux.

@@ -77,6 +77,7 @@ The engine is a library. It has no UI code and no Tauri dependency. The query mo
 | `history` | Search history and run history (CSV files compatible with Everything's) (M3.3: built as `lists`, with filters, bookmarks and user macros) |
 | `lists` | M3.3: filters, bookmarks, user macros, search and run history; their CSV files (D-050) and the macro table they make (`macro_table`) |
 | `query::macros`, `query::advanced` | M3.3: expansion of user macros before parsing (D-051); the Advanced Search dialog's search text |
+| `results::spec` | M3.4: sorts without a saved order: up to three keys of any column or property, sort-mix, unknown last (`SortSpec`, `SortedResults::with_spec`, D-052) |
 
 ### 3.2 Entry store
 
@@ -232,6 +233,19 @@ Code: `gf_engine::lists` (`Table`, `Filters`, `Bookmarks`, `UserMacros`, `Search
 - **Settings in an INI with Everything's keys.** `settings.rs` reads `[Glass Finder]` `key=value` lines; unset keys read as defaults and only keys that were set are written. M3.3 uses the history and highlighting keys; the Options dialog (M3.6) adds the rest to the same file.
 - **The UI holds copies.** The lists and settings are fetched once and after each save; dialogs edit a copy and save the whole list, so the CSV files are written once per OK. Shortcuts of filters and bookmarks are stored as text and matched against key events by physical key (`Ctrl+Shift+1` works on any keyboard layout).
 - **Not built in this part.** Filter bar and sidebars (FLT-008, BM-004; with the layout in M3.4), `bookmark_remember_*` (M3.6), `and-filter:`/`or-filter:` (MOD-037, MOD-038; not found in the 1.5 binary), the run count and date run as columns and functions (M3.4), sessions (HIST-010), `-bookmark` (M3.8).
+
+#### Decisions made in M3.4 (results view)
+
+Code: `gf_engine::results::{SortSpec, SortKey, ExtraValues, NoExtra}` (`results/spec.rs`), `SortedResults::with_spec`, `props::TextSource::Type`; in the app `columns.rs` and the `Core` methods `rows_with`, `selection_summary`, `find_row`; in the UI `columns.ts`, `selection.ts`, `keymap.ts`, `ResultsList`, `MenuBar`, `Dialogs`.
+
+- **Saved orders stay the fast path.** A sort by one column that has a saved order (name, path, size, date modified, as in 3.6) still reads it; nothing about the snapshot format or the delta changed. Everything else is a `SortSpec` of up to three keys and `mix`, sorted over the result ids. Each key is turned into one vector per result first (ranks from a saved order, numbers, or collation keys with the raw bytes), so the comparator reads arrays and never the store. A small result set (under 1/32 of the store) is ranked by sorting it with the saved order; otherwise one pass over the whole order fills a rank table. This keeps a typed search with an unusual sort at a few milliseconds and a sort of all 2M entries under a second.
+- **Unknown last, ties by name.** Unknown values (no size, a property not gathered) sort last in both directions, like Everything's empty cells; ties go by the name order, then the entry id, so a sort is always total and stable across runs (D-052).
+- **Values kept outside the store are an `ExtraValues`.** The run count and date run live in the app's run history, not the store; `RunValues` gives them to the sort and to the cells by entry id. Property gatherers (P5) will plug in the same way.
+- **Rows carry only the columns asked for.** `get_rows` takes the value columns of the layout; name, path, size, date modified, run count and date run keep their own fields. The row cache is reset when the value columns change.
+- **A selection is ranges, sizes are summed in the core.** The UI holds sorted row ranges with an anchor and a focus, so Ctrl+A over 2M rows is one range; the status bar asks the core for the count and size of those ranges (`selection_summary`), which reads the store and never ships rows.
+- **Shortcuts are commands with ids.** The window's keys go through one table (`keymap.ts`) of commands, scopes and default keys; changes are stored by command id (D-053). Menus read their key text from the same table, so a changed key shows everywhere.
+- **Not built in this part.** Sort progress for slow properties (SORT-007, with P5), shell type names (D-052), the status bar's item details and format tokens (SB-002, SB-003; M3.6), the other views, sidebars and tabs (P4), and with them the filter bar and the filter and bookmark sidebars that M3.3 left for this part (FLT-008, BM-004, VIEW-008). The run count and date run are columns and sort keys; as search functions they wait for the property work (HIST-006).
+
 
 ### 3.4 Memory budget and the WebView2 caveat
 

@@ -531,27 +531,27 @@ Name and path are always indexed and always fast-sorted.
 
 ### 3.1 Columns (P2 basic, P3 full)
 
-- [ ] COL-001 Core: Name, Path, Size, Extension, Type, Date Modified, Date Created, Date Accessed, Attributes, Date Recently Changed, Run Count, Date Run, File List Filename
-- [ ] COL-002 Folder size shown in the Size column for folders when indexed
-- [ ] COL-003 Every property in section 1.10 is available as a column (Add Columns dialog, "Show advanced properties") M3.1e: the engine side, `props::Column` (a value for any entry and a sort key, unknown last) for all 418 properties; the dialog comes with M3.4. Tests `props::tests::columns_read_and_sort`
-- [ ] COL-004 Show, hide, reorder, resize; auto-fit (Ctrl+Plus); widths saved
-- [ ] COL-005 Header right-click: Add column(s), Search &lt;property&gt;... (appends that function), Find &lt;property&gt; Duplicates **1.5**
-- [ ] COL-006 Size display: standard JEDEC / IEC / Metric; format Auto / Bytes / KB / MB
-- [ ] COL-007 Date, time, duration, bitrate, sample rate, GPS, aspect ratio and file ID display formats (INI `*_format`)
+- [x] COL-001 Core: Name, Path, Size, Extension, Type, Date Modified, Date Created, Date Accessed, Attributes, Date Recently Changed, Run Count, Date Run, File List Filename M3.4: all thirteen are columns (`src-tauri/src/columns.rs` `CORE`); Type falls back to Explorer-like names ("File folder", "PDF File") until shell types are read (D-052); File List Filename is empty until file lists (M3.7). Tests `columns::tests::the_column_list_starts_with_the_core_columns`, `columns::tests::views_sort_by_any_column_and_rows_carry_values`
+- [~] COL-002 Folder size shown in the Size column for folders when indexed M3.4: the Size column shows a folder size when the store has one; folder sizes are gathered with the indexing options (M3.7)
+- [x] COL-003 Every property in section 1.10 is available as a column (Add Columns dialog, "Show advanced properties") M3.1e: the engine side, `props::Column` (a value for any entry and a sort key, unknown last) for all 418 properties; the dialog comes with M3.4. Tests `props::tests::columns_read_and_sort` M3.4: View > Columns... and the header menu's More Columns... list every property; ones with no values yet only with "Show properties not gathered yet". Rows carry the values of the extra columns (`Core::rows_with`). Tests `columns::tests::views_sort_by_any_column_and_rows_carry_values`
+- [x] COL-004 Show, hide, reorder, resize; auto-fit (Ctrl+Plus); widths saved M3.4: drag the header edge to resize, drag a header to move it, double-click the edge or Ctrl+Plus to auto-fit, header menu to show and hide; saved as `columns=name:280,path:400,...` (D-052). Tests `ui/src/columns.test.ts`
+- [~] COL-005 Header right-click: Add column(s), Search &lt;property&gt;... (appends that function), Find &lt;property&gt; Duplicates **1.5** M3.4: More Columns, Remove, Size Columns to Fit, Search &lt;column&gt;... (appends `&lt;column&gt;:` and focuses the search box). Find Duplicates comes with duplicate mode (P4)
+- [x] COL-006 Size display: standard JEDEC / IEC / Metric; format Auto / Bytes / KB / MB M3.4: `size_standard` (JEDEC, IEC, Metric) and `size_format` (Auto, Bytes, KB, MB; KB by default, D-052) in the INI, set on the View page of Options (M3.6). Tests `ui/src/columns.test.ts`
+- [~] COL-007 Date, time, duration, bitrate, sample rate, GPS, aspect ratio and file ID display formats (INI `*_format`) M3.4: dates in the system locale, durations as h:mm:ss, attributes as letters, numbers grouped; the `*_format` INI keys come with the Options dialog (M3.6)
 
 ### 3.2 Sorting (P2 basic, P3 full)
 
-- [ ] SORT-001 Click a header to sort; click again to reverse; animated indicator
+- [x] SORT-001 Click a header to sort; click again to reverse; animated indicator M3.4: any header; an arrow shows the primary order, hollow arrows the secondary and tertiary. No animation (D-052)
 - [~] SORT-002 Default sort: Name, then Path. M1.4: the name order breaks ties by the folder path; size and date break ties by that name order (D-038). M3.2c: Everything's name order (folders first, D-018), checked against all oracle entries. The UI default is Name. Tests `results::sort::tests::equal_names_sort_by_folder_path`, `size_and_date_sort_with_unknown_last_and_name_ties`
-- [ ] SORT-003 "Sort date descending first", "Sort size descending first"
-- [ ] SORT-004 Secondary and tertiary sorts **1.5**
-- [ ] SORT-005 Folders first (ascending/descending) and sort-mix
-- [ ] SORT-006 Sort shortcuts Ctrl+1 to Ctrl+9 (section 4)
-- [ ] SORT-007 Sort by any property; non-indexed properties are gathered then sorted, with progress
+- [x] SORT-003 "Sort date descending first", "Sort size descending first" M3.4: `size_descending_first` and `date_descending_first`, both on by default (VERIFY Everything's defaults); they apply to every size and date column
+- [x] SORT-004 Secondary and tertiary sorts **1.5** M3.4: Shift+click sets the secondary sort, the old secondary becomes the tertiary; View > Clear Secondary Sort; saved with Everything's keys (`secondary_sort`, `tertiary_sort`, `*_ascending`). Tests `results::spec::tests::secondary_and_tertiary_keys`
+- [x] SORT-005 Folders first (ascending/descending) and sort-mix M3.4: folders first in the name order (M3.2c), View > Mix Files and Folders (`sort_mix`) mixes them. Folders first applies to the name order only (D-052). Tests `results::spec::tests::extra_keys_and_mixed_folders`
+- [x] SORT-006 Sort shortcuts Ctrl+1 to Ctrl+9 (section 4) M3.4: Ctrl+1 to Ctrl+9 (KEY-036), editable
+- [~] SORT-007 Sort by any property; non-indexed properties are gathered then sorted, with progress M3.4: any column sorts; a column with a saved order reads it, any other sort compares the values (`SortSpec`, `results::spec`), unknown values last in both directions. A property not gathered yet sorts as unknown: gathering with progress comes with property indexing (P5). Tests `results::spec::tests::*`
 
 ### 3.3 Views (P2 details, P4 thumbnails)
 
-- [ ] VIEW-001 Details view (default)
+- [x] VIEW-001 Details view (default) M3.4: the details view with any columns
 - [ ] VIEW-002 Thumbnails: medium 64, large 128 (default), extra large 256; min 32, max 256; Ctrl+Alt+Plus/Minus to grow or shrink
 - [ ] VIEW-003 Large icons view
 - [ ] VIEW-004 Ctrl+mouse wheel changes the view; Ctrl+Shift+1/2/3/6 shortcuts
@@ -568,15 +568,15 @@ Name and path are always indexed and always fast-sorted.
 
 ### 3.4 Selection and navigation (P2)
 
-- [ ] SEL-001 Click, Shift, Ctrl, Ctrl+Shift selection with all navigation keys (section 4.2)
-- [ ] SEL-002 Select all (Ctrl+A); Space selects, Ctrl+Space toggles
-- [ ] SEL-003 Type-ahead "jump to" with Backspace
-- [ ] SEL-004 "Clear selection on search" option (default on); keep focus options
+- [x] SEL-001 Click, Shift, Ctrl, Ctrl+Shift selection with all navigation keys (section 4.2) M3.4: click, Shift+click, Ctrl+click, Ctrl+Shift+click, and the keys of KEY-015; a selection is a list of row ranges (`ui/src/selection.ts`), so selecting millions of rows costs nothing. Tests `ui/src/selection.test.ts`
+- [x] SEL-002 Select all (Ctrl+A); Space selects, Ctrl+Space toggles M3.4: Ctrl+A in the list (in the search box it selects the text), Space, Ctrl+Space; Edit > Invert Selection
+- [~] SEL-003 Type-ahead "jump to" with Backspace M3.4: letters typed in the list within a second jump to the next row whose name starts with them, a repeated letter cycles (`Core::find_row`). Backspace in the jump text does not (VERIFY how Everything edits it). Tests `columns::tests::views_sort_by_any_column_and_rows_carry_values`
+- [~] SEL-004 "Clear selection on search" option (default on); keep focus options M3.4: `clear_selection_on_search` (on by default); the focus options come with M3.6
 - [ ] SEL-005 Auto-scroll when dragging past the edge
 
 ### 3.5 Status bar (P2 basic, P3 full)
 
-- [ ] SB-001 Result count; selection count; total size (selection, or all results)
+- [x] SB-001 Result count; selection count; total size (selection, or all results) M3.4: "N objects · M selected · size"; the size of the selection comes from the core over the row ranges (`Core::selection_summary`), folders only with `include_selected_folder_size_in_statusbar`. Tests `columns::tests::views_sort_by_any_column_and_rows_carry_values`
 - [ ] SB-002 Selected item details (format `statusbar_selected_item_format`)
 - [ ] SB-003 Format tokens `$f $n $p $s $e $t $m $c $a $b $d $r $u $l $o $x $y $z $$`
 - [~] SB-004 Indicators for active options (for example `CASE`) and the active filter; double-click to turn off M3.3: the options that are on and the filter; double-click clears the filter. Double-click on an option indicator comes with the status bar of M3.4
@@ -624,7 +624,7 @@ Name and path are always indexed and always fast-sorted.
 
 ## 4. Keyboard shortcuts (P2 core, P3 all; every binding editable)
 
-Scopes: Global, Search Edit, Result List (Options > Keyboard).
+Scopes: Global, Search Edit, Result List (Options > Keyboard). M3.4: the commands of the window, with Everything's default keys, are editable in Tools > Keyboard Shortcuts and saved as `keyboard_shortcuts` (D-053); the movement keys of KEY-015 and KEY-016 are fixed. Tests `ui/src/keymap.test.ts`.
 
 ### 4.1 Search box
 
@@ -640,24 +640,24 @@ Scopes: Global, Search Edit, Result List (Options > Keyboard).
 - [ ] KEY-011 Delete recycle · Shift+Delete permanent
 - [ ] KEY-012 Left / Right scroll horizontally · Ctrl+Left / Ctrl+Right scroll a page
 - [ ] KEY-013 Enter open · Ctrl+Enter open path · Alt+Enter properties
-- [ ] KEY-014 Ctrl+Plus auto-fit columns
-- [ ] KEY-015 Up, Down, Page Up, Page Down, Home, End move focus and selection; with Shift extend; with Ctrl move focus only; with Ctrl+Shift extend and keep
-- [ ] KEY-016 Space select focused · Ctrl+Space toggle focused · Escape cancel
-- [ ] KEY-017 Ctrl+A select all · Ctrl+C / Ctrl+Insert copy · Ctrl+X cut · Ctrl+V / Shift+Insert paste
-- [ ] KEY-018 Ctrl+Shift+C copy full path · Ctrl+E read extended information
+- [x] KEY-014 Ctrl+Plus auto-fit columns M3.4 (Ctrl+Plus and Ctrl+=)
+- [x] KEY-015 Up, Down, Page Up, Page Down, Home, End move focus and selection; with Shift extend; with Ctrl move focus only; with Ctrl+Shift extend and keep M3.4: in the search box the keys select one row
+- [~] KEY-016 Space select focused · Ctrl+Space toggle focused · Escape cancel M3.4: Space and Ctrl+Space; Escape clears the search or hides the window (Phase 2)
+- [~] KEY-017 Ctrl+A select all · Ctrl+C / Ctrl+Insert copy · Ctrl+X cut · Ctrl+V / Shift+Insert paste M3.4: Ctrl+A; copy, cut and paste of files come with M3.5
+- [~] KEY-018 Ctrl+Shift+C copy full path · Ctrl+E read extended information Phase 2: Ctrl+Shift+C; Ctrl+E with property indexing (P5)
 - [ ] KEY-019 Shift+F10 / Menu key context menu
-- [ ] KEY-020 Printable characters jump to name; Backspace edits the jump text
+- [~] KEY-020 Printable characters jump to name; Backspace edits the jump text M3.4: see SEL-003
 
 ### 4.3 Global (any search window)
 
 - [ ] KEY-030 Escape or Ctrl+W close window · F1 help · Ctrl+F1 about
-- [ ] KEY-031 F3, Ctrl+F, Alt+D focus and select the search box
+- [x] KEY-031 F3, Ctrl+F, Alt+D focus and select the search box M3.4
 - [ ] KEY-032 F5 reload · F11 full screen · Ctrl+` debug console
 - [ ] KEY-033 Ctrl+Tab / Ctrl+Shift+Tab cycle windows or tabs · Tab / Shift+Tab move between search box and list
 - [ ] KEY-034 Alt+1/2/3/4 window size presets · Alt+P preview pane
 - [ ] KEY-035 Ctrl+Shift+1 extra large thumbnails · Ctrl+Shift+2 large · Ctrl+Shift+3 medium · Ctrl+Shift+6 details · Ctrl+Alt+Plus / Minus thumbnail size
-- [ ] KEY-036 Ctrl+1 name · Ctrl+2 path · Ctrl+3 size · Ctrl+4 extension · Ctrl+5 type · Ctrl+6 date modified · Ctrl+7 date created · Ctrl+8 attributes · Ctrl+9 date recently changed
-- [x] KEY-037 Ctrl+B whole word · Ctrl+I match case · Ctrl+M diacritics · Ctrl+R regex · Ctrl+U match path Phase 2 and M3.3 (Ctrl+R); editable bindings come with M3.4
+- [x] KEY-036 Ctrl+1 name · Ctrl+2 path · Ctrl+3 size · Ctrl+4 extension · Ctrl+5 type · Ctrl+6 date modified · Ctrl+7 date created · Ctrl+8 attributes · Ctrl+9 date recently changed M3.4: the Sort by commands of the keymap (`ui/src/keymap.ts`), editable
+- [x] KEY-037 Ctrl+B whole word · Ctrl+I match case · Ctrl+M diacritics · Ctrl+R regex · Ctrl+U match path Phase 2 and M3.3 (Ctrl+R); editable bindings come with M3.4 editable since M3.4
 - [x] KEY-038 Ctrl+D bookmark · Ctrl+Shift+B organize bookmarks · Ctrl+Shift+F organize filters M3.3
 - [ ] KEY-039 Ctrl+N new window · Ctrl+T new tab (see D-001)
 - [ ] KEY-040 Ctrl+O open file list · Ctrl+S export · Ctrl+P options · Ctrl+Q exit
@@ -676,13 +676,13 @@ Scopes: Global, Search Edit, Result List (Options > Keyboard).
 ## 5. Menus (P3)
 
 - [ ] MENU-001 File: New Window, New Tab, Open File List, Close File List, Export, Exit
-- [ ] MENU-002 Edit: Undo, Undo History, Cut, Copy, Paste, Copy Full Path, Select All, Invert Selection, Advanced Rename (VERIFY items beyond Undo)
-- [ ] MENU-003 View: Details, thumbnail sizes, Large Icons, Preview, Folders, Filters, Bookmarks sidebars, Filter bar, Status bar, Full screen, On top, Window size, Text size, Sort by, Goto (Show All History)
+- [~] MENU-002 Edit: Undo, Undo History, Cut, Copy, Paste, Copy Full Path, Select All, Invert Selection, Advanced Rename (VERIFY items beyond Undo) M3.4: Copy Full Path, Select All, Invert Selection; the rest with M3.5
+- [~] MENU-003 View: Details, thumbnail sizes, Large Icons, Preview, Folders, Filters, Bookmarks sidebars, Filter bar, Status bar, Full screen, On top, Window size, Text size, Sort by, Goto (Show All History) M3.4: Sort by (eleven columns), Ascending, Descending, Mix Files and Folders, Clear Secondary Sort, Columns..., Size Columns to Fit; the rest with M3.6 and P4
 - [x] MENU-004 Search: Advanced Search, Match Case, Whole Word, Path, Diacritics, Prefix, Suffix, Ignore Punctuation, Ignore White-space, Enable Regex, the filter list, Add to filters, Organize filters M3.3: `ui/src/components/MenuBar.tsx`
 - [x] MENU-005 Bookmarks: Add to Bookmarks, Organize Bookmarks, bookmark list M3.3: with the bookmark folders as headings
 - [~] MENU-006 History: Find Search History, Restore Previous Session, Recently Closed Tabs, Recently Closed Windows, Home, Show All History **1.5** M3.3: Back, Forward, Home, suggestions, search and run history windows, history options; sessions and closed tabs and windows wait for HIST-010
 - [ ] MENU-007 Index: Index Journal, Pause/Update, Rescan, Force Rebuild **1.5**
-- [ ] MENU-008 Tools: Options, File List Editor, Import and Export Settings, Debug (Config) 
+- [~] MENU-008 Tools: Options, File List Editor, Import and Export Settings, Debug (Config)  M3.4: Keyboard Shortcuts...; Options with M3.6
 - [ ] MENU-009 Help: Search Syntax, Regular Expression Syntax, About
 - [ ] MENU-010 Option to hide the menu; full-screen menu **1.5**
 
@@ -910,6 +910,8 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-049 | `$property:` substitution in `sibling:` (FN-040, FN-091) | Everything 1.5.0.1424 finds nothing for `sibling:$stem:.raw` and the other `$property:` forms. Glass Finder keeps the substitution the documentation describes; the 10 corpus queries are recorded in `oracle/differences.txt` | Decided (M3.2c): differs from the reference build on purpose |
 | D-050 | Format of the lists (FLT-011, BM-001, HIST-005, HIST-006; the filters and bookmarks pages are 404) | CSV as Everything 1.5 writes it, with the column names found in its binary: columns are read by header name (case, spaces, `-` and `_` ignored; 1.4 names such as `Sort Ascending` accepted), Everything's names are written, the header is not quoted, text fields are, lines end with CRLF, UTF-8 without BOM. Columns Glass Finder does not use are kept per bookmark. A keyboard shortcut is stored as text (`Ctrl+Shift+1`); a numeric one reads as none. Dates are FILETIME. Files live in `%APPDATA%\GlassFinder`, beside `GlassFinder.ini`, whose keys are Everything's (`search_history_enabled`, ...) | resolved |
 | D-051 | How filters and macros combine with the search (FLT-006, SYN-017, BM-003) | A filter is ANDed with the search and its terms are not highlighted; its own match settings apply to its text only. Macros of the lists (`Macros.csv` first, then filters', then bookmarks') win over the built-in macros and functions of the same name, not over modifiers; `::name:` keeps the built-in meaning. `$param:` in a macro is replaced by the value; without it a value is ANDed (`name:value` = `<macro> value`). Nothing is expanded in quotes, after `regex:` or after a `*` modifier; expansion stops at depth 8 and does not expand a macro inside itself | resolved (the OR of FLT-006 is VERIFY) |
+| D-052 | Results view details (COL, SORT) | Folders come first in the name order only; `sort_mix` mixes them. A sort that has no saved order compares values, unknown values last in both directions, ties by the name order. The Type column shows "File folder", "&lt;EXT&gt; File" or "File" until shell types are read; `type:` searches stay unknown. Columns are saved as `columns=name:280,path:400,...` (Everything's `column_*` keys are per column number and are not read). `size_format` is 0 Auto, 1 Bytes, 2 KB (the default), 3 MB. No sort animation | resolved |
+| D-053 | Editable keyboard shortcuts | Commands have ids (`search.matchCase`, `sort.size`, ...) and Everything's default keys; changes are saved as `keyboard_shortcuts=id=Ctrl+X;F3|id2=` with only the changed commands. Assigning a key that another command uses takes it from that command. The movement keys are fixed. Everything's numeric key codes in its INI are not read | resolved |
 | D-039 | What exactly is highlighted (Highlighting page: "matched text") | Every occurrence of each term's literal text, with the term's case and diacritic folding, for terms outside a NOT; for a wildcard term each literal piece between the wildcards (anchored pieces only at the anchor); whole-word terms only at word edges; `regex:` terms their matches. Name terms in the name column, path terms (`path:`, text with `\`) in both columns. Shown bold | VERIFY |
 
 ## 16. Not implemented (N/A)
