@@ -993,4 +993,4 @@ Design: ARCHITECTURE 3.6 ("Building", "Rebasing"); D-018 unchanged. The name ord
 
 - The build briefly needs more memory on top of the sort data: the keys (about the names' length again) and 16 bytes per entry to sort them, then the two ranks (8 bytes per entry) and the name-order tuples (24). All of it is freed before the build returns.
 - The delta update and a sort with a delta still compare with `collate` (a few thousand entries); only the build and the rebase use ranks.
-- Not verified: the GitHub Actions run and the tests on Linux.
+- GitHub Actions run 48873474914 for 6694572: success (Linux fmt, clippy, test; Windows clippy, test; cargo-deny; UI).
