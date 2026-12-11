@@ -641,7 +641,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | Milestone | Status | Date | Commit |
 |---|---|---|---|
 | M3.1 Full grammar | Parts a (values and the indexed columns), b (names and the tree), c (the rest of the value syntax), d (modifiers, entities, macros) and e (the property catalog) done locally | 2026-12-10 | the M3.1a to M3.1e commits |
-| M3.2 Oracle | Done: a (the harness: IPC3 client, oracle tree, 660-query corpus, golden format, runner, comparison test), b (the golden file from the reference copy, 149 differences) and c (136 differences resolved in the engine, 13 recorded as decisions; Everything's name order D-018) | 2026-12-11 | the M3.2a to M3.2c commits |
+| M3.2 Oracle | Done: a (the harness: IPC3 client, oracle tree, 660-query corpus, golden format, runner, comparison test), b (the golden file from the reference copy, 149 differences) and c (136 differences resolved in the engine, 13 recorded as decisions; Everything's name order D-018); follow-up: collation keys bring the sort build back to 0.4 s at 2M | 2026-12-11 | the M3.2a to M3.2c commits and the collation-key commit |
 
 ### M3.1a Values and the indexed columns
 
@@ -956,7 +956,41 @@ Design: ARCHITECTURE 3.3, 3.6 and 11.1; decisions D-018, D-023, D-024, D-033, D-
 
 **Limits**
 
-- Building the sort data takes 1.2 s at 2M instead of 0.5 s: the collation compares unit by unit. It is needed only after a folder rename or move, a compaction or a first start; a precomputed collation key per name would bring it back.
+- Building the sort data takes 1.2 s at 2M instead of 0.5 s: the collation compares unit by unit. It is needed only after a folder rename or move, a compaction or a first start; a precomputed collation key per name would bring it back (done in the follow-up below).
 - Not measured, assumed from the rest of the fold: `ß`, `ı` and full-width letters with Match Diacritics (the fold is off there, as measured for `ø`, `æ`, `ł`); date parts and durations that cannot be read (they still match nothing); the tie order of the path, size and date columns (D-038).
 - The corpus and probes are those of M3.2b; checking the open assumptions means new probes and running the reference copy again.
 - Not verified: the GitHub Actions run and the tests on Linux; the app on C:.
+
+### M3.2c follow-up: collation keys for the sort build
+
+Design: ARCHITECTURE 3.6 ("Building", "Rebasing"); D-018 unchanged. The name order is the same as in M3.2c, only computed differently.
+
+**Built**
+
+- `results::collation_key`: a byte string per name whose byte order is exactly `collate`'s order. Units that are not ignored become self-delimiting codes in the order symbol < digit run < letter (Latin, then the other scripts) < pictograph: one byte for an ASCII symbol (its rank in Windows' order) and for `a` to `z`, otherwise a class or script byte plus the rank or code point in an order-preserving variable length (1 to 5 bytes). A digit run is a header byte, the count of its significant digits and the digits, so `9` < `10` and `007` = `7`; an ignored character still ends a run.
+- `SortIndex::build` sorts the live names once by key (8-byte integer prefix first, then the whole key, then the bytes) and ranks them: a collated rank and an exact rank per entry. The folder walk, the name order and the path order then sort integer tuples. The keys and ranks are temporary; the stored sort data stays 20 bytes per entry (40.0 MB at 2M, the vectors are now allocated to their exact length).
+- `SortIndex::rebased` merges the name and path orders in parallel, then the size and date orders, which break ties by the new name ranks instead of comparing names.
+
+**Tests**
+
+- `key_order_is_collate_order` and `key_order_is_collate_order_after_a_shared_start` (proptest, 4096 cases each): key order equals `collate` on random names built from ASCII letters, digit runs with leading zeros, hyphens, apostrophes, the Unicode dashes, symbols, control characters, combining marks, letters of Latin, Greek, Cyrillic, Armenian, Georgian, kana, Hebrew, Arabic, Devanagari, Hangul and Han (with and without decompositions and Everything's expansions), compatibility digits, emoji and random characters. Checked against two deliberate faults (leading zeros kept, pictographs before Greek): both fail at once.
+- `keys_of_unpaired_surrogates_follow_collate`: WTF-8 names with a lone surrogate.
+- The existing sort tests (`orders_agree_with_the_comparison`, `a_delta_sorts_like_a_fresh_build`, ...) and `name_order_matches_everything` (oracle, all 20 089 entries) pass unchanged.
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo test --release -p gf-engine --test oracle` | 3 passed; the name order of all 20 089 entries unchanged |
+| `cargo test --workspace` | Exit 0 |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `cargo run --release -p gf-engine --example bench_report -- 2000000` (mains power) | Sort data built in 395 / 409 ms (1269 / 1419 ms for the M3.2c build in the same conditions); rebase 24 / 38 ms instead of 28 to 31 / 48 to 49 ms; sort data 40.0 MB; BENCHMARKS.md |
+
+**Limits**
+
+- The build briefly needs more memory on top of the sort data: the keys (about the names' length again) and 16 bytes per entry to sort them, then the two ranks (8 bytes per entry) and the name-order tuples (24). All of it is freed before the build returns.
+- The delta update and a sort with a delta still compare with `collate` (a few thousand entries); only the build and the rebase use ranks.
+- Not verified: the GitHub Actions run and the tests on Linux.
