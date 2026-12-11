@@ -79,7 +79,7 @@ Release build, 12 threads, 100 timed runs per row after 3 warm-up runs; p50 / p9
 |---|---|
 | Synthetic tree generated | 0.59 s |
 | Store built | 0.20 s, 9.78 million entries per second |
-| Sort data built | 525 ms |
+| Sort data built | 525 ms (1198 ms with Everything's collation, M3.2c) |
 | Memory | store 89.4 MB (44.7 bytes per entry) + sort data 40.4 MB (20.2) = 64.9 bytes per entry |
 | Snapshot file | 129.4 MB, 64.7 bytes per entry |
 | Snapshot save (with flush) | 108 ms (3 runs, median) |
@@ -132,6 +132,8 @@ The four M3.1c rows were measured on battery power (the laptop was unplugged), 1
 The six M3.1d rows come from a run on 2026-12-10, again on battery power, 100 runs per row; the other rows of that run were within about 1 ms of the table. `nopunc:` cannot search the raw names for its literal (punctuation may split it), so it scans for the literal's rarest byte and checks that an ASCII name holds every byte of the literal before folding it: 52.6 ms p50 when every name was folded, 31.7 ms with an ASCII byte loop for the fold, 18.6 ms with the byte checks. `audio:` (41 extensions) took 14.5 ms while the extensions were compared one by one; a binary search brought it to 10.8 ms. Measure the M3.1c and M3.1d rows again on mains power before comparing.
 
 The five M3.1e rows come from a run on 2026-12-10, on battery power, 100 runs per row; the other rows of that run were within about 0.5 ms of the table. A property that is not gathered resolves to nothing when the query is parsed. `sibling:$stem:.raw` took 242 ms as a pass over the whole store with the standard hasher, 58 ms once the pass only built the table and the term became a per-entry test on what the other terms leave (the JPEGs), and 31 ms with only the names ending in the template's literal tail (`.raw`) in the table. With wildcards in the template every name goes into a table sorted by folder and folded name, and each entry looks up the siblings that start with its expansion's literal prefix; `sibling:$stem:.*` alone expands all 2 million entries, hence 254 ms. Measure the M3.1c to M3.1e rows again on mains power before comparing.
+
+M3.2c (2026-12-11, mains power, 100 runs per row, 2M only): building the sort data takes 1198 ms instead of 525 ms, because the name order now uses Everything's collation (D-018: folders first, numbers by value, hyphens ignored, scripts in Everything's order) instead of comparing case-folded bytes; the rebase takes 29 / 46 ms (1 000 / 11 908 changed entries) instead of 24 / 39 ms, and the sort data 40.8 MB. Every query row was within the usual spread of the table (the slowest change: `ext:jpg;png;gif` 8.1 ms p50, `sibling:$stem:.*` 316 ms, `regex:` 22.4 ms). On mains power the M3.1c to M3.1e rows read: `dmyear:2015..2018` 7.6 ms, `dm:*-12-25` 7.5 ms, `dmyear:2020 report` 5.5 ms, `prefix:rep` 5.5 ms, `nopunc:reportfinal` 21.4 ms, `wildcards:*[0-9]#.mp3` 11.1 ms, `audio:` 11.6 ms, `sibling-count:<3` 8.3 ms (p50). Result counts that changed on purpose: `dmdow:saturday;sunday dmtime:9pm..11pm` finds 47 528 (a time range now ends at its end time, D-044), `sibling-count:<3` 33 689 (the roots are siblings of each other), `sibling:$stem:.*` 18 602 (wildcard patterns fold one character to one, D-024).
 
 | Sort switch to | Everything (2 000 000 results) | `rep` (17 664 results) |
 |---|---|---|

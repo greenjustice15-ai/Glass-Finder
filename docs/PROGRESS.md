@@ -641,7 +641,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | Milestone | Status | Date | Commit |
 |---|---|---|---|
 | M3.1 Full grammar | Parts a (values and the indexed columns), b (names and the tree), c (the rest of the value syntax), d (modifiers, entities, macros) and e (the property catalog) done locally | 2026-12-10 | the M3.1a to M3.1e commits |
-| M3.2 Oracle | Parts a (the harness: IPC3 client, oracle tree, 660-query corpus, golden format, runner, comparison test) and b (the golden file from the reference copy, 149 differences recorded) done locally; c (working through the differences, the name sort order D-018) next | 2026-12-10 | the M3.2a and M3.2b commits |
+| M3.2 Oracle | Done: a (the harness: IPC3 client, oracle tree, 660-query corpus, golden format, runner, comparison test), b (the golden file from the reference copy, 149 differences) and c (136 differences resolved in the engine, 13 recorded as decisions; Everything's name order D-018) | 2026-12-11 | the M3.2a to M3.2c commits |
 
 ### M3.1a Values and the indexed columns
 
@@ -921,3 +921,42 @@ The engine's test passes with these recorded; `target/oracle/report.txt` lists e
 - The differences are recorded, not resolved: M3.2c works through each group, changes the engine or records a decision, and removes the lines.
 - The order is not compared yet (D-018, D-038, M3.2c).
 - The golden file holds the corpus of this part; changing the corpus or the probes means running the reference copy again.
+
+### M3.2c Working through the differences
+
+Design: ARCHITECTURE 3.3, 3.6 and 11.1; decisions D-018, D-023, D-024, D-033, D-038, D-041, D-043 to D-046 (updated), D-048 and D-049 (new). The reference copy was not run again: everything here is read from the M3.2b golden file.
+
+**What changed**
+
+| Group | Queries | Engine now |
+|---|---|---|
+| Name order (D-018, D-038) | the empty search | Folders first, then Everything's collation (`results::collate`): `-`, `'`, the Unicode hyphens and dashes and combining marks ignored but ending a number; numbers by value; symbol < digit < letter < pictograph; ASCII symbols in Everything's order; letters by script, then by the folded letter; then the folder path, the bytes, the id. All 20 089 entries in Everything's order (new test `name_order_matches_everything`) |
+| Folding (D-023, D-024) | 106 | The diacritic fold is the compatibility decomposition without marks plus Everything's expansions (`æ` → `ae`, `ø` → `o`, `ł` → `l`, `ß` → `ss`, `ı` → `i`, full width, the en dash → `-`), also with Match Case; `ς` folds like `σ`; wildcard patterns fold one character to one (`text::Folded`, `Folding::single`) |
+| Operators (D-033) | 5 | An empty operand matches everything, a negated one nothing: `\|` at either end finds all, `!` alone, at the end or before white space nothing |
+| Values (D-041, D-044, D-048) | 8 | An unreadable size, count or date is 0; `!` inside `attrib:` is ignored; `stem:` alone needs a stem; `ext:` never matches folders or names ending with `.`, and `ext:tar.gz` compares the last dotted parts; a `dmtime:` range ends at its end time |
+| Functions (D-043, D-046) | 9 | `parent-name:`, `ancestor-name:`, `child:`, `descendant:` match a part of the name; `parent-path:` is the parent's location (new `Function::ParentPath`); `long-name:` matches nothing; roots are siblings of each other |
+| Wildcard paths (D-045, WC-004, WC-006) | 8 | A wildcard path pattern may start at any path component (`*\docs\*`, `path:*.txt`); `wildcards:` matches the whole name even without a wildcard and `\` escapes there; a lone `\` finds the folders |
+| Substitution (D-049) | 10 | Kept: the reference build finds nothing for `sibling:$stem:...`, Glass Finder keeps the documented substitution |
+| Unknown (D-046) | 3 | Kept: a property that is not gathered matches `unknown` for every entry; Everything, reading a file list, matches nothing |
+
+`oracle/differences.txt` now holds only the 13 kept queries, with their decisions. The comparison test also fails when a listed query matches Everything again, so the list cannot go stale. The old unit tests that encoded the replaced guesses (a dangling `!` or `\|` ignored, `attrib:!A` as a negation, whole names in the name functions, `\` as the path separator under `wildcards:`) now test Everything's behaviour.
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo test --release -p gf-engine --test oracle` | 3 passed: 660 queries, 13 recorded differences; the name order of all 20 089 entries |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | Exit 0 |
+| `PROPTEST_CASES=3000 cargo test --release -p gf-engine --test query_model` | 4 passed (the first run found a naive-evaluator gap for path wildcards with Match Suffix; fixed, the seeds are kept in `query_model.proptest-regressions`) |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `cargo run --release -p gf-engine --example bench_report -- 2000000` (mains power) | Sort data built in 1198 ms (525 ms before); queries within the usual spread; BENCHMARKS.md |
+
+**Limits**
+
+- Building the sort data takes 1.2 s at 2M instead of 0.5 s: the collation compares unit by unit. It is needed only after a folder rename or move, a compaction or a first start; a precomputed collation key per name would bring it back.
+- Not measured, assumed from the rest of the fold: `ß`, `ı` and full-width letters with Match Diacritics (the fold is off there, as measured for `ø`, `æ`, `ł`); date parts and durations that cannot be read (they still match nothing); the tie order of the path, size and date columns (D-038).
+- The corpus and probes are those of M3.2b; checking the open assumptions means new probes and running the reference copy again.
+- Not verified: the GitHub Actions run and the tests on Linux; the app on C:.
