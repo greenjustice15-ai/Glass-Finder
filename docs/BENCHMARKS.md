@@ -231,6 +231,14 @@ Criterion 0.7.0, same day, after `bench_report`; the `build` and `sort_switch` g
 
 The query means are up to 40% above the `bench_report` medians of the same operations (`rep` 3.0 against 2.1 ms, regex 13.8 against 10.6 ms). Criterion runs each benchmark for seconds without pauses, so the machine runs hotter and the mean includes the slow tail. A first run with criterion 0.8.2 gave similar numbers (10–50% above, regex 16.1 ms); 0.8 was dropped because it needs a C compiler for its `alloca` dependency, which the Linux cross-check on Windows does not have. Criterion compares each run with the previous one in `target\criterion` (`build/sort_data` was reported 18% slower than in the 0.8.2 run: noise of this machine, the same code). For comparing runs this does not matter, as long as they run the same way.
 
+### Checks after Phase 3 milestones
+
+Each milestone that changes the engine runs `bench_report` at 2M against the build before it (alternately, from a detached worktree when the machine is noisy). Only the rows that moved are listed; PROGRESS.md has the details.
+
+| Milestone | Conditions | Result |
+|---|---|---|
+| M3.3 Search features | battery, old and new build alternately, two runs each | No regression: `rep` 4.1–4.6 ms p50 for both builds, `regex:` 19.0–21.7 ms, `audio:` 10.6 against 10.9–11.0 ms, refinement 0.9–1.0 ms, sort data 330–384 ms. To be measured again on mains power |
+
 ## App (from PROGRESS.md)
 
 | Measure | Result | Source |

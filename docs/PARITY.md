@@ -59,7 +59,7 @@ Where 1.4 and 1.5 disagree (for example Ctrl+T, `len:`, the Picture/Image filter
 - [x] SYN-014 Entities `&sp: &vert: &excl: &lt: &gt: &quot: &#n: &#xn: &quest: &ast:` **1.5** M3.1d: in term text and function values, also in quotes; names ignore case; `&#0:`, surrogates and unknown names stay literal. The characters are literal: `&vert:` is no OR, `&ast:` and `&quest:` (and `#`, `[`, `]` from `&#n:`) are no wildcards (D-045). Tests `query::lex::tests::entities`, `query::modifier_tests::entities`, `query_model`
 - [~] SYN-015 Function and modifier names are case-insensitive, and their dashes are optional (`date-modified:` = `datemodified:`). M1.3: modifier names (case-insensitive, dashes optional); function names come with M3.1. Tests `query::lex::tests::names_ignore_case_and_dashes`, `query::parse::tests::syn_015_019_modifier_names`
 - [x] SYN-016 `*` after a modifier or function name makes the rest of the query literal (`regex*:`, `wildcards*:`) **1.5**. M1.3: works after any modifier. Tests `query::parse::tests::syn_016_star_makes_the_rest_literal`, `query::tests::syn_016_star_literal`
-- [ ] SYN-017 `::` prefix forces the built-in meaning when a user macro has the same name **1.5**
+- [x] SYN-017 `::` prefix forces the built-in meaning when a user macro has the same name **1.5** M3.3: `query::macros::Macros::expand` drops the `::` and leaves the term to the parser. Test `lists::tests::macros_from_the_lists_search_like_their_filters`
 - [x] SYN-018 `?` prefix makes a modifier apply to the rest of the query **1.5**. M1.3: applies to the whole query, terms before it included (D-028). Tests `query::parse::tests::syn_018_global_modifiers`, `query::tests::syn_018_global_modifiers`
 - [x] SYN-019 `no-` prefix disables a modifier (`no-case:`). 1.4 spellings without the dash also work (`nocase:`). M1.3; `no` works on every modifier (D-036). Tests `query::parse::tests::syn_015_019_modifier_names`, `query::tests::syn_015_019_modifier_spelling`
 - [x] SYN-020 Modifiers apply to `< >` groups as well as single terms. M1.3: text modifiers are inherited, `file:`/`folder:` filter the group (D-031). Tests `query::parse::tests::syn_020_modifiers_on_groups`, `query::tests::syn_020_modifiers_on_groups`
@@ -99,7 +99,7 @@ Each option exists as a menu toggle, a status bar indicator, a Home default, a f
 - [~] OPT-006 Match suffix (end of words): `suffix:` / `no-suffix:` **1.5** M3.1d: `SearchOptions::match_suffix` and the modifiers (MOD-009); the menu item waits for M3.6. Tests `query::modifier_tests::*`, `query_model`
 - [~] OPT-007 Ignore punctuation: `ignore-punctuation:` / `nopunc:` **1.5** M3.1d: `SearchOptions::ignore_punctuation` and the modifiers (MOD-003); which characters count: D-045; the menu item waits for M3.6. Tests `query::modifier_tests::*`, `query_model`
 - [~] OPT-008 Ignore white-space: `ignore-whitespace:` / `nows:` **1.5** M3.1d: `SearchOptions::ignore_whitespace` and the modifiers (MOD-004); the menu item waits for M3.6. Tests `query::modifier_tests::*`, `query_model`
-- [ ] OPT-009 Regex (global toggle): Ctrl+R. When on, all normal syntax is off and the whole search is one regex
+- [x] OPT-009 Regex (global toggle): Ctrl+R. When on, all normal syntax is off and the whole search is one regex M3.3: see RX-002
 - [x] OPT-010 Wildcards on or off (INI `wildcards`). M1.3: `SearchOptions::wildcards`. Test `query::tests::wildcards`
 - [ ] OPT-011 Pinyin (INI `pinyin`, default 0)
 
@@ -349,8 +349,8 @@ Functions marked † need the property system (Windows Property System, then bui
 
 ### 1.11 Macros and filters (P3)
 
-- [ ] FLT-001 Default filters: Everything, Audio, Compressed, Document, Executable, Folder, Image (1.4 name: Picture), Video
-- [~] FLT-002 Default macros: `audio:`, `zip:`, `doc:`, `exe:`, `image:` (1.4 `pic:`, kept as an alias), `video:`. Folder filter = `folder:` M3.1d: the six macros are built in (`audio:` ... `video:`, `pic:` too), with a value they AND it (`audio:song`); user filters and macros wait for the filters (M3.6). Tests `query::modifier_tests::*`, `query_model`
+- [x] FLT-001 Default filters: Everything, Audio, Compressed, Document, Executable, Folder, Image (1.4 name: Picture), Video M3.3: `lists::Filters::defaults`, with the macros of FLT-002; a `Filters.csv` with the 1.4 resource names (`EVERYTHING`, `PICTURE`, ...) reads as these. Tests `lists::tests::default_filters_are_everythings`, `lists::tests::filters_round_trip_and_read_everything_14`
+- [x] FLT-002 Default macros: `audio:`, `zip:`, `doc:`, `exe:`, `image:` (1.4 `pic:`, kept as an alias), `video:`. Folder filter = `folder:` M3.1d: the six macros are built in (`audio:` ... `video:`, `pic:` too), with a value they AND it (`audio:song`). M3.3: a filter's, a bookmark's or a `Macros.csv` macro of the same name overrides them (D-051). Tests `query::modifier_tests::*`, `query_model`, `lists::tests::macros_from_the_lists_search_like_their_filters`
 - [x] FLT-003 Default filter search text, exactly as built into 1.5.0.1424b: M3.1d: the macros use these lists verbatim (`query::parse::macro_extensions`). Tests `query::modifier_tests::*`, `query_model`
   - Audio: `ext:aac;ac3;adt;adts;aif;aifc;aiff;amr;ape;au;cda;dts;ec3;fla;flac;lpcm;m1a;m2a;m3u;m3u8;m4a;m4b;m4p;mid;midi;mka;mp2;mp3;mpa;mpc;oga;ogg;opus;ra;rmi;snd;wav;wax;weba;wma`
   - Compressed: `ext:7z;ace;arj;bz2;cab;gz;gzip;jar;r00;r01;r02;r03;r04;r05;r06;r07;r08;r09;r10;r11;r12;r13;r14;r15;r16;r17;r18;r19;r20;r21;r22;r23;r24;r25;r26;r27;r28;r29;rar;tar;tgz;z;zip`
@@ -359,20 +359,20 @@ Functions marked † need the property system (Windows Property System, then bui
   - Image: `ext:ani;apng;avif;avifs;bmp;bpg;cur;dds;gif;heic;heics;heif;heifs;hif;ico;jfi;jfif;jif;jpe;jpeg;jpg;jxl;jxr;pcx;png;psb;psd;svg;tga;tif;tiff;wdp;webp;wmf`
   - Video: `ext:3g2;3gp;3gp2;3gpp;amv;asf;asx;avi;bdmv;bik;d2v;divx;drc;dsa;dsm;dss;dsv;evo;f4v;flc;fli;flic;flv;hdmov;ifo;ivf;m1v;m2p;m2t;m2ts;m2v;m4v;mkv;mod;mov;mp2v;mp4;mp4v;mpe;mpeg;mpg;mpls;mpv2;mpv4;mts;ogm;ogv;ogx;pss;pva;qt;ram;ratdvd;rm;rmm;rmvb;roq;rpm;smil;smk;swf;tod;tp;tpr;ts;tts;uvu;vob;vp6;webm;wm;wmp;wmv;wmx;wvx`
   - Folder: `folder:`. Everything: no filter
-- [ ] FLT-004 Filter fields: name, search text, macro, keyboard shortcut, match case, whole word, path, diacritics, regex (plus prefix, suffix, punctuation and white-space **1.5**) (VERIFY, the filters page is 404)
-- [ ] FLT-005 Organize Filters dialog (Ctrl+Shift+F): add, edit, remove, reorder, restore defaults
-- [ ] FLT-006 Filter is applied without changing the search box text. It combines with the search by OR unless `and-filter:` is used
-- [ ] FLT-007 Search menu > Add to filters...
-- [ ] FLT-008 Filter bar, filters sidebar, filter dropdown **1.5**
+- [x] FLT-004 Filter fields: name, search text, macro, keyboard shortcut, match case, whole word, path, diacritics, regex (plus prefix, suffix, punctuation and white-space **1.5**) (VERIFY, the filters page is 404) M3.3: all of them (`lists::Filter`, `MatchFlags`); the column names are read from the 1.5 binary (D-050). The match flags apply to the filter's own text only. Tests `lists::tests::*`, `userapi::tests::filters_macros_and_regex_in_searches`
+- [x] FLT-005 Organize Filters dialog (Ctrl+Shift+F): add, edit, remove, reorder, restore defaults M3.3: `ui/src/components/Dialogs.tsx` (`OrganizeFilters`); an empty list saved restores the defaults. Test `userapi::tests::filters_macros_and_regex_in_searches`
+- [~] FLT-006 Filter is applied without changing the search box text. It combines with the search by OR unless `and-filter:` is used M3.3: applied without changing the text, ANDed with the search (`Query::filtered`, D-051); an empty search with a filter lists the filter's matches. The OR and `and-filter:` part could not be confirmed (VERIFY: no such string in the 1.5 binary). Tests `lists::tests::a_filter_restricts_the_search_and_is_not_highlighted`, `userapi::tests::filters_macros_and_regex_in_searches`
+- [x] FLT-007 Search menu > Add to filters... M3.3: the current search and its match settings become a new filter (`actions.addSearchAsFilter`)
+- [~] FLT-008 Filter bar, filters sidebar, filter dropdown **1.5** M3.3: the dropdown right of the search box and the filters in the Search menu; the bar and the sidebar wait for M3.4 (layout)
 - [x] FLT-009 Macros combine (`audio:|video:`) M3.1d: macros are function terms, so they combine like any term. Tests `query::modifier_tests::*`, `query_model`
-- [ ] FLT-010 Status bar shows the active filter. Double-click it to clear
-- [ ] FLT-011 Saved to `Filters.csv`
+- [x] FLT-010 Status bar shows the active filter. Double-click it to clear M3.3: `StatusBar.tsx` (`Indicators`)
+- [x] FLT-011 Saved to `Filters.csv` M3.3: in `%APPDATA%\GlassFinder` (D-050). Tests `lists::tests::filters_round_trip_and_read_everything_14`, `userdata::tests::lists_are_saved_and_loaded_again`
 
 ### 1.12 Regex (P3)
 
 - [~] RX-001 Perl-compatible syntax (implementation: `regex` crate, falling back to `fancy-regex` for look-around and back-references; differences recorded here as found). M1.3: `regex` crate only (no look-around or back-references yet); an invalid pattern is literal text (D-026)
-- [ ] RX-002 Global toggle: whole search is one regex, normal syntax off
-- [~] RX-003 `regex:` per term; `regex*:` makes the rest literal; patterns with spaces need quotes. M1.3: `regex:` per term and `regex*:` done; the global toggle (RX-002) is not
+- [x] RX-002 Global toggle: whole search is one regex, normal syntax off M3.3: `SearchOptions::regex`, the same as `regex*:` before the text; Ctrl+R, the Search menu and the `.*` button. The oracle's regex rows now use it. Tests `lists::tests::global_regex_toggle_makes_the_text_one_regex`, `oracle`, `query_model`
+- [x] RX-003 `regex:` per term; `regex*:` makes the rest literal; patterns with spaces need quotes. M1.3: `regex:` per term and `regex*:` done; the global toggle is RX-002 (M3.3)
 - [x] RX-004 Matches the name by default, the full path when Match Path is on or the pattern contains `\\` (VERIFY). M1.3: rule as written (D-032). Test `query::tests::path_terms`
 - [x] RX-005 `case:` applies (`case:regex:content:^FOO`). M1.3 for names and paths (`case:regex:^Song`); `content:` comes later. Test `query::tests::match_options_and_modifiers`
 - [ ] RX-006 `regex:content:` matches file contents
@@ -381,32 +381,32 @@ Functions marked † need the property system (Windows Property System, then bui
 
 ### 1.13 Bookmarks (P3) (VERIFY, the bookmarks page is 404)
 
-- [ ] BM-001 Bookmark = search text plus remembered settings: case, whole word, path, diacritics, regex, sort, view, filter, index (each controlled by `bookmark_remember_*`)
-- [ ] BM-002 Add to Bookmarks (Ctrl+D), Organize Bookmarks (Ctrl+Shift+B), the Bookmarks menu
-- [ ] BM-003 A bookmark can have a macro keyword and a keyboard shortcut
+- [~] BM-001 Bookmark = search text plus remembered settings: case, whole word, path, diacritics, regex, sort, view, filter, index (each controlled by `bookmark_remember_*`) M3.3: search, the nine match settings, filter, sort and order; columns Glass Finder does not use yet (view, index, file list, host, columns) are kept as they were read (D-050). The `bookmark_remember_*` settings wait for M3.6. Tests `lists::tests::bookmarks_round_trip_and_keep_unknown_columns`, `userapi::tests::bookmarks_keep_unknown_columns_and_sort_names`
+- [x] BM-002 Add to Bookmarks (Ctrl+D), Organize Bookmarks (Ctrl+Shift+B), the Bookmarks menu M3.3: `Dialogs.tsx`, `MenuBar.tsx` (folders as headings)
+- [x] BM-003 A bookmark can have a macro keyword and a keyboard shortcut M3.3: the macro searches the bookmark's text (D-051); the shortcut applies the bookmark. Tests `userapi::tests::bookmarks_keep_unknown_columns_and_sort_names`, `ui/src/keys.test.ts`
 - [ ] BM-004 Bookmarks sidebar **1.5**
 - [ ] BM-005 `-bookmark <name>` on the command line
 
 ### 1.14 Search history and run history (P3)
 
-- [ ] HIST-001 Search history: off by default; a search is recorded on Enter or when an action is taken on a result
-- [ ] HIST-002 Keep for N days or forever; "Clear Now"
-- [ ] HIST-003 Suggestions: Ctrl+Space; "Always show search suggestions" option; dropdown with Alt+Up / Alt+Down
-- [ ] HIST-004 Show all history (Ctrl+H / Ctrl+Shift+H), sorted by search, count or date
-- [ ] HIST-005 Stored in `Search History.csv`
-- [ ] HIST-006 Run history: each open increments the run count and sets the date run. Stored in `Run History.csv`
-- [ ] HIST-007 "Set Run Count..." on the context menu. Keep N days or forever. Clear Now
-- [ ] HIST-008 Enter in the search box focuses the result with the highest run count
-- [ ] HIST-009 Navigation history: Back (Alt+Left, mouse back), Forward (Alt+Right), Home (Alt+Home)
+- [x] HIST-001 Search history: off by default; a search is recorded on Enter or when an action is taken on a result M3.3: `search_history_enabled` (default 0). Test `userapi::tests::search_history_needs_the_setting`
+- [x] HIST-002 Keep for N days or forever; "Clear Now" M3.3: `search_history_keep_forever`, `search_history_days_to_keep` (pruned when a search is recorded); History options dialog, Clear Now in the history window. Test `lists::tests::search_history_records_prunes_and_suggests`
+- [x] HIST-003 Suggestions: Ctrl+Space; "Always show search suggestions" option; dropdown with Alt+Up / Alt+Down M3.3: entries that start with the typed text first, then the ones that contain it, most recent first (`SearchHistory::suggestions`, `search_history_suggestion_max` 8). Test `userapi::tests::search_history_needs_the_setting`
+- [~] HIST-004 Show all history (Ctrl+H / Ctrl+Shift+H), sorted by search, count or date M3.3: Ctrl+H opens the window, sorted by search, count or date; Ctrl+Shift+H is not bound yet (its meaning is not documented, VERIFY)
+- [x] HIST-005 Stored in `Search History.csv` M3.3: Everything's columns `Search,Search Count,Last Search Date` (FILETIME). Test `userdata::tests::lists_are_saved_and_loaded_again`
+- [x] HIST-006 Run history: each open increments the run count and sets the date run. Stored in `Run History.csv` M3.3: `run_history_enabled` (default 1); rows carry `runCount` and `dateRun`; columns `Filename,Run Count,Last Run Date`. The columns in the results list and `runcount:` / `daterun:` come with M3.4. Tests `userapi::tests::run_history_marks_rows_and_picks_the_top_one`, `lists::tests::run_history_finds_its_entries`
+- [x] HIST-007 "Set Run Count..." on the context menu. Keep N days or forever. Clear Now M3.3: 0 removes the record. Test `userapi::tests::run_history_marks_rows_and_picks_the_top_one`
+- [x] HIST-008 Enter in the search box focuses the result with the highest run count M3.3: `Core::top_run_row` (ties: the more recently run, then the higher row); the first row when nothing was run. Test `userapi::tests::run_history_marks_rows_and_picks_the_top_one`
+- [x] HIST-009 Navigation history: Back (Alt+Left, mouse back), Forward (Alt+Right), Home (Alt+Home) M3.3: a typed search is recorded after 0.8 s without typing, any other change at once (`ui/src/nav.ts`). Test `ui/src/nav.test.ts`
 - [ ] HIST-010 Session store: restore previous session, recently closed tabs and windows (24 each), save delay 15 s **1.5**
 
 ### 1.15 Highlighting (P3)
 
-- [~] HL-001 Highlight matched text in name and path columns (default on). M1.4: engine `results::Highlighter` and the results list (bold); name terms mark the name, path terms both columns; every occurrence of each term's literal text outside a NOT (D-039). No option to turn it off yet (OPTS-006). Tests `results::highlight::tests::*`, `results::tests::rows_carry_path_size_date_and_highlights`
-- [ ] HL-002 "Highlight filename only" option; max highlight length 4096; max OR paths 65536
+- [x] HL-001 Highlight matched text in name and path columns (default on). M1.4: engine `results::Highlighter` and the results list (bold); name terms mark the name, path terms both columns; every occurrence of each term's literal text outside a NOT (D-039). M3.3: `highlight_search_terms` turns it off; a filter's terms are not highlighted. Tests `results::highlight::tests::*`, `results::tests::rows_carry_path_size_date_and_highlights`
+- [~] HL-002 "Highlight filename only" option; max highlight length 4096; max OR paths 65536 M3.3: `highlight_filename_only` and the 4096 limit (`MAX_HIGHLIGHT`); the OR-path limit has nothing to limit yet (Glass Finder highlights the literal text of every path term). Tests `results::highlight::tests::filename_only_keeps_path_terms_out_of_the_path_column`, `marks_stop_at_the_maximum_length`
 - [x] HL-003 `no-highlight:` per term M3.1d: also as a global or on a group. Tests `query::modifier_tests::highlighting`
-- [~] HL-004 Highlighting for regex matches and text functions. M1.4: regex matches; text functions wait for Phase 3. Test `results::highlight::tests::regex_matches_are_marked`
-- [ ] HL-005 IPC and SDK highlighted fields use `*text*` markup, with `**` for a literal `*`
+- [~] HL-004 Highlighting for regex matches and text functions. M1.4: regex matches; M3.3: `stem:` marks the name; the other text functions wait for their columns (M3.4). Tests `results::highlight::tests::regex_matches_are_marked`, `stem_terms_mark_the_name`
+- [~] HL-005 IPC and SDK highlighted fields use `*text*` markup, with `**` for a literal `*` M3.3: `results::markup`; used by IPC in M3.9. Test `results::highlight::tests::markup_stars_ranges_and_doubles_literal_stars`
 
 ### 1.16 Multi-value properties
 
@@ -579,7 +579,7 @@ Name and path are always indexed and always fast-sorted.
 - [ ] SB-001 Result count; selection count; total size (selection, or all results)
 - [ ] SB-002 Selected item details (format `statusbar_selected_item_format`)
 - [ ] SB-003 Format tokens `$f $n $p $s $e $t $m $c $a $b $d $r $u $l $o $x $y $z $$`
-- [ ] SB-004 Indicators for active options (for example `CASE`) and the active filter; double-click to turn off
+- [~] SB-004 Indicators for active options (for example `CASE`) and the active filter; double-click to turn off M3.3: the options that are on and the filter; double-click clears the filter. Double-click on an option indicator comes with the status bar of M3.4
 - [ ] SB-005 `DUPE` indicator in duplicate mode; double-click restores
 - [ ] SB-006 Progress bar for slow queries; double-click or change the search to cancel
 - [ ] SB-007 Jump-to text while typing in the list
@@ -610,15 +610,15 @@ Name and path are always indexed and always fast-sorted.
 
 ### 3.7 Advanced Search dialog (P3) (VERIFY: the docs only show a screenshot)
 
-- [ ] ADV-001 Word fields: all of these words, any of these words, none of these words, exact phrase
-- [ ] ADV-002 Match case, whole word, diacritics, regex
-- [ ] ADV-003 In folder (with or without subfolders)
-- [ ] ADV-004 File type: filter or custom extensions
-- [ ] ADV-005 Content text with its own options
-- [ ] ADV-006 Size condition (any, is, less than, more than, between)
-- [ ] ADV-007 Date condition (modified, created, accessed, run; any, today, ..., between)
-- [ ] ADV-008 Attributes
-- [ ] ADV-009 Produces normal search text in the search box
+- [x] ADV-001 Word fields: all of these words, any of these words, none of these words, exact phrase M3.3: `query::advanced::AdvancedSearch`, the Advanced Search dialog. Tests `query::advanced::tests::*`
+- [x] ADV-002 Match case, whole word, diacritics, regex M3.3: as modifiers on the word group
+- [x] ADV-003 In folder (with or without subfolders) M3.3: `"C:\x\"` with subfolders, `parent:"C:\x"` without
+- [x] ADV-004 File type: filter or custom extensions M3.3: the filter's macro, or its search in a group when it has none; `ext:a;b`. Test `userapi::tests::advanced_text_uses_the_filter_macro`
+- [x] ADV-005 Content text with its own options M3.3: `[case:][ww:]content:"..."`; `content:` itself is M3.7
+- [x] ADV-006 Size condition (any, is, less than, more than, between) M3.3: `size:`, `size:<`, `size:>`, `size:a..b`
+- [~] ADV-007 Date condition (modified, created, accessed, run; any, today, ..., between) M3.3: `dm:`, `dc:`, `da:`, `daterun:` with the typed value; a list of the date keywords instead of a text box waits for M3.6
+- [x] ADV-008 Attributes M3.3: `attrib:` for those set, `!attrib:` for those not set
+- [x] ADV-009 Produces normal search text in the search box M3.3: the dialog shows the text while it is filled in and puts it in the search box. Tests `query::advanced::tests::*`
 
 ---
 
@@ -629,10 +629,10 @@ Scopes: Global, Search Edit, Result List (Options > Keyboard).
 ### 4.1 Search box
 
 - [ ] KEY-001 Ctrl+A select all text · Ctrl+Backspace delete previous word · double-click word, triple-click all
-- [ ] KEY-002 Ctrl+Space complete from search history
-- [ ] KEY-003 Enter focuses the list and selects the highest run count result
+- [x] KEY-002 Ctrl+Space complete from search history M3.3: opens the suggestions for the typed text (HIST-003)
+- [x] KEY-003 Enter focuses the list and selects the highest run count result M3.3: and records the search (HIST-001, HIST-008)
 - [ ] KEY-004 Up / Down focus the result list
-- [ ] KEY-005 Alt+Up / Alt+Down show the search history dropdown
+- [x] KEY-005 Alt+Up / Alt+Down show the search history dropdown M3.3: Alt+Down opens it, Alt+Up and Escape close it, Up and Down move in it
 
 ### 4.2 Result list
 
@@ -657,13 +657,13 @@ Scopes: Global, Search Edit, Result List (Options > Keyboard).
 - [ ] KEY-034 Alt+1/2/3/4 window size presets · Alt+P preview pane
 - [ ] KEY-035 Ctrl+Shift+1 extra large thumbnails · Ctrl+Shift+2 large · Ctrl+Shift+3 medium · Ctrl+Shift+6 details · Ctrl+Alt+Plus / Minus thumbnail size
 - [ ] KEY-036 Ctrl+1 name · Ctrl+2 path · Ctrl+3 size · Ctrl+4 extension · Ctrl+5 type · Ctrl+6 date modified · Ctrl+7 date created · Ctrl+8 attributes · Ctrl+9 date recently changed
-- [ ] KEY-037 Ctrl+B whole word · Ctrl+I match case · Ctrl+M diacritics · Ctrl+R regex · Ctrl+U match path
-- [ ] KEY-038 Ctrl+D bookmark · Ctrl+Shift+B organize bookmarks · Ctrl+Shift+F organize filters
+- [x] KEY-037 Ctrl+B whole word · Ctrl+I match case · Ctrl+M diacritics · Ctrl+R regex · Ctrl+U match path Phase 2 and M3.3 (Ctrl+R); editable bindings come with M3.4
+- [x] KEY-038 Ctrl+D bookmark · Ctrl+Shift+B organize bookmarks · Ctrl+Shift+F organize filters M3.3
 - [ ] KEY-039 Ctrl+N new window · Ctrl+T new tab (see D-001)
 - [ ] KEY-040 Ctrl+O open file list · Ctrl+S export · Ctrl+P options · Ctrl+Q exit
 - [ ] KEY-041 Ctrl+Plus / Ctrl+Minus / Ctrl+0 text size · Ctrl+wheel change view
-- [ ] KEY-042 Alt+Home home · Alt+Left back · Alt+Right forward (and mouse buttons)
-- [ ] KEY-043 Ctrl+H / Ctrl+Shift+H search history · Ctrl+Z undo
+- [x] KEY-042 Alt+Home home · Alt+Left back · Alt+Right forward (and mouse buttons) M3.3 (HIST-009)
+- [~] KEY-043 Ctrl+H / Ctrl+Shift+H search history · Ctrl+Z undo M3.3: Ctrl+H; Ctrl+Shift+H (VERIFY) and undo (M3.5) not yet
 
 ### 4.4 System-wide hotkeys
 
@@ -678,9 +678,9 @@ Scopes: Global, Search Edit, Result List (Options > Keyboard).
 - [ ] MENU-001 File: New Window, New Tab, Open File List, Close File List, Export, Exit
 - [ ] MENU-002 Edit: Undo, Undo History, Cut, Copy, Paste, Copy Full Path, Select All, Invert Selection, Advanced Rename (VERIFY items beyond Undo)
 - [ ] MENU-003 View: Details, thumbnail sizes, Large Icons, Preview, Folders, Filters, Bookmarks sidebars, Filter bar, Status bar, Full screen, On top, Window size, Text size, Sort by, Goto (Show All History)
-- [ ] MENU-004 Search: Advanced Search, Match Case, Whole Word, Path, Diacritics, Prefix, Suffix, Ignore Punctuation, Ignore White-space, Enable Regex, the filter list, Add to filters, Organize filters
-- [ ] MENU-005 Bookmarks: Add to Bookmarks, Organize Bookmarks, bookmark list
-- [ ] MENU-006 History: Find Search History, Restore Previous Session, Recently Closed Tabs, Recently Closed Windows, Home, Show All History **1.5**
+- [x] MENU-004 Search: Advanced Search, Match Case, Whole Word, Path, Diacritics, Prefix, Suffix, Ignore Punctuation, Ignore White-space, Enable Regex, the filter list, Add to filters, Organize filters M3.3: `ui/src/components/MenuBar.tsx`
+- [x] MENU-005 Bookmarks: Add to Bookmarks, Organize Bookmarks, bookmark list M3.3: with the bookmark folders as headings
+- [~] MENU-006 History: Find Search History, Restore Previous Session, Recently Closed Tabs, Recently Closed Windows, Home, Show All History **1.5** M3.3: Back, Forward, Home, suggestions, search and run history windows, history options; sessions and closed tabs and windows wait for HIST-010
 - [ ] MENU-007 Index: Index Journal, Pause/Update, Rescan, Force Rebuild **1.5**
 - [ ] MENU-008 Tools: Options, File List Editor, Import and Export Settings, Debug (Config) 
 - [ ] MENU-009 Help: Search Syntax, Regular Expression Syntax, About
@@ -908,6 +908,8 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-047 | How the engine is compared with Everything (M3.2, ARCHITECTURE 11.1) | The oracle tree (20 000 synthetic entries and probe entries under `P:`) is one EFU file list that a separate Everything instance indexes as its only content; 660 corpus queries go over the IPC3 pipe with the Search menu toggles as search flags, sorted by name; results are compared as sets of rows, Everything's order is kept for D-018 and D-038. Queries that depend on the clock or the date order are left out. Every difference is either listed in `oracle/differences.txt` with its decision or fails the test | Decided. M3.2b: Everything 1.5.0.1424 indexed all 20 089 rows of the file list and answered all 660 queries; 149 differed. M3.2c: 136 resolved in the engine; 13 recorded as decisions (D-046, D-049) |
 | D-048 | Function values Everything reads in its own way (FN-001 to FN-016, ATTR-002, FN-031, FN-042) | Measured in M3.2c: a size, count or date value that cannot be read is 0 (`size:abc` = `size:0`, `depth:abc` finds the drives, `dm:>*-1` every date); date parts and durations that cannot be read match nothing (not measured). A `!` inside an `attrib:` value is ignored (`attrib:!A` = `attrib:A`; `!attrib:A` negates). `stem:` alone finds the entries with a stem (not `.profile`) | Decided (M3.2c, oracle) |
 | D-049 | `$property:` substitution in `sibling:` (FN-040, FN-091) | Everything 1.5.0.1424 finds nothing for `sibling:$stem:.raw` and the other `$property:` forms. Glass Finder keeps the substitution the documentation describes; the 10 corpus queries are recorded in `oracle/differences.txt` | Decided (M3.2c): differs from the reference build on purpose |
+| D-050 | Format of the lists (FLT-011, BM-001, HIST-005, HIST-006; the filters and bookmarks pages are 404) | CSV as Everything 1.5 writes it, with the column names found in its binary: columns are read by header name (case, spaces, `-` and `_` ignored; 1.4 names such as `Sort Ascending` accepted), Everything's names are written, the header is not quoted, text fields are, lines end with CRLF, UTF-8 without BOM. Columns Glass Finder does not use are kept per bookmark. A keyboard shortcut is stored as text (`Ctrl+Shift+1`); a numeric one reads as none. Dates are FILETIME. Files live in `%APPDATA%\GlassFinder`, beside `GlassFinder.ini`, whose keys are Everything's (`search_history_enabled`, ...) | resolved |
+| D-051 | How filters and macros combine with the search (FLT-006, SYN-017, BM-003) | A filter is ANDed with the search and its terms are not highlighted; its own match settings apply to its text only. Macros of the lists (`Macros.csv` first, then filters', then bookmarks') win over the built-in macros and functions of the same name, not over modifiers; `::name:` keeps the built-in meaning. `$param:` in a macro is replaced by the value; without it a value is ANDed (`name:value` = `<macro> value`). Nothing is expanded in quotes, after `regex:` or after a `*` modifier; expansion stops at depth 8 and does not expand a macro inside itself | resolved (the OR of FLT-006 is VERIFY) |
 | D-039 | What exactly is highlighted (Highlighting page: "matched text") | Every occurrence of each term's literal text, with the term's case and diacritic folding, for terms outside a NOT; for a wildcard term each literal piece between the wildcards (anchored pieces only at the anchor); whole-word terms only at word edges; `regex:` terms their matches. Name terms in the name column, path terms (`path:`, text with `\`) in both columns. Shown bold | VERIFY |
 
 ## 16. Not implemented (N/A)

@@ -642,6 +642,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 |---|---|---|---|
 | M3.1 Full grammar | Parts a (values and the indexed columns), b (names and the tree), c (the rest of the value syntax), d (modifiers, entities, macros) and e (the property catalog) done locally | 2026-12-10 | the M3.1a to M3.1e commits |
 | M3.2 Oracle | Done: a (the harness: IPC3 client, oracle tree, 660-query corpus, golden format, runner, comparison test), b (the golden file from the reference copy, 149 differences) and c (136 differences resolved in the engine, 13 recorded as decisions; Everything's name order D-018); follow-up: collation keys bring the sort build back to 0.4 s at 2M | 2026-12-11 | the M3.2a to M3.2c commits and the collation-key commit |
+| M3.3 Search features | Done locally: filters, bookmarks, user macros, search and run history in Everything's CSV files, the global regex toggle, Advanced Search, highlighting options; menus, dialogs and shortcuts in the UI | 2026-12-11 | f4b2b76 |
 
 ### M3.1a Values and the indexed columns
 
@@ -994,3 +995,48 @@ Design: ARCHITECTURE 3.6 ("Building", "Rebasing"); D-018 unchanged. The name ord
 - The build briefly needs more memory on top of the sort data: the keys (about the names' length again) and 16 bytes per entry to sort them, then the two ranks (8 bytes per entry) and the name-order tuples (24). All of it is freed before the build returns.
 - The delta update and a sort with a delta still compare with `collate` (a few thousand entries); only the build and the rebase use ranks.
 - GitHub Actions run 48873474914 for 6694572: success (Linux fmt, clippy, test; Windows clippy, test; cargo-deny; UI).
+
+### M3.3 Search features
+
+Design: ARCHITECTURE 3.3 ("Decisions made in M3.3"), 10; PARITY 1.11 to 1.15 and 3.7; D-050 (the CSV files), D-051 (how filters and macros combine).
+
+**Built**
+
+- Engine, `gf_engine::lists`: `Table` reads and writes Everything's CSV files by column name (1.4 and 1.5 names, BOM, quotes, CRLF); `Filters` (with Everything's eight defaults and the 1.4 resource names), `Bookmarks` (unknown columns kept per bookmark), `UserMacros`, `SearchHistory` (record, prune by days, sort by search, count or date, suggestions), `RunHistory` (by lower-cased path; record, set count, prune, the store's entries in one pass), and `macro_table`, the macros of all three lists.
+- Engine, `query::macros`: user macros expanded before parsing, with `$param:`, a value ANDed when there is none, modifiers kept in front, `::` for the built-in meaning, nothing expanded in quotes, after `regex:` or after a `*` modifier, depth 8 and no self-expansion.
+- Engine, `Query::filtered`: a filter ANDed with the search, its own match settings on its own text, its terms not highlighted; `SearchOptions::regex`, the global regex toggle; `query::advanced::AdvancedSearch`, the Advanced Search dialog's text.
+- Engine, highlighting: `Highlighter::filename_only`, the 4096-character limit (`MAX_HIGHLIGHT`), `stem:` marks the name, `results::markup` writes `*text*` with `**` for a literal `*` (for IPC in M3.9). `SortedResults::rows_where` finds the view rows of a set of entries.
+- App: `settings.rs` (`GlassFinder.ini`, `[Glass Finder]`, Everything's key names, defaults not written), `userdata.rs` (the five CSV files and the INI in `%APPDATA%\GlassFinder`, saved when they change), `userapi.rs` (what the UI reads and changes), and in `core.rs` the filter, macros and the new options in `SearchRequest`, run history on open (`runCount`, `dateRun` on rows), `top_run_row` and `record_search`. 15 new Tauri commands.
+- UI: a menu bar with Search (the nine options, Advanced Search, the filters, Add to Filters, Organize Filters), Bookmarks (add, organize, the bookmarks under their folders) and History (Back, Forward, Home, suggestions, search and run history, options); the filter dropdown and a `.*` toggle by the search box; history suggestions (Ctrl+Space, Alt+Down, "always suggest"); dialogs for Organize Filters, Add to and Organize Bookmarks, Search History, Run History, History options, Advanced Search and Set Run Count; Ctrl+R, Ctrl+Shift+F, Ctrl+D, Ctrl+Shift+B, Ctrl+H, Alt+Left, Alt+Right, Alt+Home and the mouse buttons, the filters' and bookmarks' own shortcuts; Enter in the search box selects the most-run result and moves to the list; the status bar shows the options that are on and the filter (double-click clears it).
+
+**Tests**
+
+- `lists::tests` (13): table read and write, the default filters, filters round trip and 1.4 files, `macro_text`, bookmarks with unknown columns and 1.4 `Sort Ascending`, search history record, prune and suggest, run history by path, user macros, macros from the lists searching like their filters (and `::audio:`), a filter restricting the search without highlights (and filtered queries narrowing), the global regex toggle, the run history finding its entries in a store.
+- `query::macros::tests` (7), `query::advanced::tests` (4, one of them searching a store), `results::highlight::tests` (4 new).
+- `query_model` now draws the global regex toggle too (1 case in 8); the oracle's regex rows use `SearchOptions::regex` instead of a `regex*:` prefix.
+- App: `settings::tests` (2), `userdata::tests` (1, through a temporary folder), `userapi::tests` (5: filters, macros and regex in searches through `Core`; run history on rows and the top row; search history behind its setting; bookmarks keeping unknown columns; the Advanced Search text with a filter macro).
+- UI: `keys.test.ts` (3), `nav.test.ts` (2).
+
+**Results** (2M synthetic entries, `bench_report`, the M3.2 build and this one alternately from a detached worktree, on battery power): every query within the spread of the two builds (`rep` 4.6 and 4.1 ms p50 for the old build, 4.1 and 4.1 ms for the new one; `regex:` 20.7 and 21.7 against 20.2 and 19.0 ms; `audio:` 10.6 and 10.6 against 10.9 and 11.0 ms; refinement 0.9 to 1.0 ms in all four runs); sort data built in 330 to 384 ms. The engine's search path changed only in `parse` (one check of the regex option) and `Query` (the highlight node), and macros and filters are expanded in the app. To be measured again on mains power.
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo test --release -p gf-engine --test oracle` | 3 passed |
+| `cargo test -p gf-engine --test query_model` | 4 passed |
+| `cargo test --workspace` | Exit 0, 328 tests in 33 binaries |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npx tsc --noEmit`, `npx vitest run`, `npx vite build` (in `ui`) | Exit 0; 20 tests in 5 files; 270 kB of JavaScript |
+| `bench_report -- 2000000`, old and new build alternately, twice (battery) | No regression: every row within the spread of the old build |
+
+**Limits**
+
+- FLT-006: Everything's documentation says a filter combines with the search by OR unless `and-filter:` is used; the 1.5 binary has no such string, and Glass Finder ANDs (D-051). To check against the reference copy.
+- The filter bar and the filter and bookmark sidebars (FLT-008, BM-004) wait for the layout work of M3.4; the run count and date run as columns and as `runcount:`/`daterun:` too (HIST-006).
+- `bookmark_remember_*` (BM-001), the date keywords of the Advanced Search dialog (ADV-007) and the other INI keys come with the Options (M3.6); `-bookmark` with the command line (M3.8); sessions (HIST-010) later.
+- The keyboard shortcuts are fixed for now; Everything's numeric shortcut codes in an imported `Filters.csv` read as none (D-050).
+- Not verified: the app in a real window (no simulated keystrokes on this machine; the dialogs were checked by type checks and the build only), the GitHub Actions run, the tests on Linux.
