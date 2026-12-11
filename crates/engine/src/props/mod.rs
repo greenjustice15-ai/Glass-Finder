@@ -168,6 +168,10 @@ pub enum TextSource {
     ParentPath,
     /// The parent's name.
     ParentName,
+    /// The type as Explorer names it without a registered description:
+    /// `File folder`, `TXT File`, `File` (M3.4; the registered names are
+    /// not read yet). Shown and sorted; `type:` searches stay unknown.
+    Type,
 }
 
 /// Where a property's values come from.
@@ -183,6 +187,7 @@ pub fn source(id: PropertyId) -> Source {
         i::FULL_PATH | i::LONG_FULL_PATH => Source::Text(TextSource::FullPath),
         i::PATH | i::PARENT_PATH => Source::Text(TextSource::ParentPath),
         i::PARENT_NAME => Source::Text(TextSource::ParentName),
+        i::TYPE => Source::Text(TextSource::Type),
         i::SIZE => n(N::Size),
         i::DATE_MODIFIED => n(N::DateModified),
         i::DATE_CREATED => n(N::DateCreated),
@@ -221,6 +226,7 @@ pub fn function(id: PropertyId) -> Function {
             TextSource::ParentPath if id == ids::PARENT_PATH => Function::ParentPath,
             TextSource::ParentPath => Function::Location,
             TextSource::ParentName => Function::ParentName,
+            TextSource::Type => Function::Property(id),
         },
         Source::Attributes => Function::Attributes,
         Source::Number(p) => match p {
@@ -262,6 +268,14 @@ pub fn text(store: &Store, entry: EntryId, source: TextSource) -> Option<String>
         TextSource::FullPath => Some(store.full_path(entry)),
         TextSource::ParentPath => store.parent(entry).map(|p| store.full_path(p)),
         TextSource::ParentName => store.parent(entry).map(|p| store.name(p).to_string()),
+        TextSource::Type => Some(if folder {
+            "File folder".to_owned()
+        } else {
+            match name.rfind('.') {
+                Some(i) if i + 1 < name.len() => format!("{} File", name[i + 1..].to_uppercase()),
+                _ => "File".to_owned(),
+            }
+        }),
     }
 }
 

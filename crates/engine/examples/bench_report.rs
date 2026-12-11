@@ -16,8 +16,11 @@ use gf_engine::index::snapshot;
 use gf_engine::index::store::{
     BuildEntry, ColumnConfig, EntryId, Kind, Meta, Name, Store, StoreBuilder, UNKNOWN_U64,
 };
+use gf_engine::query::ResultSet;
 use gf_engine::query::{CancelToken, Query, SearchOptions, SearchOutcome, Searcher};
-use gf_engine::results::{SortColumn, SortIndex, SortedResults, delta_limit};
+use gf_engine::results::{
+    NoExtra, SortColumn, SortIndex, SortKey, SortSpec, SortedResults, delta_limit,
+};
 use gf_testkit::synth::{SynthSpec, SynthTree};
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -357,6 +360,39 @@ fn main() {
             });
             let some = time(runs, || {
                 black_box(SortedResults::new(&store, &sort, &rep, *column, false).len());
+            });
+            println!("| {label} | {} | {} |", fmt3(all), fmt3(some));
+        }
+        // Sorts without a saved order (M3.4): ids sorted by their values.
+        let specs: [(&str, SortSpec); 3] = [
+            (
+                "Extension, then size (M3.4)",
+                SortSpec::column(SortKey::Property(gf_engine::props::ids::EXTENSION), false)
+                    .then(SortColumn::Size, true),
+            ),
+            (
+                "Size, then path (M3.4)",
+                SortSpec::column(SortColumn::Size, false).then(SortColumn::Path, false),
+            ),
+            (
+                "Name, folders mixed (M3.4)",
+                SortSpec {
+                    keys: vec![(SortColumn::Name.into(), false)],
+                    mix: true,
+                },
+            ),
+        ];
+        for (label, spec) in &specs {
+            let sorted = |r: Option<&ResultSet>| {
+                SortedResults::with_spec(&store, &sort, r, spec, &NoExtra, &token)
+                    .expect("complete")
+                    .len()
+            };
+            let all = time(runs.min(10), || {
+                black_box(sorted(None));
+            });
+            let some = time(runs, || {
+                black_box(sorted(Some(&rep)));
             });
             println!("| {label} | {} | {} |", fmt3(all), fmt3(some));
         }

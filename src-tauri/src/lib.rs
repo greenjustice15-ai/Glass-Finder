@@ -14,6 +14,7 @@
 //! The saved index is shown at start while that runs.
 
 pub mod cli;
+pub mod columns;
 pub mod core;
 pub mod settings;
 pub mod userapi;

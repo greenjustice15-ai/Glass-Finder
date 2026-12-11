@@ -9,14 +9,16 @@
 mod collate;
 mod highlight;
 mod sort;
+mod spec;
 
 pub use collate::{collate, collation_key};
 pub use highlight::{Highlighter, MAX_HIGHLIGHT, Range16, markup};
 pub(crate) use sort::SortParts;
 pub use sort::{SortColumn, SortIndex, cmp_names, delta_limit};
+pub use spec::{Extra, ExtraValues, NoExtra, SortKey, SortSpec};
 
 use crate::index::store::{EntryId, Store, UNKNOWN_U64};
-use crate::query::ResultSet;
+use crate::query::{CancelToken, Cancelled, ResultSet};
 
 /// One row of the results list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +77,40 @@ impl SortedResults {
             column,
             descending,
         }
+    }
+
+    /// Sorts `results` (every live entry for `None`) by `spec`. A spec of one
+    /// column with a saved order reads that order; any other sorts the ids
+    /// (`extra` supplies the properties it has).
+    ///
+    /// # Errors
+    ///
+    /// [`Cancelled`] when `cancel` fires while a key is read or the ids sorted.
+    pub fn with_spec(
+        store: &Store,
+        index: &SortIndex,
+        results: Option<&ResultSet>,
+        spec: &SortSpec,
+        extra: Extra<'_>,
+        cancel: &CancelToken,
+    ) -> Result<Self, Cancelled> {
+        if let Some((column, descending)) = spec.fast() {
+            return Ok(match results {
+                Some(r) => Self::new(store, index, r, column, descending),
+                None => Self::everything(store, index, column, descending),
+            });
+        }
+        let ids = spec::result_ids(store, results);
+        let ids = spec::sort_ids(store, index, results, ids, spec, extra, cancel)?;
+        let column = match spec.primary().0 {
+            SortKey::Column(c) => c,
+            _ => SortColumn::Name,
+        };
+        Ok(Self {
+            ids,
+            column,
+            descending: false,
+        })
     }
 
     /// Number of results.

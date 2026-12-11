@@ -30,12 +30,13 @@
 //!   read again; otherwise the volumes are read as above. The followed index
 //!   is saved every few minutes when it changed and when the app exits.
 
+use crate::columns::{self, Cell, RowColumns, RunValues};
 use crate::userdata::UserData;
 use gf_engine::index::snapshot::{self, VolumeRecord};
-use gf_engine::index::store::{ColumnConfig, EntryId, Store};
+use gf_engine::index::store::{ColumnConfig, EntryId, Store, UNKNOWN_U64};
 use gf_engine::query::{DateOrder, Query, SearchEpoch, SearchOptions, SearchOutcome, Searcher};
 use gf_engine::results::{
-    Highlighter, Range16, Row, SortColumn, SortIndex, SortedResults, delta_limit,
+    Highlighter, NoExtra, Range16, Row, SortIndex, SortSpec, SortedResults, delta_limit,
 };
 use gf_engine::source::crawler::{CrawlOptions, CrawlProgress, CrawlRoot, crawl};
 use gf_engine::source::ntfs::entries::{
@@ -198,32 +199,8 @@ pub struct View {
     pub results: SortedResults,
     /// Marks the query's matches in the rows; `None` for the empty search.
     pub highlighter: Option<Highlighter>,
-}
-
-/// Sort columns as the UI names them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SortKey {
-    /// Name.
-    #[default]
-    Name,
-    /// Folder path, then name.
-    Path,
-    /// Size.
-    Size,
-    /// Date modified.
-    DateModified,
-}
-
-impl From<SortKey> for SortColumn {
-    fn from(k: SortKey) -> Self {
-        match k {
-            SortKey::Name => Self::Name,
-            SortKey::Path => Self::Path,
-            SortKey::Size => Self::Size,
-            SortKey::DateModified => Self::DateModified,
-        }
-    }
+    /// The extra columns made for this view's rows (M3.4).
+    pub columns: Mutex<RowColumns>,
 }
 
 /// The `search` command's argument.
@@ -232,10 +209,21 @@ impl From<SortKey> for SortColumn {
 pub struct SearchRequest {
     /// The search text (Everything syntax).
     pub text: String,
-    /// Sort column.
-    pub sort: SortKey,
+    /// Sort column, by its property name (`name`, `size`, `extension`, ...;
+    /// M3.4, `columns::sort_key`); empty for the name.
+    pub sort: String,
     /// Descending order.
     pub descending: bool,
+    /// Secondary sort column; empty for none (SORT-004).
+    pub secondary_sort: String,
+    /// Secondary sort descending.
+    pub secondary_descending: bool,
+    /// Tertiary sort column; empty for none.
+    pub tertiary_sort: String,
+    /// Tertiary sort descending.
+    pub tertiary_descending: bool,
+    /// Mix folders and files in the name order (`sort_mix`, SORT-005).
+    pub sort_mix: bool,
     /// Search > Match Case.
     pub match_case: bool,
     /// Search > Match Whole Word.
@@ -259,6 +247,18 @@ pub struct SearchRequest {
 }
 
 impl SearchRequest {
+    /// The sort spec of the request's sort columns.
+    pub fn sort_spec(&self) -> SortSpec {
+        columns::sort_spec(
+            &[
+                (self.sort.as_str(), self.descending),
+                (self.secondary_sort.as_str(), self.secondary_descending),
+                (self.tertiary_sort.as_str(), self.tertiary_descending),
+            ],
+            self.sort_mix,
+        )
+    }
+
     fn options(&self) -> SearchOptions {
         SearchOptions {
             match_case: self.match_case,
@@ -292,6 +292,20 @@ fn date_locale() -> (u8, DateOrder) {
         ),
         None => (0, DateOrder::DayMonthYear),
     })
+}
+
+/// Counts and total size of selected rows (or of all results).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionSummary {
+    /// Rows.
+    pub count: u64,
+    /// Files among them.
+    pub files: u64,
+    /// Folders among them.
+    pub folders: u64,
+    /// Bytes.
+    pub size: u64,
 }
 
 /// What a search answers (also the `results_changed` payload).
@@ -341,6 +355,9 @@ pub struct RowDto {
     /// When it was last opened, in milliseconds since 1970.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date_run: Option<i64>,
+    /// The values of the extra columns the UI asked for, in its order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<Cell>,
 }
 
 impl From<Row> for RowDto {
@@ -355,6 +372,7 @@ impl From<Row> for RowDto {
             path_highlights: r.path_highlights,
             run_count: None,
             date_run: None,
+            values: Vec::new(),
         }
     }
 }
@@ -561,7 +579,7 @@ impl Core {
         let Some(index) = self.index() else {
             return reply;
         };
-        let column = SortColumn::from(request.sort);
+        let spec = request.sort_spec();
         let start = Instant::now();
         let mut highlighter = None;
         let options = request.options();
@@ -585,11 +603,23 @@ impl Core {
                 user.settings.flag("highlight_filename_only"),
             )
         };
+        // The run history, when a sort key reads it (run count, date run).
+        let runs = columns::uses_runs(&spec)
+            .then(|| RunValues(lock(&self.user).run_entries(&index.store)));
+        let sort = |results: Option<&gf_engine::query::ResultSet>| {
+            let extra: &dyn gf_engine::results::ExtraValues = match &runs {
+                Some(r) => r,
+                None => &NoExtra,
+            };
+            SortedResults::with_spec(&index.store, &index.sort, results, &spec, extra, &token)
+        };
         let results = if text.trim().is_empty() && filter.is_none() {
             session.searcher.clear();
             reply.search_ms = 0.0;
-            let sorted =
-                SortedResults::everything(&index.store, &index.sort, column, request.descending);
+            let Ok(sorted) = sort(None) else {
+                reply.cancelled = true;
+                return reply;
+            };
             reply.sort_ms = ms(start.elapsed());
             sorted
         } else {
@@ -608,13 +638,10 @@ impl Core {
                     reply.refined = refined;
                     reply.search_ms = ms(start.elapsed());
                     let t = Instant::now();
-                    let sorted = SortedResults::new(
-                        &index.store,
-                        &index.sort,
-                        &results,
-                        column,
-                        request.descending,
-                    );
+                    let Ok(sorted) = sort(Some(&results)) else {
+                        reply.cancelled = true;
+                        return reply;
+                    };
                     reply.sort_ms = ms(t.elapsed());
                     sorted
                 }
@@ -632,6 +659,7 @@ impl Core {
             index,
             results,
             highlighter,
+            columns: Mutex::default(),
         }));
         reply
     }
@@ -644,27 +672,40 @@ impl Core {
 
     /// Up to `count` rows of view `view_id` from row `start`.
     pub fn rows(&self, view_id: u64, start: u64, count: u64) -> RowsReply {
+        self.rows_with(view_id, start, count, &[])
+    }
+
+    /// Up to `count` rows of view `view_id` from row `start`, with the values
+    /// of the extra `columns` (property names, M3.4) in `values`.
+    pub fn rows_with(&self, view_id: u64, start: u64, count: u64, columns: &[String]) -> RowsReply {
         let count = count.min(1000) as usize;
         match self.view() {
             Some(v) if v.id == view_id => {
+                let store = &v.index.store;
                 let rows = v.results.rows_highlighted(
-                    &v.index.store,
+                    store,
                     start as usize,
                     count,
                     v.highlighter.as_ref(),
                 );
-                let mut user = lock(&self.user);
-                let runs = (!user.run_history.is_empty())
-                    .then(|| user.run_entries(&v.index.store))
-                    .filter(|r| !r.is_empty());
+                let runs = {
+                    let mut user = lock(&self.user);
+                    (!user.run_history.is_empty()).then(|| RunValues(user.run_entries(store)))
+                };
+                let props = columns::property_ids(columns);
+                let mut made = lock(&v.columns);
                 let rows = rows
                     .into_iter()
                     .map(|r| {
-                        let run = runs.and_then(|m| m.get(&EntryId::new(r.id)));
+                        let id = EntryId::new(r.id);
+                        let run = runs.as_ref().and_then(|m| m.0.get(&id));
                         let mut dto = RowDto::from(r);
                         if let Some(run) = run {
                             dto.run_count = Some(run.count);
                             dto.date_run = (run.last != 0).then(|| filetime_to_unix_ms(run.last));
+                        }
+                        if !props.is_empty() {
+                            dto.values = made.cells(store, id, &props, runs.as_ref());
                         }
                         dto
                     })
@@ -683,6 +724,46 @@ impl Core {
                 stale: true,
             },
         }
+    }
+
+    /// Counts and sizes of rows `ranges` (inclusive) of view `view_id`, or of
+    /// every row when `ranges` is empty (SB-001). Folder sizes count only
+    /// with `include_folders` (`include_selected_folder_size_in_statusbar`).
+    /// `None` for a stale view.
+    pub fn selection_summary(
+        &self,
+        view_id: u64,
+        ranges: &[(u64, u64)],
+        include_folders: bool,
+    ) -> Option<SelectionSummary> {
+        let v = self.view().filter(|v| v.id == view_id)?;
+        let store = &v.index.store;
+        let n = v.results.len() as u64;
+        let all = [(0, n.saturating_sub(1))];
+        let ranges = if ranges.is_empty() && n > 0 {
+            &all[..]
+        } else {
+            ranges
+        };
+        let mut s = SelectionSummary::default();
+        for &(a, b) in ranges {
+            for row in a..=b.min(n.saturating_sub(1)) {
+                let Some(id) = v.results.id_at(row as usize) else {
+                    break;
+                };
+                s.count += 1;
+                let folder = store.is_folder(id);
+                if folder {
+                    s.folders += 1;
+                } else {
+                    s.files += 1;
+                }
+                if !folder || include_folders {
+                    s.size += store.size(id).filter(|&x| x != UNKNOWN_U64).unwrap_or(0);
+                }
+            }
+        }
+        Some(s)
     }
 
     /// The full path of row `row` of view `view_id`, as Explorer takes it
@@ -1450,10 +1531,10 @@ mod tests {
         (dir, core)
     }
 
-    fn request(text: &str, sort: SortKey, descending: bool) -> SearchRequest {
+    fn request(text: &str, sort: &str, descending: bool) -> SearchRequest {
         SearchRequest {
             text: text.into(),
-            sort,
+            sort: sort.into(),
             descending,
             ..SearchRequest::default()
         }
@@ -1462,7 +1543,7 @@ mod tests {
     #[test]
     fn search_before_any_index_is_empty() {
         let core = Core::new();
-        let r = core.search(&request("x", SortKey::Name, false));
+        let r = core.search(&request("x", "name", false));
         assert_eq!((r.view_id, r.count, r.cancelled), (0, 0, false));
         assert_eq!(core.status().state, "empty");
     }
@@ -1475,7 +1556,7 @@ mod tests {
         assert_eq!(s.indexed, 8);
         assert_eq!(s.roots, ["T:"]);
 
-        let r = core.search(&request("report", SortKey::Size, true));
+        let r = core.search(&request("report", "size", true));
         assert_eq!(r.count, 3);
         let rows = core.rows(r.view_id, 0, 10);
         assert!(!rows.stale);
@@ -1495,13 +1576,13 @@ mod tests {
         );
 
         // Typing on refines the previous results.
-        let r2 = core.search(&request("report-", SortKey::Name, false));
+        let r2 = core.search(&request("report-", "name", false));
         assert!(r2.refined);
         assert_eq!(r2.count, 2);
         assert!(core.rows(r.view_id, 0, 10).stale);
 
         // The empty search lists everything; a drive's full path ends in `\`.
-        let all = core.search(&request("", SortKey::Path, false));
+        let all = core.search(&request("", "path", false));
         assert_eq!(all.count, 8);
         let rows = core.rows(all.view_id, 0, 8).rows;
         assert!(rows.iter().all(|r| r.name_highlights.is_empty()));
@@ -1555,10 +1636,7 @@ mod tests {
         assert_eq!(s.indexed, 8);
         assert!(s.snapshot_saved_ms.unwrap() > 1_600_000_000_000);
         assert!(s.snapshot_load_ms.is_some());
-        assert_eq!(
-            core.search(&request("report", SortKey::Name, false)).count,
-            3
-        );
+        assert_eq!(core.search(&request("report", "name", false)).count, 3);
         // Nothing new to save until a crawl replaces it.
         assert_eq!(core.save(&roots()), None);
         let core = Arc::new(core);
@@ -1578,10 +1656,10 @@ mod tests {
     #[test]
     fn options_reach_the_query() {
         let (_dir, core) = indexed("options");
-        let mut req = request("Report", SortKey::Name, false);
+        let mut req = request("Report", "name", false);
         req.match_case = true;
         assert_eq!(core.search(&req).count, 1);
-        let mut req = request("docs mp3", SortKey::Name, false);
+        let mut req = request("docs mp3", "name", false);
         assert_eq!(core.search(&req).count, 0);
         req.match_path = true;
         assert_eq!(core.search(&req).count, 0);
@@ -1595,7 +1673,11 @@ mod tests {
             r#"{"text":"a","sort":"dateModified","descending":true,"matchCase":true}"#,
         )
         .unwrap();
-        assert_eq!(r.sort, SortKey::DateModified);
+        assert_eq!(r.sort, "dateModified");
+        assert_eq!(
+            r.sort_spec(),
+            SortSpec::column(gf_engine::results::SortColumn::DateModified, true)
+        );
         assert!(r.descending && r.match_case && !r.match_path);
     }
 
@@ -1766,7 +1848,7 @@ mod tests {
     }
 
     fn names(core: &Core, text: &str) -> Vec<String> {
-        let r = core.search(&request(text, SortKey::Name, false));
+        let r = core.search(&request(text, "name", false));
         core.rows(r.view_id, 0, 100)
             .rows
             .into_iter()
@@ -1813,15 +1895,20 @@ mod tests {
         let index = core.index().unwrap();
         assert!(index.sort.delta_len() > 0);
         assert_eq!(
-            SortedResults::everything(&index.store, &index.sort, SortColumn::Name, false)
-                .rows(&index.store, 0, 10)
-                .iter()
-                .map(|r| r.name.as_str())
-                .collect::<Vec<_>>(),
+            SortedResults::everything(
+                &index.store,
+                &index.sort,
+                gf_engine::results::SortColumn::Name,
+                false
+            )
+            .rows(&index.store, 0, 10)
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
             SortedResults::everything(
                 &index.store,
                 &SortIndex::build(&index.store),
-                SortColumn::Name,
+                gf_engine::results::SortColumn::Name,
                 false
             )
             .rows(&index.store, 0, 10)

@@ -1,4 +1,8 @@
+import { useEffect, useState } from "react";
+import type { SelectionSummary } from "../api";
+import { formatSizeAs } from "../columns";
 import { formatCount, formatDate, formatMegabytes, formatSeconds } from "../format";
+import * as Sel from "../selection";
 import { api } from "../api";
 import { actions, OPTION_BADGES, OPTION_KEYS, useUi } from "../store";
 
@@ -93,9 +97,37 @@ function Indicators() {
   );
 }
 
+/** The result count, and with a selection its count and total size
+ * (SB-001; folder sizes with `include_selected_folder_size_in_statusbar`). */
+function Counts() {
+  const count = useUi((s) => s.count);
+  const viewId = useUi((s) => s.viewId);
+  const selection = useUi((s) => s.selection);
+  const settings = useUi((s) => s.settings);
+  const display = useUi((s) => s.display);
+  const [summary, setSummary] = useState<SelectionSummary | null>(null);
+  const n = Sel.count(selection);
+  useEffect(() => {
+    setSummary(null);
+    if (n === 0 || settings["show_size_in_statusbar"] === "0") return;
+    const t = window.setTimeout(() => {
+      void api
+        .selectionSummary(viewId, selection.ranges, settings["include_selected_folder_size_in_statusbar"] === "1")
+        .then(setSummary, () => setSummary(null));
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [viewId, selection, n, settings]);
+  const objects = `${formatCount(count)} ${count === 1 ? "object" : "objects"}`;
+  if (n === 0) return <span className="shrink-0 font-medium">{objects}</span>;
+  return (
+    <span className="shrink-0 font-medium" title={summary ? `${formatCount(summary.files)} files, ${formatCount(summary.folders)} folders` : undefined}>
+      {objects} · {formatCount(n)} selected{summary && summary.size > 0 ? ` · ${formatSizeAs(summary.size, { ...display, sizeFormat: "auto" })}` : ""}
+    </span>
+  );
+}
+
 /** Result count, index status, timings and memory. */
 export function StatusBar() {
-  const count = useUi((s) => s.count);
   const reply = useUi((s) => s.lastReply);
   const latency = useUi((s) => s.latencyMs);
   const latencies = useUi((s) => s.latencies);
@@ -112,9 +144,7 @@ export function StatusBar() {
     : "";
   return (
     <div className="flex h-6 shrink-0 items-center gap-4 border-t border-neutral-300 bg-neutral-100 px-2 text-xs text-neutral-700 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300">
-      <span className="shrink-0 font-medium">
-        {formatCount(count)} {count === 1 ? "object" : "objects"}
-      </span>
+      <Counts />
       <span className="min-w-0 flex-1 truncate">{message ?? <IndexText />}</span>
       <Indicators />
       <span className="shrink-0 tabular-nums" title={`${timing}. ${hotkey}`}>

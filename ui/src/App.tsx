@@ -7,7 +7,7 @@ import { MenuBar } from "./components/MenuBar";
 import { SearchBar } from "./components/SearchBar";
 import { matches } from "./keys";
 import { StatusBar } from "./components/StatusBar";
-import { actions, applyReply, type OptionKey, useUi } from "./store";
+import { actions, applyReply, type OptionKey, type SelectMode, useUi } from "./store";
 import { pageRows } from "./virtual";
 import { runBenchmark } from "./benchmark";
 
@@ -53,10 +53,48 @@ function onKeyDown(e: KeyboardEvent, input: HTMLInputElement | null): void {
   if (listKeys(e)) return;
   const ctrl = e.ctrlKey || e.metaKey;
   const page = pageRows(ROW_HEIGHT, Math.max(ROW_HEIGHT, window.innerHeight - 90));
+  const inList = document.activeElement !== input;
+  // Shift extends, Ctrl moves the focus only, Ctrl+Shift extends and keeps
+  // (KEY-015); in the search box the arrows always select one row.
+  const mode: SelectMode = !inList && !e.shiftKey
+    ? "single"
+    : e.shiftKey
+      ? ctrl
+        ? "extendKeep"
+        : "extend"
+      : ctrl
+        ? "focus"
+        : "single";
   const move = (row: number) => {
     e.preventDefault();
-    actions.select(row);
+    actions.select(row, true, mode);
   };
+  if (inList && !e.altKey && (e.key === " " )) {
+    e.preventDefault();
+    actions.selectFocused(ctrl);
+    return;
+  }
+  if (ctrl && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+    e.preventDefault();
+    actions.sortByShortcut(Number(e.key));
+    return;
+  }
+  if (ctrl && (e.key === "+" || e.key === "=" || e.code === "NumpadAdd")) {
+    e.preventDefault();
+    actions.autoFit(s.columns.map((c) => c.name));
+    return;
+  }
+  if (ctrl && !e.shiftKey && e.key.toLowerCase() === "a" && inList) {
+    e.preventDefault();
+    actions.selectAll();
+    return;
+  }
+  if (e.key === "F3" || (ctrl && !e.shiftKey && e.key.toLowerCase() === "f") || (e.altKey && e.key.toLowerCase() === "d")) {
+    e.preventDefault();
+    input?.focus();
+    input?.select();
+    return;
+  }
   switch (e.key) {
     case "ArrowDown":
       return move(s.selected + 1);
@@ -126,7 +164,7 @@ export function App() {
         void runBenchmark().catch((e: unknown) => useUi.setState({ message: `Benchmark failed: ${String(e)}` }));
       }
     }, () => {});
-    void actions.loadLists().then(() => actions.search());
+    void actions.startup().then(() => actions.search());
     actions.search();
     void api.uiReady();
     // Mouse back and forward buttons (HIST-009).
@@ -144,6 +182,12 @@ export function App() {
       for (const u of unlisten) void u.then((f) => f());
     };
   }, []);
+
+  // "Search <column>..." puts the focus in the search box.
+  const focusSearch = useUi((s) => s.focusSearch);
+  useEffect(() => {
+    if (focusSearch > 0) input.current?.focus();
+  }, [focusSearch]);
 
   // Status-bar messages ("Copied …") fade after a few seconds.
   useEffect(() => {

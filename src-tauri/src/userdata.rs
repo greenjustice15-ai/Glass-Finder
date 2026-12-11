@@ -15,6 +15,7 @@ use gf_engine::lists::{
 use gf_engine::query::macros::Macros;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// File names in the data folder.
 pub const FILTERS: &str = "Filters.csv";
@@ -47,7 +48,7 @@ pub struct UserData {
     pub run_history: RunHistory,
     table: Macros,
     /// Run records by entry, for a store generation.
-    run_entries: Option<(u64, HashMap<EntryId, RunRecord>)>,
+    run_entries: Option<(u64, Arc<HashMap<EntryId, RunRecord>>)>,
 }
 
 impl Default for UserData {
@@ -196,16 +197,16 @@ impl UserData {
 
     /// The run records of the entries of `store` (cached per store
     /// generation and run history change).
-    pub fn run_entries(&mut self, store: &Store) -> &HashMap<EntryId, RunRecord> {
+    pub fn run_entries(&mut self, store: &Store) -> Arc<HashMap<EntryId, RunRecord>> {
         let generation = store.generation();
         if self
             .run_entries
             .as_ref()
             .is_none_or(|(g, _)| *g != generation)
         {
-            self.run_entries = Some((generation, self.run_history.entries(store)));
+            self.run_entries = Some((generation, Arc::new(self.run_history.entries(store))));
         }
-        &self.run_entries.as_ref().expect("just set").1
+        self.run_entries.as_ref().expect("just set").1.clone()
     }
 }
 

@@ -1,45 +1,120 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Row, SortKey } from "../api";
-import { formatDate, formatSize, splitHighlights } from "../format";
+import type { Row } from "../api";
+import {
+  alignRight,
+  cellText,
+  type ColumnLayout,
+  infoOf,
+  moveColumn,
+  resizeColumn,
+  toggleColumn,
+  valueColumns,
+} from "../columns";
+import { splitHighlights } from "../format";
+import * as Sel from "../selection";
 import { actions, pendingLatency, rowCache, useUi } from "../store";
 import { scrollToShow, visibleRange } from "../virtual";
 
 export const ROW_HEIGHT = 22;
 
-/** Shared by the header and the rows. */
-const COLUMNS = "minmax(0,2fr) minmax(0,3fr) 96px 148px";
+/** The grid template of the shown columns; the last one takes the rest. */
+function template(columns: ColumnLayout[]): string {
+  return columns.map((c, i) => (i === columns.length - 1 ? `minmax(${c.width}px,1fr)` : `${c.width}px`)).join(" ");
+}
 
-const HEADERS: { key: SortKey; label: string; align: "left" | "right" }[] = [
-  { key: "name", label: "Name", align: "left" },
-  { key: "path", label: "Path", align: "left" },
-  { key: "size", label: "Size", align: "right" },
-  { key: "dateModified", label: "Date Modified", align: "left" },
-];
+function totalWidth(columns: ColumnLayout[]): number {
+  return columns.reduce((n, c) => n + c.width, 0);
+}
 
-function Header() {
-  const sort = useUi((s) => s.request.sort);
-  const descending = useUi((s) => s.request.descending);
+/** The header: click sorts (Shift+click: secondary sort), drag the edge to
+ * resize, drag a header to move it, right-click for the column menu. */
+function Header({ onMenu }: { onMenu: (x: number, y: number, column: string) => void }) {
+  const request = useUi((s) => s.request);
+  const columns = useUi((s) => s.columns);
+  const info = useUi((s) => s.columnInfo);
+  const [dragging, setDragging] = useState<number | null>(null);
+
+  const startResize = (e: React.MouseEvent, name: string, width: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x0 = e.clientX;
+    const move = (m: MouseEvent) => actions.setColumns(resizeColumn(useUi.getState().columns, name, width + m.clientX - x0));
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
+  const mark = (name: string) => {
+    if (request.sort === name || (request.sort === "dateModified" && name === "date-modified")) {
+      return request.descending ? "▼" : "▲";
+    }
+    if (request.secondarySort === name) return request.secondaryDescending ? "▽" : "△";
+    if (request.tertiarySort === name) return request.tertiaryDescending ? "▿" : "▵";
+    return null;
+  };
+
   return (
     <div
       role="row"
       className="grid h-6 shrink-0 select-none border-b border-neutral-300 bg-neutral-50 text-xs text-neutral-700 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
-      style={{ gridTemplateColumns: COLUMNS }}
+      style={{ gridTemplateColumns: template(columns), minWidth: totalWidth(columns) }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu(e.clientX, e.clientY, "");
+      }}
     >
-      {HEADERS.map((h) => (
-        <button
-          key={h.key}
-          type="button"
-          role="columnheader"
-          aria-sort={sort === h.key ? (descending ? "descending" : "ascending") : "none"}
-          onClick={() => actions.sortBy(h.key)}
-          className={`flex items-center gap-1 truncate border-r border-neutral-200 px-2 hover:bg-neutral-200 dark:border-neutral-700 dark:hover:bg-neutral-700 ${
-            h.align === "right" ? "justify-end" : ""
-          }`}
-        >
-          <span className="truncate">{h.label}</span>
-          {sort === h.key && <span aria-hidden>{descending ? "▼" : "▲"}</span>}
-        </button>
-      ))}
+      {columns.map((c, i) => {
+        const ci = infoOf(info, c.name);
+        const m = mark(c.name);
+        const sorted = request.sort === c.name;
+        return (
+          <div
+            key={c.name}
+            role="columnheader"
+            aria-sort={sorted ? (request.descending ? "descending" : "ascending") : "none"}
+            draggable
+            onDragStart={(e) => {
+              setDragging(i);
+              e.dataTransfer.effectAllowed = "move";
+            }}
+            onDragOver={(e) => {
+              if (dragging !== null) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (dragging !== null) actions.setColumns(moveColumn(useUi.getState().columns, dragging, i));
+              setDragging(null);
+            }}
+            onDragEnd={() => setDragging(null)}
+            onClick={(e) => actions.sortBy(c.name, e.shiftKey)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onMenu(e.clientX, e.clientY, c.name);
+            }}
+            title={ci.available ? ci.title : `${ci.title} (not gathered yet)`}
+            className={`relative flex cursor-default items-center gap-1 truncate border-r border-neutral-200 px-2 hover:bg-neutral-200 dark:border-neutral-700 dark:hover:bg-neutral-700 ${
+              alignRight(ci.kind) ? "justify-end" : ""
+            } ${dragging === i ? "opacity-50" : ""}`}
+          >
+            <span className="truncate">{ci.title}</span>
+            {m && <span aria-hidden>{m}</span>}
+            <span
+              aria-hidden
+              className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize"
+              onMouseDown={(e) => startResize(e, c.name, c.width)}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                actions.autoFit([c.name]);
+              }}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -81,7 +156,23 @@ function Highlighted({ text, ranges }: { text: string; ranges: [number, number][
   );
 }
 
-function ResultRow({ row, index, top, selected }: { row: Row | undefined; index: number; top: number; selected: boolean }) {
+function ResultRow({
+  row,
+  index,
+  top,
+  selected,
+  focused,
+}: {
+  row: Row | undefined;
+  index: number;
+  top: number;
+  selected: boolean;
+  focused: boolean;
+}) {
+  const columns = useUi((s) => s.columns);
+  const info = useUi((s) => s.columnInfo);
+  const display = useUi((s) => s.display);
+  const values = valueColumns(columns);
   return (
     <div
       role="row"
@@ -91,38 +182,124 @@ function ResultRow({ row, index, top, selected }: { row: Row | undefined; index:
         selected
           ? "bg-blue-600 text-white dark:bg-blue-500"
           : "text-neutral-900 hover:bg-blue-50 dark:text-neutral-100 dark:hover:bg-neutral-800"
-      }`}
-      style={{ top, height: ROW_HEIGHT, gridTemplateColumns: COLUMNS }}
+      } ${focused ? "outline outline-1 -outline-offset-1 outline-blue-400" : ""}`}
+      style={{ top, height: ROW_HEIGHT, gridTemplateColumns: template(columns), minWidth: totalWidth(columns) }}
       onMouseDown={(e) => {
-        if (e.button === 0 || e.button === 2) actions.select(index, false);
+        if (e.button === 0) {
+          const ctrl = e.ctrlKey || e.metaKey;
+          actions.select(index, false, e.shiftKey ? (ctrl ? "extendKeep" : "extend") : ctrl ? "toggle" : "single");
+        } else if (e.button === 2 && !Sel.contains(useUi.getState().selection, index)) {
+          actions.select(index, false);
+        }
       }}
-      onDoubleClick={() => void actions.open(index, false)}
+      onDoubleClick={(e) => {
+        // Double-click in the path column opens the path (ACT-002).
+        const cell = (e.target as HTMLElement).closest("[data-column]");
+        void actions.open(index, cell?.getAttribute("data-column") === "path");
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
-        actions.select(index, false);
         actions.openMenu({ x: e.clientX, y: e.clientY, row: index });
       }}
     >
       {row ? (
-        <>
-          <div className="flex min-w-0 items-center gap-1.5 px-2">
-            {row.folder ? <FolderIcon /> : <FileIcon />}
-            <span className="truncate" title={row.name}>
-              <Highlighted text={row.name} ranges={row.nameHighlights} />
-            </span>
-          </div>
-          <div
-            className={`truncate px-2 ${selected ? "" : "text-neutral-600 dark:text-neutral-400"}`}
-            title={row.path}
-          >
-            <Highlighted text={row.path} ranges={row.pathHighlights} />
-          </div>
-          <div className="truncate px-2 text-right tabular-nums">{formatSize(row.size)}</div>
-          <div className="truncate px-2 tabular-nums">{formatDate(row.modified)}</div>
-        </>
+        columns.map((c) => {
+          const ci = infoOf(info, c.name);
+          if (c.name === "name") {
+            return (
+              <div key={c.name} data-column="name" className="flex min-w-0 items-center gap-1.5 px-2">
+                {row.folder ? <FolderIcon /> : <FileIcon />}
+                <span className="truncate" title={row.name}>
+                  <Highlighted text={row.name} ranges={row.nameHighlights} />
+                </span>
+              </div>
+            );
+          }
+          if (c.name === "path") {
+            return (
+              <div
+                key={c.name}
+                data-column="path"
+                className={`truncate px-2 ${selected ? "" : "text-neutral-600 dark:text-neutral-400"}`}
+                title={row.path}
+              >
+                <Highlighted text={row.path} ranges={row.pathHighlights} />
+              </div>
+            );
+          }
+          const text = cellText(row, c.name, ci.kind, values, display);
+          return (
+            <div
+              key={c.name}
+              data-column={c.name}
+              className={`truncate px-2 tabular-nums ${alignRight(ci.kind) ? "text-right" : ""}`}
+              title={text}
+            >
+              {text}
+            </div>
+          );
+        })
       ) : (
-        <div className="col-span-4 mx-2 h-2 rounded bg-neutral-100 dark:bg-neutral-800" />
+        <div className="mx-2 h-2 rounded bg-neutral-100 dark:bg-neutral-800" style={{ gridColumn: `1 / span ${columns.length}` }} />
       )}
+    </div>
+  );
+}
+
+/** Right-click on the header: the core columns, More Columns..., auto-fit,
+ * Search <column>... (COL-004, COL-005). */
+function HeaderMenu({ x, y, column, close }: { x: number; y: number; column: string; close: () => void }) {
+  const columns = useUi((s) => s.columns);
+  const info = useUi((s) => s.columnInfo);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const down = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) close();
+    };
+    window.addEventListener("mousedown", down);
+    return () => window.removeEventListener("mousedown", down);
+  }, [close]);
+  const core = info.filter((c) => c.core);
+  const item = (label: string, run: () => void, checked?: boolean, keys?: string) => (
+    <button
+      key={label}
+      type="button"
+      role={checked === undefined ? "menuitem" : "menuitemcheckbox"}
+      aria-checked={checked}
+      className="flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-blue-600 hover:text-white"
+      onClick={() => {
+        close();
+        run();
+      }}
+    >
+      <span className="w-3">{checked ? "✓" : ""}</span>
+      <span className="flex-1">{label}</span>
+      <span className="opacity-60">{keys}</span>
+    </button>
+  );
+  const title = column ? infoOf(info, column).title : "";
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      className="fixed z-30 w-60 rounded border border-neutral-300 bg-white py-1 text-[13px] shadow-lg dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
+      style={{ left: Math.min(x, window.innerWidth - 250), top: Math.min(y, window.innerHeight - 420) }}
+    >
+      {core.map((c) =>
+        item(
+          c.title,
+          () => actions.setColumns(toggleColumn(columns, c.name)),
+          columns.some((x) => x.name === c.name),
+        ),
+      )}
+      <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+      {item("More Columns...", () => actions.openDialog({ kind: "addColumns" }))}
+      {item("Size Columns to Fit", () => actions.autoFit(columns.map((c) => c.name)), undefined, "Ctrl++")}
+      {column && column !== "name" && item(`Remove ${title}`, () => actions.setColumns(toggleColumn(columns, column)))}
+      {column && item(`Search ${title}...`, () => actions.searchColumn(column))}
+      <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+      {item("Mix Files and Folders", () => actions.setSortMix(!useUi.getState().request.sortMix), useUi.getState().request.sortMix)}
+      {item("Clear Secondary Sort", () => actions.clearSecondarySort())}
     </div>
   );
 }
@@ -132,11 +309,14 @@ export function ResultsList() {
   const viewId = useUi((s) => s.viewId);
   const count = useUi((s) => s.count);
   const selected = useUi((s) => s.selected);
+  const selection = useUi((s) => s.selection);
   const scrollReset = useUi((s) => s.scrollReset);
   const reveal = useUi((s) => s.reveal);
   useUi((s) => s.rowsVersion);
   const status = useUi((s) => s.status);
   const focusList = useUi((s) => s.focusList);
+  const [menu, setMenu] = useState<{ x: number; y: number; column: string } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
 
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -174,7 +354,7 @@ export function ResultsList() {
 
   const range = visibleRange(scrollTop, count, ROW_HEIGHT, viewport);
 
-  // Keep the selection in view when it moves by keyboard.
+  // Keep the focused row in view when it moves by keyboard.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || selected < 0) return;
@@ -207,7 +387,8 @@ export function ResultsList() {
         index={i}
         row={rowCache.get(i)}
         top={range.offset + (i - range.first) * ROW_HEIGHT}
-        selected={i === selected}
+        selected={Sel.contains(selection, i)}
+        focused={i === selected && Sel.count(selection) > 1}
       />,
     );
   }
@@ -222,9 +403,15 @@ export function ResultsList() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-white dark:bg-neutral-900" role="grid" aria-rowcount={count}>
-      <Header />
-      <div ref={scroller} tabIndex={-1} onScroll={onScroll} data-results-scroller className="relative outline-none min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+    <div className="flex min-h-0 flex-1 flex-col overflow-x-auto bg-white dark:bg-neutral-900" role="grid" aria-rowcount={count} aria-multiselectable>
+      <Header onMenu={(x, y, column) => setMenu({ x, y, column })} />
+      <div
+        ref={scroller}
+        tabIndex={-1}
+        onScroll={onScroll}
+        data-results-scroller
+        className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden outline-none"
+      >
         <div style={{ height: range.scrollHeight }} className="relative">
           <div className="sticky top-0 overflow-hidden" style={{ height: viewport }}>
             {rows}
@@ -236,6 +423,7 @@ export function ResultsList() {
           </div>
         )}
       </div>
+      {menu && <HeaderMenu x={menu.x} y={menu.y} column={menu.column} close={closeMenu} />}
     </div>
   );
 }

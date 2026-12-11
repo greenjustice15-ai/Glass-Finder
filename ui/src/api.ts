@@ -4,12 +4,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type SortKey = "name" | "path" | "size" | "dateModified";
+/** A column's property name (`name`, `size`, `extension`, ...). */
+export type SortKey = string;
 
 export interface SearchRequest {
   text: string;
   sort: SortKey;
   descending: boolean;
+  /** Secondary and tertiary sort columns; empty for none. */
+  secondarySort: SortKey;
+  secondaryDescending: boolean;
+  tertiarySort: SortKey;
+  tertiaryDescending: boolean;
+  /** Mix folders and files in the name order. */
+  sortMix: boolean;
   matchCase: boolean;
   matchWholeWord: boolean;
   matchPath: boolean;
@@ -49,6 +57,25 @@ export interface Row {
   runCount?: number;
   /** When it was last opened (ms since 1970). */
   dateRun?: number;
+  /** Values of the extra columns asked for, in that order (dates in ms). */
+  values?: (number | string | null)[];
+}
+
+/** A column the results can show (src-tauri/src/columns.rs). */
+export interface ColumnInfo {
+  name: string;
+  title: string;
+  kind: string;
+  available: boolean;
+  core: boolean;
+}
+
+export interface SelectionSummary {
+  count: number;
+  files: number;
+  folders: number;
+  /** Total size of the files (and folders, when asked), bytes. */
+  size: number;
 }
 
 export interface RowsReply {
@@ -180,8 +207,11 @@ export interface AdvancedFields {
 
 export const api = {
   search: (request: SearchRequest) => invoke<SearchReply>("search", { request }),
-  getRows: (viewId: number, start: number, count: number) =>
-    invoke<RowsReply>("get_rows", { viewId, start, count }),
+  getRows: (viewId: number, start: number, count: number, columns: string[] = []) =>
+    invoke<RowsReply>("get_rows", { viewId, start, count, columns }),
+  getColumns: () => invoke<ColumnInfo[]>("get_columns"),
+  selectionSummary: (viewId: number, ranges: [number, number][], includeFolders: boolean) =>
+    invoke<SelectionSummary | null>("selection_summary", { viewId, ranges, includeFolders }),
   getStatus: () => invoke<IndexStatus>("get_status"),
   fullPath: (viewId: number, row: number) => invoke<string>("full_path", { viewId, row }),
   openResult: (viewId: number, row: number, reveal: boolean) =>

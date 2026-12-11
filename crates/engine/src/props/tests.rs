@@ -164,7 +164,10 @@ fn every_name_is_a_function() {
         let f = f.unwrap_or_else(|| panic!("{name} is no function"));
         if let Function::Property(p) = f {
             assert_eq!(p, id, "{name}");
-            assert_eq!(source(id), Source::NotIndexed, "{name}");
+            // The type is shown and sorted (M3.4), not searched yet.
+            if id != ids::TYPE {
+                assert_eq!(source(id), Source::NotIndexed, "{name}");
+            }
         }
     }
     assert_eq!(

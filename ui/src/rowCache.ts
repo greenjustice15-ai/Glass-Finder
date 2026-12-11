@@ -93,6 +93,18 @@ export class RowCache {
     for (const b of far.slice(0, this.blocks.size - MAX_BLOCKS)) this.blocks.delete(b);
   }
 
+  /** Up to `max` loaded rows of the current view (for auto-fit). */
+  loaded(max: number): Row[] {
+    const out: Row[] = [];
+    for (const block of this.blocks.values()) {
+      for (const r of block) {
+        if (out.length >= max) return out;
+        out.push(r);
+      }
+    }
+    return out;
+  }
+
   /** Number of cached blocks of the current view. */
   get size(): number {
     return this.blocks.size;

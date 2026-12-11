@@ -60,8 +60,28 @@ async fn get_rows(
     view_id: u64,
     start: u64,
     count: u64,
+    columns: Option<Vec<String>>,
 ) -> Result<RowsReply, String> {
-    Ok(state.core.rows(view_id, start, count))
+    Ok(state
+        .core
+        .rows_with(view_id, start, count, &columns.unwrap_or_default()))
+}
+
+#[tauri::command]
+async fn selection_summary(
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+    include_folders: bool,
+) -> Result<Option<crate::core::SelectionSummary>, String> {
+    Ok(state
+        .core
+        .selection_summary(view_id, &ranges, include_folders))
+}
+
+#[tauri::command]
+async fn get_columns() -> Result<Vec<crate::columns::ColumnInfo>, String> {
+    Ok(crate::columns::all_columns())
 }
 
 #[tauri::command]
@@ -421,6 +441,8 @@ pub fn run() {
             get_status,
             full_path,
             open_result,
+            get_columns,
+            selection_summary,
             get_lists,
             set_filters,
             set_bookmarks,

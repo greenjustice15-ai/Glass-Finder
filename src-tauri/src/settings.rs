@@ -28,6 +28,22 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("run_history_days_to_keep", "90"),
     ("highlight_search_terms", "1"),
     ("highlight_filename_only", "0"),
+    // Results view (M3.4).
+    ("columns", "name:280,path:400,size:96,date-modified:148"),
+    ("sort", "name"),
+    ("sort_ascending", "1"),
+    ("secondary_sort", ""),
+    ("secondary_sort_ascending", "1"),
+    ("tertiary_sort", ""),
+    ("tertiary_sort_ascending", "1"),
+    ("sort_mix", "0"),
+    ("size_descending_first", "1"),
+    ("date_descending_first", "1"),
+    ("size_format", "2"),
+    ("size_standard", "0"),
+    ("clear_selection_on_search", "1"),
+    ("show_size_in_statusbar", "1"),
+    ("include_selected_folder_size_in_statusbar", "0"),
 ];
 
 /// An INI file's values.

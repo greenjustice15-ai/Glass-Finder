@@ -13,6 +13,7 @@ import {
   type SortKey,
 } from "../api";
 import { formatCount, formatDate } from "../format";
+import { toggleColumn } from "../columns";
 import { shortcutOf } from "../keys";
 import { actions, flagsOf, NO_FLAGS, OPTION_KEYS, OPTION_LABELS, useUi } from "../store";
 import { Button, Check, Dialog, Field, Select } from "./Dialog";
@@ -575,6 +576,37 @@ function SetRunCount({ row, count }: { row: number; count: number }) {
   );
 }
 
+/** More Columns (COL-003): every property; the ones without values yet
+ * only with "Show properties not gathered yet". */
+function AddColumns() {
+  const info = useUi((s) => s.columnInfo);
+  const columns = useUi((s) => s.columns);
+  const [filter, setFilter] = useState("");
+  const [advanced, setAdvanced] = useState(false);
+  const f = filter.toLowerCase();
+  const shown = info.filter(
+    (c) => (advanced || c.available || c.core) && (f === "" || c.title.toLowerCase().includes(f) || c.name.includes(f)),
+  );
+  return (
+    <Dialog title="Columns" width={420}>
+      <div className="flex flex-col gap-2">
+        <Field label="Search" value={filter} onChange={setFilter} placeholder="Type to narrow the list" />
+        <Check label="Show properties not gathered yet" checked={advanced} onChange={setAdvanced} />
+        <div className="h-80 overflow-auto rounded border border-neutral-300 bg-white p-1 dark:border-neutral-600 dark:bg-neutral-900">
+          {shown.map((c) => (
+            <Check
+              key={c.name}
+              label={c.available ? c.title : `${c.title} (not gathered yet)`}
+              checked={columns.some((x) => x.name === c.name)}
+              onChange={() => actions.setColumns(toggleColumn(useUi.getState().columns, c.name))}
+            />
+          ))}
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
 /** The open dialog, if any. */
 export function Dialogs() {
   const dialog = useUi((s) => s.dialog);
@@ -596,5 +628,7 @@ export function Dialogs() {
       return <AdvancedSearch />;
     case "setRunCount":
       return <SetRunCount row={dialog.row} count={dialog.count} />;
+    case "addColumns":
+      return <AddColumns />;
   }
 }
