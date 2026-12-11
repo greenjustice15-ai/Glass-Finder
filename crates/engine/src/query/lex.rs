@@ -153,6 +153,9 @@ pub enum Function {
     Location,
     /// `parent:` (FN-034): the parent's path is the value.
     Parent,
+    /// `parent-path:` (a property name): the parent's location contains the
+    /// text, as in Everything (the path of the parent's parent).
+    ParentPath,
     /// `parent-name:` (FN-035).
     ParentName,
     /// `ancestor:` (FN-036): an ancestor's path is the value.

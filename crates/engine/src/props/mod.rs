@@ -176,7 +176,8 @@ pub fn source(id: PropertyId) -> Source {
     use ids as i;
     let n = Source::Number;
     match id {
-        i::NAME | i::LONG_NAME => Source::Text(TextSource::Name),
+        // Everything finds nothing for `long-name:` in a file list (M3.2c).
+        i::NAME => Source::Text(TextSource::Name),
         i::STEM => Source::Text(TextSource::Stem),
         i::EXTENSION => Source::Text(TextSource::Extension),
         i::FULL_PATH | i::LONG_FULL_PATH => Source::Text(TextSource::FullPath),
@@ -217,6 +218,7 @@ pub fn function(id: PropertyId) -> Function {
             TextSource::Stem => Function::Stem,
             TextSource::Extension => Function::Extension,
             TextSource::FullPath => Function::FullPath,
+            TextSource::ParentPath if id == ids::PARENT_PATH => Function::ParentPath,
             TextSource::ParentPath => Function::Location,
             TextSource::ParentName => Function::ParentName,
         },

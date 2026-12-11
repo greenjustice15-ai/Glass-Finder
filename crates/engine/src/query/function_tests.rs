@@ -137,8 +137,9 @@ fn size_function() {
         "!size:>=1kb",
         &["empty.txt", ".gitignore", "folder.txt", "archive.tar.gz"],
     );
-    expect("size:abc", &[]);
-    expect("size:abc | readme", &["README"]);
+    // An unreadable value is 0 (M3.2c, as Everything).
+    expect("size:abc", &["empty.txt", "folder.txt"]);
+    expect("size:abc | readme", &["README", "empty.txt", "folder.txt"]);
 }
 
 #[test]
@@ -186,7 +187,19 @@ fn attribute_function() {
     expect("attributes:hs", &["C:", "archive.tar.gz"]);
     expect("attr:R", &["notes.TXT", "README"]);
     expect("attrib:D", &["C:", "Docs", "folder.txt"]);
-    expect("attrib:!A file:", &["README"]);
+    // Everything ignores `!` inside the value (M3.2c); `!attrib:` negates.
+    expect(
+        "attrib:!A file:",
+        &[
+            ".gitignore",
+            "archive.tar.gz",
+            "clip.jpeg",
+            "empty.txt",
+            "notes.TXT",
+            "report.pdf",
+        ],
+    );
+    expect("!attrib:A file:", &["README", "photo.JPG"]);
     expect("attrib:0x21", &["notes.TXT"]);
     expect(
         "attrib:R;S",
@@ -205,10 +218,12 @@ fn extension_functions() {
     expect("ext:jp*", &["photo.JPG", "clip.jpeg"]);
     expect("ext:j?g", &["photo.JPG"]);
     expect("ext:gitignore", &[".gitignore"]);
-    expect("ext:", &["C:", "Docs", "README", "folder.txt"]);
-    expect("folder:ext:", &["C:", "Docs", "folder.txt"]);
+    // Folders have no extension and never match (M3.2c, as Everything).
+    expect("ext:", &["README"]);
+    expect("folder:ext:", &[]);
     expect("extension:txt;pdf", &[]);
-    expect("extension:tar.gz", &[]);
+    // A value with a dot compares with the last dotted parts (M3.2c).
+    expect("extension:tar.gz", &["archive.tar.gz"]);
     expect(
         "!ext:txt file:",
         &[
@@ -265,7 +280,7 @@ fn number_terms_refine() {
     assert!(q("size:>1mb foo").narrows(&q("size:>1mb")));
     assert!(!q("size:>1mb").narrows(&q("size:>10mb")));
     assert!(!q("dm:2024").narrows(&q("size:>1mb")));
-    assert!(q("size:abc").narrows(&q("anything")));
+    assert!(q("attrib:Q").narrows(&q("anything")));
 }
 
 // ----- M3.1c: date parts, wildcard dates, metric sizes ----------------------
@@ -363,7 +378,21 @@ fn wildcard_date_values() {
     expect("dm:*-*-*T12", &["report.pdf"]);
     expect("dm:*-12-09;2026-11", &["report.pdf", "README", "empty.txt"]);
     expect("dm:*", DATED);
-    expect("dm:>*-12", &[]);
+    // Not a wildcard date: an unreadable date is 0, so every date is later.
+    expect(
+        "dm:>*-12",
+        &[
+            "Docs",
+            "README",
+            "archive.tar.gz",
+            "clip.jpeg",
+            "empty.txt",
+            "folder.txt",
+            "notes.TXT",
+            "photo.JPG",
+            "report.pdf",
+        ],
+    );
     expect("dm:*-13-*", &[]);
 }
 

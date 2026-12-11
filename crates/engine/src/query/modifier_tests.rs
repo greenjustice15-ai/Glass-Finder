@@ -248,10 +248,17 @@ fn extended_wildcards() {
             "song.mp3",
         ],
     );
-    // A class never matches `\`; `\` stays the path separator.
-    expect("wildcards:c:\\docs\\sub[!x]deep.txt", &[]);
-    expect("wildcards:c:\\docs\\sub\\#*", &[]);
-    expect("wildcards:c:\\docs\\sub\\*", &["deep.txt"]);
+    // `\` escapes the next character (M3.2c, as Everything), so `\\` is
+    // the path separator; a class never matches `\`.
+    expect("wildcards:c:\\\\docs\\\\sub[!x]deep.txt", &[]);
+    expect("wildcards:c:\\\\docs\\\\sub\\\\#*", &[]);
+    expect("wildcards:c:\\\\docs\\\\sub\\\\*", &["deep.txt"]);
+    expect("wildcards:c:\\docs\\sub\\*", &[]);
+    expect("wildcards:\\[draft].txt", &["[draft].txt"]);
+    expect("wildcards:\\deep.txt", &["deep.txt"]);
+    // A wildcard path pattern may start at any path component.
+    expect("*\\sub\\*", &["deep.txt"]);
+    expect("path:deep.*", &["deep.txt"]);
 }
 
 #[test]

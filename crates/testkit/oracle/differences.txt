@@ -1,62 +1,28 @@
 # Recorded differences between the engine and Everything (M3.2): one per
 # line, `<reason> <corpus line>`. The reason is the PARITY decision that
-# explains it (D-023), BUG with an open item, or OPEN-<topic> for a
-# difference not worked through yet (M3.2c). The `oracle` test in
+# explains it (D-046), BUG with an open item, or OPEN-<topic> for a
+# difference not worked through yet. The `oracle` test in
 # crates/engine/tests fails on any other difference, and on a line here
 # whose query is not in the golden file. The test writes all differences
 # with examples to target/oracle/report.txt.
 
-# OPEN-operators (5): A lone operator: `!` alone or at the end matches nothing, `|` at either end matches everything.
-OPEN-operators !
-OPEN-operators report|
-OPEN-operators |report
-OPEN-operators report !
-OPEN-operators ! report
+# D-049 (10): Everything 1.5.0.1424 finds nothing for `$stem:` and the other
+# `$property:` references in `sibling:`; Glass Finder keeps the documented
+# substitution (FN-040).
+D-049 sibling:$stem:.txt
+D-049 sibling-file:$stem:.*
+D-049 sibling-folder:$name:*
+D-049 sibling:$stem:
+D-049 case:sibling:$name-length:*
+D-049 ext:jpg sibling:$stem:.raw
+D-049 sibling:$stem:.jpg
+D-049 sibling:$stem:.*
+D-049 ext:raw !sibling:$stem:.jpg
+D-049 case:sibling:$stem:.raw
 
-# OPEN-wildcard-path (8): Wildcards against paths: `*\docs\*` and `*\a\*` find folder parts, `path:*.txt` matches, `\` alone matches only entries with a backslash in the full path, `wildcards:` matches the whole name.
-OPEN-wildcard-path *\docs\*
-OPEN-wildcard-path \
-OPEN-wildcard-path wildcards:report
-OPEN-wildcard-path wildcards:Report
-OPEN-wildcard-path path:*.txt
-OPEN-wildcard-path \:*.txt
-OPEN-wildcard-path wildcards:\src
-OPEN-wildcard-path *\a\*
-
-# OPEN-values (8): Values that are not valid or are edge cases: `size:abc` and `depth:abc` match something, `attrib:!A`, `ext:` and `stem:` (empty), `ext:tar.gz`, `dmtime:` ranges, `dm:>*-1`.
-OPEN-values size:abc
-OPEN-values attrib:!A
-OPEN-values ext:
-OPEN-values stem:
-OPEN-values depth:abc
-OPEN-values dmtime:9am..5pm
-OPEN-values dm:>*-1
-OPEN-values ext:tar.gz
-
-# OPEN-functions (9): Name and tree functions: `parent-name:`, `ancestor-name:`, `child:`, `descendant-folder:` match part of a name; `parent-path:` is the parent's folder; `long-name:` matches nothing in a file list; roots in `sibling-count:`.
-OPEN-functions sibling-count:<3
-OPEN-functions long-name:rep
-OPEN-functions parent-path:src
-OPEN-functions child:x.txt
-OPEN-functions ancestor-name:b
-OPEN-functions parent-name:a
-OPEN-functions descendant-folder:d
-OPEN-functions long-name:report
-OPEN-functions parent-path:P:\Photos
-
-# OPEN-substitution (10): `$stem:` and other `$property:` substitution in `sibling:` matches nothing in Everything 1.5.0.1424 (FN-040).
-OPEN-substitution sibling:$stem:.txt
-OPEN-substitution sibling-file:$stem:.*
-OPEN-substitution sibling-folder:$name:*
-OPEN-substitution sibling:$stem:
-OPEN-substitution case:sibling:$name-length:*
-OPEN-substitution ext:jpg sibling:$stem:.raw
-OPEN-substitution sibling:$stem:.jpg
-OPEN-substitution sibling:$stem:.*
-OPEN-substitution ext:raw !sibling:$stem:.jpg
-OPEN-substitution case:sibling:$stem:.raw
-
-# OPEN-unknown (3): Properties that are not gathered: `unknown` matches nothing in Everything.
-OPEN-unknown width:unknown
-OPEN-unknown length:unknown
-OPEN-unknown size-on-disk:unknown
+# D-046 (3): a property Glass Finder does not gather is unknown for every
+# entry, so `unknown` matches all; Everything, reading a file list, matches
+# nothing.
+D-046 width:unknown
+D-046 length:unknown
+D-046 size-on-disk:unknown

@@ -172,8 +172,10 @@ impl LocalOffsets {
 
 /// Reads a part's value list (see the module docs).
 pub(crate) fn parse_part(text: &str, part: DatePart, ctx: &DateContext) -> Option<ValueSet> {
+    // A time range ends at its end time (Everything: `dmtime:9am..5pm`
+    // stops at 17:00:00); a date range covers its last day.
     let bounds = match part {
-        DatePart::Time | DatePart::Date => Bounds::Period,
+        DatePart::Date => Bounds::Period,
         _ => Bounds::Exact,
     };
     parse_values(text, |v| scalar(v, part, ctx), bounds)

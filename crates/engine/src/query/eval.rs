@@ -369,24 +369,32 @@ pub(crate) fn derived_values(
         NumberProperty::ChildCount(k) => counted(store, k, false, cancel),
         NumberProperty::DescendantCount(k) => counted(store, k, true, cancel),
         NumberProperty::SiblingCount(k) => {
-            // A parent's children of the kind, less the entry itself.
+            // A parent's children of the kind, less the entry itself; the
+            // roots are siblings of each other (Everything, M3.2c).
             let children = counted(store, k, false, cancel)?;
             let parents = store.parents();
             let fl = store.flags_column();
+            let of_kind = |i: usize| {
+                let folder = fl[i] & flags::FOLDER != 0;
+                match k {
+                    Kinds::All => true,
+                    Kinds::Files => !folder,
+                    Kinds::Folders => folder,
+                }
+            };
+            let roots = store.roots().filter(|r| of_kind(r.index())).count() as u64;
             Ok((0..store.len())
                 .into_par_iter()
                 .map(|i| {
                     let p = parents[i];
-                    if p == NO_PARENT || fl[i] & flags::TOMBSTONE != 0 {
+                    if fl[i] & flags::TOMBSTONE != 0 {
                         return UNKNOWN;
                     }
-                    let folder = fl[i] & flags::FOLDER != 0;
-                    let me = match k {
-                        Kinds::All => true,
-                        Kinds::Files => !folder,
-                        Kinds::Folders => folder,
-                    };
-                    children[p as usize] - u64::from(me)
+                    let me = u64::from(of_kind(i));
+                    if p == NO_PARENT {
+                        return roots - me;
+                    }
+                    children[p as usize] - me
                 })
                 .collect())
         }

@@ -121,8 +121,9 @@ fn attributes() {
     assert!(t("D").matches(Some(d)));
     assert!(t("0x200").matches(Some(0x220)));
     assert!(t("512").matches(Some(0x200)));
-    assert!(t("!H").matches(Some(a)));
-    assert!(!t("!H").matches(Some(h)));
+    // A `!` in the value is ignored, as in Everything (M3.2c).
+    assert!(!t("!H").matches(Some(a)));
+    assert!(t("!H").matches(Some(h)));
     assert!(t("H;S").matches(Some(s)));
     assert!(t("").matches(Some(a)), "empty: any attribute");
     assert!(!t("").matches(Some(0)));
@@ -422,7 +423,8 @@ fn date_part_values() {
         part("17:30", Time),
         [(17 * HR + 30 * MIN, 17 * HR + 31 * MIN - 1)]
     );
-    assert_eq!(part("10am..2pm", Time), [(10 * HR, 15 * HR - 1)]);
+    // A time range ends at its end time (M3.2c, as Everything).
+    assert_eq!(part("10am..2pm", Time), [(10 * HR, 14 * HR)]);
     assert_eq!(part("9am", Time), [(9 * HR, 10 * HR - 1)]);
     assert_eq!(
         part("2:30pm", Time),

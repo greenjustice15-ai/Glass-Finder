@@ -53,11 +53,10 @@ pub(crate) fn parse_attributes(text: &str) -> Option<AttrTest> {
         if item.is_empty() && !alternatives.is_empty() {
             continue;
         }
-        let (negate, item) = match item.strip_prefix('!') {
-            Some(rest) => (true, rest.trim()),
-            None => (false, item),
-        };
-        alternatives.push((mask(item)?, negate));
+        // Everything ignores a `!` here: `attrib:!A` is `attrib:A` (M3.2c);
+        // `!attrib:A` negates.
+        let item = item.trim_start_matches('!').trim();
+        alternatives.push((mask(item)?, false));
     }
     Some(AttrTest { alternatives })
 }

@@ -172,8 +172,11 @@ fn every_name_is_a_function() {
         Some(Function::Property(ids::WIDTH))
     );
     assert_eq!(lookup_function("stem"), Some(Function::Stem));
-    assert_eq!(lookup_function("long-name"), Some(Function::Name));
-    assert_eq!(lookup_function("parent-path"), Some(Function::Location));
+    assert_eq!(
+        lookup_function("long-name"),
+        Some(Function::Property(ids::LONG_NAME))
+    );
+    assert_eq!(lookup_function("parent-path"), Some(Function::ParentPath));
     assert_eq!(
         lookup_function("sibling-file-count"),
         Some(Function::SiblingCount(Kinds::Files))
@@ -227,12 +230,14 @@ fn computed_properties() {
         "sibling-folder-count:1",
         &["Docs", "Pics", "größe.txt", "notes"],
     );
-    expect("sibling-file-count:0", &["Docs", "Pics", "deep.txt"]);
+    // The roots are siblings of each other (M3.2c, as Everything).
+    expect("sibling-file-count:0", &["C:", "Docs", "Pics", "deep.txt"]);
     expect("sibling-count:7 x", &["x[1].jpg", "x[1].raw"]);
-    expect("sibling-count:unknown", &["C:"]);
+    expect("sibling-count:unknown", &[]);
     expect("folder-depth:1", &["Pics", "Docs"]);
     expect("stem:notes", &["notes", "notes.d"]);
-    expect("long-name:deep", &["deep.txt"]);
+    // Everything finds nothing for `long-name:` in a file list (M3.2c).
+    expect("long-name:deep", &[]);
     expect("parent-name:notes.d", &["deep.txt"]);
 }
 

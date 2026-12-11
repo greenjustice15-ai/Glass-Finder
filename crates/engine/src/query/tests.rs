@@ -774,13 +774,24 @@ fn fn_033_036_parent_location_ancestor() {
             "D:\\Music\\star*.txt",
         ],
     );
-    expect("parent-name:mus", &[]);
+    // A part of the name, as in Everything (M3.2c).
+    expect(
+        "parent-name:mus",
+        &[
+            "D:\\Music\\a|b.txt",
+            "D:\\Music\\track01.mp3",
+            "D:\\Music\\!hit.mp3",
+            "D:\\Music\\star*.txt",
+        ],
+    );
     let me: Vec<String> = TREE
         .iter()
         .filter(|t| t.starts_with("C:\\Users\\Me\\") && **t != "C:\\Users\\Me\\")
         .map(|t| String::from(t.trim_end_matches('\\')))
         .collect();
-    let me: Vec<&str> = me.iter().map(String::as_str).collect();
+    let mut me: Vec<&str> = me.iter().map(String::as_str).collect();
+    // A part of the name: `Media` counts too (M3.2c, as Everything).
+    me.push("C:\\Windows\\Media\\chord.wav");
     expect("ancestor-name:me", &me);
     expect(
         "ancestor-name:me file: *.pdf",
@@ -924,7 +935,7 @@ fn fn_012_016_lengths_depths_counts() {
     expect("file-id:", &[]);
     expect("frn:0x5", &[]);
     assert_eq!(run("file-id:unknown").len(), TREE.len());
-    expect("depth:abc", &[]);
+    expect("depth:abc", &["C:", "D:"]);
 }
 
 #[test]

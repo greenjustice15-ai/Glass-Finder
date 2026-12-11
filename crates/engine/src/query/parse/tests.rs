@@ -68,9 +68,10 @@ fn syn_003_bar_is_or_and_spaces_around_it_are_ignored() {
     assert_eq!(e("a|b"), or(vec![t("a"), t("b")]));
     assert_eq!(e("a | b"), or(vec![t("a"), t("b")]));
     assert_eq!(e("a |b| c"), or(vec![t("a"), t("b"), t("c")]));
-    // Dangling and doubled bars are ignored.
-    assert_eq!(e("a |"), t("a"));
-    assert_eq!(e("| a"), t("a"));
+    // A dangling bar has an empty operand, which matches everything
+    // (M3.2c, as Everything); doubled bars are one.
+    assert_eq!(e("a |"), or(vec![t("a"), Expr::Empty]));
+    assert_eq!(e("| a"), or(vec![Expr::Empty, t("a")]));
     assert_eq!(e("a || b"), or(vec![t("a"), t("b")]));
     assert_eq!(e("|"), Expr::Empty);
 }
@@ -81,13 +82,14 @@ fn syn_004_not() {
     assert_eq!(e("a !b"), and(vec![t("a"), not(t("b"))]));
     assert_eq!(e("!<a b>"), not(group(and(vec![t("a"), t("b")]))));
     assert_eq!(e("!!a"), t("a"));
-    assert_eq!(e("! a"), not(t("a")));
+    // A `!` with white space after it negates the empty term (M3.2c).
+    assert_eq!(e("! a"), and(vec![not(Expr::Empty), t("a")]));
     assert_eq!(e("!a|b"), or(vec![not(t("a")), t("b")]));
     // Only at the start of a term; elsewhere `!` is literal.
     assert_eq!(e("a!b"), t("a!b"));
-    // Dangling `!` is dropped.
-    assert_eq!(e("a !"), t("a"));
-    assert_eq!(e("!"), Expr::Empty);
+    // A dangling `!` matches nothing (M3.2c, as Everything).
+    assert_eq!(e("a !"), and(vec![t("a"), not(Expr::Empty)]));
+    assert_eq!(e("!"), not(Expr::Empty));
 }
 
 #[test]
@@ -138,7 +140,10 @@ fn syn_007_008_precedence() {
         parse("a | b c | d", &and_first).expr,
         or(vec![t("a"), and(vec![t("b"), t("c")]), t("d")])
     );
-    assert_eq!(parse("| a |", &and_first).expr, t("a"));
+    assert_eq!(
+        parse("| a |", &and_first).expr,
+        or(vec![Expr::Empty, t("a"), Expr::Empty])
+    );
 }
 
 #[test]
@@ -548,9 +553,13 @@ fn resolve_functions() {
             ..
         }
     ));
-    assert_eq!(r("size:abc"), Node::Nothing);
+    let zero = Node::Number {
+        property: NumberProperty::Size,
+        values: ValueSet::from_ranges(vec![(0, 0)], false),
+    };
+    assert_eq!(r("size:abc"), zero, "unreadable: 0");
     assert_eq!(r("attrib:Q"), Node::Nothing);
-    assert_eq!(r("dm:notadate"), Node::Nothing);
+    assert!(matches!(r("dm:notadate"), Node::Number { .. }));
     assert_eq!(
         r("file:ext:txt"),
         Node::And(vec![

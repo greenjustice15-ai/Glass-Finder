@@ -428,10 +428,9 @@ pub struct Syntax {
     /// `*`, `?` and `**` are wildcards.
     pub wildcards: bool,
     /// The 1.5 extended set (`wildcards:`, WC-006): also `#` (an ASCII
-    /// digit), `[abc]`, `[a-z]` and `[!abc]` (one character, never `\`).
-    /// Outside a class `\` stays the path separator (D-045): `[#]`, `[[]`
-    /// or an entity make a special character literal; inside a class `\`
-    /// escapes the next character.
+    /// digit), `[abc]`, `[a-z]` and `[!abc]` (one character, never `\`),
+    /// and `\` escapes the next character (`\\\\` is a path separator;
+    /// checked with the oracle in M3.2c).
     pub extended: bool,
     /// `*` also crosses `\` (`star-all:`, WC-008).
     pub star_all: bool,
@@ -488,6 +487,8 @@ pub enum Token {
 pub struct Pattern {
     tokens: Vec<Token>,
     anchor_start: bool,
+    /// `anchor_start` allows any path component start (after a `\`).
+    component_start: bool,
     anchor_end: bool,
     words: Words,
     folding: Folding,
@@ -582,6 +583,11 @@ impl Pattern {
                     flush(&mut lit, &mut tokens);
                     tokens.push(Token::Digit);
                 }
+                '\\' if ext => {
+                    if let Some(n) = chars.next() {
+                        push_lit(&mut lit, n);
+                    }
+                }
                 '[' if ext => match class(&mut chars.clone(), folding) {
                     Some((token, used)) => {
                         flush(&mut lit, &mut tokens);
@@ -599,10 +605,19 @@ impl Pattern {
         Self {
             tokens,
             anchor_start,
+            component_start: false,
             anchor_end,
             words,
             folding,
         }
+    }
+
+    /// With `on`, the start anchor also allows a match right after any `\`
+    /// (a wildcard pattern on the path).
+    #[must_use]
+    pub fn with_component_start(mut self, on: bool) -> Self {
+        self.component_start = on && self.anchor_start;
+        self
     }
 
     /// The tokens.
@@ -654,6 +669,9 @@ impl Pattern {
     pub fn is_match(&self, hay: &[u8]) -> bool {
         let (a0, a1, w) = (self.anchor_start, self.anchor_end, self.words);
         let no_sep = || memchr::memchr(b'\\', hay).is_none();
+        if self.component_start {
+            return self.dp_match(hay);
+        }
         match self.tokens.as_slice() {
             [Token::Lit(l)] => return lit_match(hay, l, a0, a1, w),
             [Token::Star, Token::Lit(l)] if a0 && a1 && !w.any() && no_sep() => {
@@ -703,7 +721,7 @@ impl Pattern {
         // `next` now holds the first token's row.
         (0..=n).any(|s| {
             is_char_start(hay, s)
-                && (!self.anchor_start || s == 0)
+                && (!self.anchor_start || s == 0 || (self.component_start && hay[s - 1] == b'\\'))
                 && (!self.words.start || boundary_before(hay, s))
                 && next[s]
         })

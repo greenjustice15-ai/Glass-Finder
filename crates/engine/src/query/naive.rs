@@ -15,7 +15,7 @@ use super::parse::{
 use super::plan::{compile_regex, regex_fallback};
 use super::text::{Folding, LITERAL_MARK, fold_bytes, fold_char, is_word_char};
 use super::value::DatePart;
-use super::value::{DateContext, ExtTest, UNKNOWN, extension_of};
+use super::value::{DateContext, ExtTest, UNKNOWN, dotted_suffix};
 use crate::index::store::{EntryId, Store};
 use std::collections::HashMap;
 
@@ -189,13 +189,15 @@ fn matches(store: &Store, id: EntryId, node: &Node, cache: &mut Cache) -> bool {
 /// `ext:` as a regex over the folded extension (folders have none).
 fn ext_matches(store: &Store, id: EntryId, t: &ExtTest, cache: &mut Cache) -> bool {
     let folding = Folding::new(t.match_case, t.match_diacritics);
-    let ext = if store.is_folder(id) {
-        &[][..]
-    } else {
-        extension_of(store.name(id).as_bytes())
-    };
-    let hay = fold_bytes(ext, folding);
+    let name = store.name(id).as_bytes();
+    if store.is_folder(id) || name.ends_with(b".") {
+        return false;
+    }
     t.extensions.iter().any(|e| {
+        let Some(ext) = dotted_suffix(name, e.matches('.').count()) else {
+            return false;
+        };
+        let hay = fold_bytes(ext, folding);
         let mut re = String::from(r"\A(?s:");
         let mut literal = false;
         for c in e.chars() {
@@ -310,12 +312,14 @@ fn derived(store: &Store, id: EntryId, property: NumberProperty, cache: &mut Cac
             store.full_path_into(id, &mut v);
             Some(v.len() as u64)
         }
-        NumberProperty::SiblingCount(k) => store.parent(id).map(|p| {
-            cache
+        // The roots are siblings of each other (Everything, M3.2c).
+        NumberProperty::SiblingCount(k) => Some(match store.parent(id) {
+            Some(p) => cache
                 .children(store, p)
                 .into_iter()
                 .filter(|&c| c != id && kind_ok(k, c))
-                .count() as u64
+                .count() as u64,
+            None => store.roots().filter(|&c| c != id && kind_ok(k, c)).count() as u64,
         }),
         NumberProperty::FileId => frn(id),
         NumberProperty::ParentFileId => store.parent(id).and_then(frn),
@@ -381,9 +385,15 @@ fn hay_matches(target: &[u8], spec: &TextSpec, cache: &mut Cache) -> bool {
     let body = pattern_regex(spec, folding);
     let words = spec.words();
     if !words.any() {
+        let start = if spec.component_start() {
+            r"\A(?s:.*\\)?"
+        } else if spec.anchor_start {
+            r"\A"
+        } else {
+            ""
+        };
         let re = format!(
-            "{}(?:{body}){}",
-            if spec.anchor_start { r"\A" } else { "" },
+            "{start}(?:{body}){}",
             if spec.anchor_end { r"\z" } else { "" }
         );
         return cache.text(&re).is_some_and(|r| r.is_match(&hay));
@@ -401,8 +411,9 @@ fn hay_matches(target: &[u8], spec: &TextSpec, cache: &mut Cache) -> bool {
         !(hay[..i].chars().next_back().is_some_and(is_word_char)
             && hay[i..].chars().next().is_some_and(is_word_char))
     };
+    let component = spec.component_start();
     bounds.iter().any(|&s| {
-        (!spec.anchor_start || s == 0)
+        (!spec.anchor_start || s == 0 || (component && hay[..s].ends_with('\\')))
             && (!words.start || edge_ok(s))
             && bounds.iter().filter(|&&e| e >= s).any(|&e| {
                 (!spec.anchor_end || e == hay.len())
@@ -447,6 +458,12 @@ fn pattern_regex(spec: &TextSpec, folding: Folding) -> String {
             }
             '?' if syntax.wildcards => out.push_str(r"[^\\]"),
             '#' if syntax.extended => out.push_str("[0-9]"),
+            '\\' if syntax.extended => {
+                if let Some(&n) = chars.get(i) {
+                    lit(n, &mut out);
+                    i += 1;
+                }
+            }
             '[' if syntax.extended => match class_regex(&chars[i..], folding) {
                 Some((re, used)) => {
                     out.push_str(&re);

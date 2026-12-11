@@ -38,7 +38,7 @@ pub(crate) use attr::parse_attributes;
 pub(crate) use date::parse_date;
 pub use date::{DateContext, DateOrder};
 pub use duration::parse_duration;
-pub use ext::{ExtTest, extension_of};
+pub use ext::{ExtTest, dotted_suffix, extension_of};
 pub use parts::DatePart;
 #[cfg(test)]
 use parts::part_of;
@@ -166,6 +166,27 @@ pub(crate) fn parse_values(
     scalar: impl Fn(&str) -> Option<Span>,
     bounds: Bounds,
 ) -> Option<ValueSet> {
+    values(text, &scalar, bounds, false)
+}
+
+/// Like [`parse_values`], but an item that cannot be read is 0, as in
+/// Everything: `size:abc` is `size:0`, `depth:abc` finds the roots and
+/// `dm:>*-1` every date (measured in M3.2c, D-048). Sizes, counts and dates
+/// read their values this way.
+pub(crate) fn parse_numbers(
+    text: &str,
+    scalar: impl Fn(&str) -> Option<Span>,
+    bounds: Bounds,
+) -> Option<ValueSet> {
+    values(text, &scalar, bounds, true)
+}
+
+fn values(
+    text: &str,
+    scalar: &impl Fn(&str) -> Option<Span>,
+    bounds: Bounds,
+    lenient: bool,
+) -> Option<ValueSet> {
     let text = text.trim();
     if text.is_empty() {
         return Some(ValueSet::from_ranges(vec![(1, MAX_KNOWN)], false));
@@ -183,7 +204,7 @@ pub(crate) fn parse_values(
             unknown = true;
             continue;
         }
-        ranges.extend(parse_item(item, &scalar, bounds)?);
+        ranges.extend(parse_item(item, scalar, bounds, lenient)?);
     }
     any.then(|| ValueSet::from_ranges(ranges, unknown))
 }
@@ -194,13 +215,16 @@ fn parse_item(
     item: &str,
     scalar: &impl Fn(&str) -> Option<Span>,
     bounds: Bounds,
+    lenient: bool,
 ) -> Option<Vec<(u64, u64)>> {
+    let or_zero = |s: Option<Span>| s.or_else(|| lenient.then_some(Span::exact(0)));
     let op = OPERATORS.iter().find(|op| item.starts_with(**op)).copied();
     let rest = item[op.map_or(0, str::len)..].trim();
     let Some(op) = op else {
-        return range(rest, scalar, bounds).map(|s| vec![(s.lo, s.hi)]);
+        let s = or_zero(range(rest, scalar, bounds))?;
+        return Some(vec![(s.lo, s.hi)]);
     };
-    let s = scalar(rest)?;
+    let s = or_zero(scalar(rest))?;
     let s = match (bounds, op) {
         (Bounds::Exact, "<=" | ">") => Span::exact(s.lo),
         _ => s,

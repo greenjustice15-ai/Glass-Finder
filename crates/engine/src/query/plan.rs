@@ -28,7 +28,9 @@ use super::parse::{KindFilter, Node, NumberProperty, Relation, TextSpec};
 use super::text::{
     Folding, LITERAL_MARK, Pattern, Token, fold_str, has_wildcards, strip_literal_marks,
 };
-use super::value::{AttrTest, DatePart, ExtTest, LocalOffsets, ValueSet, extension_of};
+use super::value::{
+    AttrTest, DatePart, ExtTest, LocalOffsets, ValueSet, dotted_suffix, extension_of,
+};
 use crate::index::store::flags;
 use memchr::memmem;
 use std::sync::Arc;
@@ -284,7 +286,8 @@ pub(crate) fn with_folded<R>(bytes: &[u8], folding: Folding, f: impl FnOnce(&[u8
 /// An `ext:` matcher: one whole-text pattern per extension.
 #[derive(Clone, Debug)]
 pub(crate) struct ExtMatcher {
-    patterns: Vec<Pattern>,
+    /// Each value with its number of dots (`tar.gz`: 1).
+    patterns: Vec<(Pattern, usize)>,
     folding: Folding,
     /// Every extension is an ASCII literal: an ASCII extension is looked up
     /// byte by byte (ASCII lower case unless Match Case), which is what
@@ -352,7 +355,10 @@ impl ExtMatcher {
             .iter()
             .map(|e| {
                 let wildcards = t.wildcards && has_wildcards(e, false);
-                Pattern::new(e, folding, wildcards, true, true, false)
+                (
+                    Pattern::new(e, folding, wildcards, true, true, false),
+                    e.matches('.').count(),
+                )
             })
             .collect();
         // An entity-made literal (`&ast:`) carries a mark: the pattern path.
@@ -362,7 +368,7 @@ impl ExtMatcher {
         let ascii = t
             .extensions
             .iter()
-            .all(literal)
+            .all(|e| literal(e) && !e.contains('.'))
             .then(|| AsciiExtensions::new(&t.extensions, t.match_case));
         Self {
             patterns,
@@ -371,16 +377,21 @@ impl ExtMatcher {
         }
     }
 
-    /// Tests an entry: folders have no extension.
+    /// Tests an entry: folders, and names that end with `.`, never match
+    /// (Everything: `ext:` alone finds no `trailing.`).
     pub fn matches(&self, name: &[u8], folder: bool) -> bool {
-        let ext = if folder { &[][..] } else { extension_of(name) };
+        if folder || name.ends_with(b".") {
+            return false;
+        }
+        let ext = extension_of(name);
         if let Some(lits) = &self.ascii
             && ext.is_ascii()
         {
             return lits.contains(ext, !self.folding.match_case);
         }
-        with_folded(ext, self.folding, |h| {
-            self.patterns.iter().any(|p| p.is_match(h))
+        self.patterns.iter().any(|(p, dots)| {
+            dotted_suffix(name, *dots)
+                .is_some_and(|ext| with_folded(ext, self.folding, |h| p.is_match(h)))
         })
     }
 }

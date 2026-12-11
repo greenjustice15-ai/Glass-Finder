@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 733186005d25dbdc1879554544b6c60ad077aba5b6482ff969202724bb4712c8 # shrinks to entries = 50, seed = 0, edits = [], queries = ["report | *"], o = SearchOptions { match_case: false, match_whole_word: false, match_path: true, match_diacritics: false, match_prefix: false, match_suffix: true, ignore_punctuation: false, ignore_whitespace: false, wildcards: true, match_whole_filename_with_wildcards: true, precedence: OrFirst, allow_literal_operators: true, first_day_of_week: 0, date_order: DayMonthYear }
+cc 39fa1d2e78d580e4b622f344a5cc2ecd4c1aa6fdfa209e38d021e95a0fb36b2a # shrinks to entries = 50, seed = 0, edits = [], base = "*.txt", extra = "", o = SearchOptions { match_case: false, match_whole_word: false, match_path: true, match_diacritics: false, match_prefix: false, match_suffix: true, ignore_punctuation: false, ignore_whitespace: false, wildcards: true, match_whole_filename_with_wildcards: true, precedence: OrFirst, allow_literal_operators: true, first_day_of_week: 0, date_order: DayMonthYear }

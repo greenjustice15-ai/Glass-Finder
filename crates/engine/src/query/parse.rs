@@ -227,8 +227,17 @@ impl Parser {
             if self.cur.at_end() || self.at_group_end() {
                 break;
             }
-            if self.eat_or() || self.eat_and_word() {
-                continue; // a stray `|` or `AND` joins nothing
+            if self.eat_and_word() {
+                continue; // a stray `AND` joins nothing
+            }
+            if self.eat_or() {
+                // A leading `|` has an empty operand before it, which
+                // matches everything (Everything: `|report` finds all).
+                self.cur.skip_space();
+                if let Some(e) = self.parse_or_chain() {
+                    items.push(make_or(vec![Expr::Empty, e]));
+                }
+                continue;
             }
             if let Some(e) = self.parse_or_chain() {
                 items.push(e);
@@ -253,7 +262,11 @@ impl Parser {
             }
             match self.parse_unary() {
                 Some(e) => operands.push(e),
-                None => break, // dangling `|`
+                None => {
+                    // A dangling `|`: its empty operand matches everything.
+                    operands.push(Expr::Empty);
+                    break;
+                }
             }
         }
         Some(make_or(operands))
@@ -262,15 +275,16 @@ impl Parser {
     fn parse_or_of_ands(&mut self) -> Expr {
         let mut alternatives = Vec::new();
         let mut current = Vec::new();
+        let mut saw_or = false;
         loop {
             self.cur.skip_space();
             if self.cur.at_end() || self.at_group_end() {
                 break;
             }
             if self.eat_or() {
-                if !current.is_empty() {
-                    alternatives.push(make_and(std::mem::take(&mut current)));
-                }
+                // An empty alternative matches everything.
+                alternatives.push(make_and(std::mem::take(&mut current)));
+                saw_or = true;
                 continue;
             }
             if self.eat_and_word() {
@@ -280,21 +294,28 @@ impl Parser {
                 current.push(e);
             }
         }
-        if !current.is_empty() {
+        if saw_or || !current.is_empty() {
             alternatives.push(make_and(current));
         }
         make_or(alternatives)
     }
 
-    /// `{ ! } primary`. `None` when no operand follows (nothing consumed, or
-    /// only dangling `!`s, which are dropped).
+    /// `{ ! } primary`. `None` when nothing is consumed. A `!` with no operand
+    /// right after it (white space, the end, `|`) negates the empty term, so
+    /// it matches nothing: Everything finds nothing for `!`, `report !` and
+    /// `! report`.
     fn parse_unary(&mut self) -> Option<Expr> {
         let mut nots = 0usize;
+        let mut bare = false;
         loop {
             self.cur.skip_space();
             if self.excl_enabled() && self.cur.peek() == Some('!') {
                 self.cur.bump();
                 nots += 1;
+                if self.cur.peek().is_none_or(lex::is_space) {
+                    bare = true;
+                    break;
+                }
             } else if self.literal_ops && self.cur.at_word("NOT") {
                 self.cur.set_pos(self.cur.pos() + 3);
                 nots += 1;
@@ -306,8 +327,14 @@ impl Parser {
                 break;
             }
         }
-        if self.at_operand_stop() {
-            return None;
+        if bare || self.at_operand_stop() {
+            return (nots > 0).then(|| {
+                if nots % 2 == 1 {
+                    Expr::Not(Box::new(Expr::Empty))
+                } else {
+                    Expr::Empty
+                }
+            });
         }
         let mut e = self.parse_primary();
         // `!!x` is `x`.
@@ -685,6 +712,14 @@ impl TextSpec {
             self.anchor_end,
             self.words(),
         )
+        .with_component_start(self.component_start())
+    }
+
+    /// A wildcard pattern on the path anchored at its start: it may start
+    /// at any path component (Everything: `*\docs\*` finds the children
+    /// of every `docs` folder, `path:*.txt` the `.txt` files).
+    pub fn component_start(&self) -> bool {
+        self.path && self.wildcards && self.anchor_start
     }
 }
 
@@ -874,7 +909,7 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
         }
         number(
             property,
-            value::parse_values(&f.value, |v| parse_date(v, dates.get()), Bounds::Period),
+            value::parse_numbers(&f.value, |v| parse_date(v, dates.get()), Bounds::Period),
         )
     };
     let case = s.case.unwrap_or(o.match_case);
@@ -883,7 +918,7 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
     match f.function {
         Function::Size => number(
             NumberProperty::Size,
-            value::parse_values(
+            value::parse_numbers(
                 &f.value,
                 |v| parse_size_with(v, s.metric.unwrap_or(false)),
                 Bounds::Exact,
@@ -908,22 +943,38 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
         Function::FullPath => text_node(&f.value, s, o, Some(true)),
         Function::Stem => {
             if f.value.is_empty() {
-                Node::All
+                // Every entry with a stem: `.profile` has none (Everything).
+                Node::Not(Box::new(Node::Stem(TextSpec {
+                    anchor_start: true,
+                    anchor_end: true,
+                    ..text_spec("", s, o, Some(false))
+                })))
             } else {
                 Node::Stem(text_spec(&f.value, s, o, Some(false)))
             }
         }
         Function::Location => relation(Relation::Parent, text_node(&f.value, s, o, Some(true))),
+        Function::ParentPath => relation(
+            Relation::Parent,
+            relation(Relation::Parent, text_node(&f.value, s, o, Some(true))),
+        ),
         Function::Parent => relation(Relation::Parent, exact(&path_value(&f.value), s, o, true)),
         Function::Ancestor => {
             relation(Relation::Ancestor, exact(&path_value(&f.value), s, o, true))
         }
-        Function::ParentName => relation(Relation::Parent, exact(&f.value, s, o, false)),
-        Function::AncestorName => relation(Relation::Ancestor, exact(&f.value, s, o, false)),
-        Function::Child(k) => relation(Relation::Child, of_kind(k, exact(&f.value, s, o, false))),
+        // The name functions match a part of the name, as in Everything
+        // (M3.2c): `child:x.txt` finds a folder with `box.txt` in it.
+        Function::ParentName => relation(Relation::Parent, text_node(&f.value, s, o, Some(false))),
+        Function::AncestorName => {
+            relation(Relation::Ancestor, text_node(&f.value, s, o, Some(false)))
+        }
+        Function::Child(k) => relation(
+            Relation::Child,
+            of_kind(k, text_node(&f.value, s, o, Some(false))),
+        ),
         Function::Descendant(k) => relation(
             Relation::Descendant,
-            of_kind(k, exact(&f.value, s, o, false)),
+            of_kind(k, text_node(&f.value, s, o, Some(false))),
         ),
         Function::Sibling(k) => match sibling_template(k, &f.value, s, o) {
             Some(node) => node,
@@ -960,13 +1011,13 @@ fn resolve_function(f: &FunctionTerm, s: &Settings, o: &SearchOptions, dates: &D
             let metric = s.metric.unwrap_or(false);
             let values = match crate::props::info(id).kind {
                 K::Number | K::Fixed(_) => {
-                    value::parse_values(&f.value, parse_number, Bounds::Exact)
+                    value::parse_numbers(&f.value, parse_number, Bounds::Exact)
                 }
                 K::Size => {
-                    value::parse_values(&f.value, |v| parse_size_with(v, metric), Bounds::Exact)
+                    value::parse_numbers(&f.value, |v| parse_size_with(v, metric), Bounds::Exact)
                 }
                 K::Date if !f.value.contains('*') => {
-                    value::parse_values(&f.value, |v| parse_date(v, dates.get()), Bounds::Period)
+                    value::parse_numbers(&f.value, |v| parse_date(v, dates.get()), Bounds::Period)
                 }
                 K::Duration => value::parse_duration(&f.value),
                 K::Date | K::Text | K::Bytes | K::Dimensions | K::None => None,
@@ -1035,10 +1086,15 @@ fn wildcard_dates(text: &str, property: NumberProperty, ctx: &DateContext) -> No
                         })
                         .collect(),
                 ),
-                None => return Node::Nothing,
+                // Not a date with `*` fields: read as a value (one that
+                // cannot be read is 0, so `dm:>*-1` is every date).
+                None => match value::parse_numbers(item, |v| parse_date(v, ctx), Bounds::Period) {
+                    Some(values) => Node::Number { property, values },
+                    None => return Node::Nothing,
+                },
             }
         } else {
-            match value::parse_values(item, |v| parse_date(v, ctx), Bounds::Period) {
+            match value::parse_numbers(item, |v| parse_date(v, ctx), Bounds::Period) {
                 Some(values) => Node::Number { property, values },
                 None => return Node::Nothing,
             }
@@ -1054,7 +1110,7 @@ fn wildcard_dates(text: &str, property: NumberProperty, ctx: &DateContext) -> No
 
 /// A derived number compared with a plain number value.
 fn counted(property: NumberProperty, value: &str) -> Node {
-    value::parse_values(value, parse_number, Bounds::Exact)
+    value::parse_numbers(value, parse_number, Bounds::Exact)
         .map_or(Node::Nothing, |values| Node::Number { property, values })
 }
 
@@ -1141,6 +1197,10 @@ fn resolve_term(text: &str, s: &Settings, o: &SearchOptions) -> Node {
         return Node::All;
     }
     let regex = s.regex.unwrap_or(false);
+    // A lone `\` finds the folders, roots included (Everything, M3.2c).
+    if text == "\\" && !regex && s.wildcards != Some(true) {
+        return Node::Kind(KindFilter::Folders);
+    }
     let wildcards = !regex && s.wildcards.unwrap_or(o.wildcards) && s.has_wildcards(text);
     if !regex && !wildcards {
         let b = text.as_bytes();
@@ -1155,8 +1215,13 @@ fn resolve_term(text: &str, s: &Settings, o: &SearchOptions) -> Node {
 /// a `\` in the text decide).
 fn text_spec(text: &str, s: &Settings, o: &SearchOptions, path: Option<bool>) -> TextSpec {
     let regex = s.regex.unwrap_or(false);
-    let wildcards = !regex && s.wildcards.unwrap_or(o.wildcards) && s.has_wildcards(text);
-    let has_backslash = if regex {
+    // An explicit `wildcards:` makes the term a whole-name pattern even
+    // without a wildcard (Everything: `wildcards:report` finds only names
+    // that are `report`), and `\` escapes the next character there.
+    let explicit = !regex && s.wildcards == Some(true);
+    let wildcards =
+        explicit || (!regex && s.wildcards.unwrap_or(o.wildcards) && s.has_wildcards(text));
+    let has_backslash = if regex || explicit {
         text.contains("\\\\")
     } else {
         text.contains('\\')
