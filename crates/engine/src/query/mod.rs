@@ -20,8 +20,10 @@
 //! assert_eq!(results.len(), 1);
 //! ```
 
+pub mod advanced;
 mod eval;
 pub mod lex;
+pub mod macros;
 pub mod naive;
 mod options;
 pub mod parse;
@@ -60,6 +62,10 @@ pub struct Query {
     options: SearchOptions,
     ast: Ast,
     node: Node,
+    /// The node the highlighter reads when it is not `node` (a filtered
+    /// query highlights only the search box's terms).
+    highlight: Option<Node>,
+    reorder: bool,
     plan: plan::Plan,
 }
 
@@ -94,6 +100,8 @@ impl Query {
             options: *options,
             ast,
             node,
+            highlight: None,
+            reorder,
             plan,
         }
     }
@@ -116,6 +124,31 @@ impl Query {
     /// The resolved tree (every term with its final settings).
     pub fn node(&self) -> &Node {
         &self.node
+    }
+
+    /// The terms the highlighter marks: the resolved tree without an active
+    /// filter's terms.
+    pub fn highlight_node(&self) -> &Node {
+        self.highlight.as_ref().unwrap_or(&self.node)
+    }
+
+    /// This query restricted to the results of `filter` (an active filter,
+    /// FLT-006, D-051): both must match. The filter's terms are not
+    /// highlighted. A filter that matches everything changes nothing.
+    #[must_use]
+    pub fn filtered(mut self, filter: &Query) -> Self {
+        if filter.node == Node::All {
+            return self;
+        }
+        let user = std::mem::replace(&mut self.node, Node::All);
+        self.node = match &user {
+            Node::All => filter.node.clone(),
+            _ => Node::And(vec![user.clone(), filter.node.clone()]),
+        };
+        self.highlight.get_or_insert(user);
+        self.reorder &= filter.reorder;
+        self.plan = plan::build(&self.node, self.reorder);
+        self
     }
 
     /// True if every match of this query is also a match of `previous`, so

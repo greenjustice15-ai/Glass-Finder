@@ -11,7 +11,7 @@ mod highlight;
 mod sort;
 
 pub use collate::{collate, collation_key};
-pub use highlight::{Highlighter, Range16};
+pub use highlight::{Highlighter, MAX_HIGHLIGHT, Range16, markup};
 pub(crate) use sort::SortParts;
 pub use sort::{SortColumn, SortIndex, cmp_names, delta_limit};
 
@@ -105,6 +105,15 @@ impl SortedResults {
         }
         let k = if self.descending { n - 1 - i } else { i };
         Some(EntryId::new(self.ids[k]))
+    }
+
+    /// The rows showing entries for which `wanted` is true, with the entries,
+    /// in row order. One pass over the results.
+    pub fn rows_where(&self, mut wanted: impl FnMut(EntryId) -> bool) -> Vec<(usize, EntryId)> {
+        (0..self.ids.len())
+            .filter_map(|i| self.id_at(i).map(|id| (i, id)))
+            .filter(|&(_, id)| wanted(id))
+            .collect()
     }
 
     /// Up to `count` rows starting at row `start`, without highlights.

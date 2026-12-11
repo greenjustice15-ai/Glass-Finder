@@ -1,11 +1,16 @@
 import { useEffect, useRef } from "react";
-import { actions, useUi } from "../store";
+import { actions, rowCache, useUi } from "../store";
 
 const ITEMS: { label: string; keys: string; run: (row: number) => void }[] = [
   { label: "Open", keys: "Enter", run: (r) => void actions.open(r, false) },
   { label: "Open Path", keys: "Ctrl+Enter", run: (r) => void actions.open(r, true) },
   { label: "Copy Full Path", keys: "Ctrl+Shift+C", run: (r) => void actions.copyPath(r) },
   { label: "Copy Name", keys: "", run: (r) => void actions.copyName(r) },
+  {
+    label: "Set Run Count...",
+    keys: "",
+    run: (r) => actions.openDialog({ kind: "setRunCount", row: r, count: rowCache.get(r)?.runCount ?? 0 }),
+  },
 ];
 
 /** Right-click menu of a result row. */
@@ -25,7 +30,7 @@ export function ContextMenu() {
 
   if (!menu) return null;
   const x = Math.min(menu.x, window.innerWidth - 220);
-  const y = Math.min(menu.y, window.innerHeight - 120);
+  const y = Math.min(menu.y, window.innerHeight - 150);
   return (
     <div
       ref={ref}

@@ -2,7 +2,10 @@ import { useEffect, useRef } from "react";
 import { api, events } from "./api";
 import { ContextMenu } from "./components/ContextMenu";
 import { ResultsList, ROW_HEIGHT } from "./components/ResultsList";
+import { Dialogs } from "./components/Dialogs";
+import { MenuBar } from "./components/MenuBar";
 import { SearchBar } from "./components/SearchBar";
+import { matches } from "./keys";
 import { StatusBar } from "./components/StatusBar";
 import { actions, applyReply, type OptionKey, useUi } from "./store";
 import { pageRows } from "./virtual";
@@ -15,11 +18,39 @@ const TOGGLES: Record<string, OptionKey> = {
   b: "matchWholeWord",
   u: "matchPath",
   m: "matchDiacritics",
+  r: "regex",
 };
+
+/** Window shortcuts of M3.3 (Ctrl+Shift+F, Ctrl+D, ...), and the filters' and
+ * bookmarks' own shortcuts. True when the key was handled. */
+function listKeys(e: KeyboardEvent): boolean {
+  const ctrl = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  const run = (f: () => void) => {
+    e.preventDefault();
+    f();
+    return true;
+  };
+  if (ctrl && e.shiftKey && key === "f") return run(() => actions.openDialog({ kind: "organizeFilters" }));
+  if (ctrl && e.shiftKey && key === "b") return run(() => actions.openDialog({ kind: "organizeBookmarks" }));
+  if (ctrl && !e.shiftKey && key === "d") return run(() => actions.openDialog({ kind: "addBookmark" }));
+  if (ctrl && key === "h") return run(() => actions.openDialog({ kind: "searchHistory" }));
+  if (e.altKey && e.key === "ArrowLeft") return run(() => actions.navigate("back"));
+  if (e.altKey && e.key === "ArrowRight") return run(() => actions.navigate("forward"));
+  if (e.altKey && e.key === "Home") return run(() => actions.navigate("home"));
+  const { filters, bookmarks } = useUi.getState().lists;
+  const f = filters.find((x) => matches(e, x.key));
+  if (f) return run(() => actions.setFilter(f.name));
+  const b = bookmarks.find((x) => matches(e, x.key));
+  if (b) return run(() => actions.openBookmark(b));
+  return false;
+}
 
 /** Keyboard handling for the whole window, Everything-style. */
 function onKeyDown(e: KeyboardEvent, input: HTMLInputElement | null): void {
   const s = useUi.getState();
+  if (s.dialog) return;
+  if (listKeys(e)) return;
   const ctrl = e.ctrlKey || e.metaKey;
   const page = pageRows(ROW_HEIGHT, Math.max(ROW_HEIGHT, window.innerHeight - 90));
   const move = (row: number) => {
@@ -43,11 +74,15 @@ function onKeyDown(e: KeyboardEvent, input: HTMLInputElement | null): void {
       return;
     case "Enter":
       e.preventDefault();
-      void actions.open(actions.target(), ctrl);
+      // Enter in the search box selects the most-run result and moves to
+      // the list (HIST-008); in the list it opens the selection.
+      if (document.activeElement === input && !ctrl && !e.shiftKey) void actions.enterFromSearch();
+      else void actions.open(actions.target(), ctrl);
       return;
     case "Escape":
       e.preventDefault();
       if (s.menu) actions.openMenu(null);
+      else if (s.suggestions) actions.closeSuggestions();
       else if (s.request.text !== "") actions.setText("");
       else void api.hideWindow();
       return;
@@ -91,10 +126,20 @@ export function App() {
         void runBenchmark().catch((e: unknown) => useUi.setState({ message: `Benchmark failed: ${String(e)}` }));
       }
     }, () => {});
+    void actions.loadLists().then(() => actions.search());
     actions.search();
     void api.uiReady();
+    // Mouse back and forward buttons (HIST-009).
+    const mouse = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+        actions.navigate(e.button === 3 ? "back" : "forward");
+      }
+    };
+    window.addEventListener("mouseup", mouse);
     return () => {
       window.removeEventListener("keydown", keys);
+      window.removeEventListener("mouseup", mouse);
       window.clearInterval(poll);
       for (const u of unlisten) void u.then((f) => f());
     };
@@ -109,10 +154,12 @@ export function App() {
 
   return (
     <div className="flex h-full flex-col" onContextMenu={(e) => e.preventDefault()}>
+      <MenuBar />
       <SearchBar ref={input} />
       <ResultsList />
       <StatusBar />
       <ContextMenu />
+      <Dialogs />
     </div>
   );
 }

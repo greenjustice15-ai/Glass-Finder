@@ -30,6 +30,7 @@
 //!   read again; otherwise the volumes are read as above. The followed index
 //!   is saved every few minutes when it changed and when the app exits.
 
+use crate::userdata::UserData;
 use gf_engine::index::snapshot::{self, VolumeRecord};
 use gf_engine::index::store::{ColumnConfig, EntryId, Store};
 use gf_engine::query::{DateOrder, Query, SearchEpoch, SearchOptions, SearchOutcome, Searcher};
@@ -243,6 +244,18 @@ pub struct SearchRequest {
     pub match_path: bool,
     /// Search > Match Diacritics.
     pub match_diacritics: bool,
+    /// Search > Match Prefix (OPT-005).
+    pub match_prefix: bool,
+    /// Search > Match Suffix (OPT-006).
+    pub match_suffix: bool,
+    /// Search > Ignore Punctuation (OPT-007).
+    pub ignore_punctuation: bool,
+    /// Search > Ignore White-space (OPT-008).
+    pub ignore_whitespace: bool,
+    /// Search > Enable Regex: the whole text is one regex (OPT-009).
+    pub regex: bool,
+    /// The active filter's name; empty for none (FLT-006).
+    pub filter: String,
 }
 
 impl SearchRequest {
@@ -252,6 +265,11 @@ impl SearchRequest {
             match_whole_word: self.match_whole_word,
             match_path: self.match_path,
             match_diacritics: self.match_diacritics,
+            match_prefix: self.match_prefix,
+            match_suffix: self.match_suffix,
+            ignore_punctuation: self.ignore_punctuation,
+            ignore_whitespace: self.ignore_whitespace,
+            regex: self.regex,
             first_day_of_week: date_locale().0,
             date_order: date_locale().1,
             ..SearchOptions::DEFAULT
@@ -317,6 +335,12 @@ pub struct RowDto {
     /// Matched text in `path`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub path_highlights: Vec<Range16>,
+    /// How often it was opened (run history, HIST-006); left out when never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_count: Option<u64>,
+    /// When it was last opened, in milliseconds since 1970.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date_run: Option<i64>,
 }
 
 impl From<Row> for RowDto {
@@ -329,6 +353,8 @@ impl From<Row> for RowDto {
             modified: r.date_modified.map(filetime_to_unix_ms),
             name_highlights: r.name_highlights,
             path_highlights: r.path_highlights,
+            run_count: None,
+            date_run: None,
         }
     }
 }
@@ -447,6 +473,8 @@ pub struct Core {
     /// Generation of the store saved last, so an unchanged index is not
     /// saved again.
     saved_generation: AtomicU64,
+    /// Filters, macros, bookmarks, histories and settings (M3.3).
+    user: Mutex<UserData>,
 }
 
 impl std::fmt::Debug for dyn VolumeSource {
@@ -472,6 +500,18 @@ impl Core {
             snapshot: Some(path),
             ..Self::default()
         }
+    }
+
+    /// Uses `user` for filters, macros, histories and settings.
+    #[must_use]
+    pub fn with_user_data(self, user: UserData) -> Self {
+        *lock(&self.user) = user;
+        self
+    }
+
+    /// The user's lists and settings (locked).
+    pub fn user(&self) -> std::sync::MutexGuard<'_, UserData> {
+        lock(&self.user)
     }
 
     /// Reads NTFS volumes through `source` when it serves every root.
@@ -524,7 +564,28 @@ impl Core {
         let column = SortColumn::from(request.sort);
         let start = Instant::now();
         let mut highlighter = None;
-        let results = if request.text.trim().is_empty() {
+        let options = request.options();
+        // Macros of the user's lists (FLT-002, BM-003), the active filter
+        // (FLT-006) and the highlighting settings (HL-001, HL-002).
+        let (text, filter, highlight, filename_only) = {
+            let user = lock(&self.user);
+            let text = user.macro_table().expand(&request.text).into_owned();
+            let filter = user
+                .filters
+                .find(&request.filter)
+                .filter(|f| !f.is_everything())
+                .map(|f| {
+                    let filter_text = user.macro_table().expand(&f.search).into_owned();
+                    Query::parse(&filter_text, &f.flags.apply(&options))
+                });
+            (
+                text,
+                filter,
+                user.settings.flag("highlight_search_terms"),
+                user.settings.flag("highlight_filename_only"),
+            )
+        };
+        let results = if text.trim().is_empty() && filter.is_none() {
             session.searcher.clear();
             reply.search_ms = 0.0;
             let sorted =
@@ -532,8 +593,12 @@ impl Core {
             reply.sort_ms = ms(start.elapsed());
             sorted
         } else {
-            let query = Query::parse(&request.text, &request.options());
-            highlighter = Some(Highlighter::new(&query)).filter(|h| !h.is_empty());
+            let mut query = Query::parse(&text, &options);
+            if let Some(f) = &filter {
+                query = query.filtered(f);
+            }
+            highlighter = Some(Highlighter::new(&query).filename_only(filename_only))
+                .filter(|h| highlight && !h.is_empty() && !text.trim().is_empty());
             match session.searcher.search(&index.store, query, &token) {
                 SearchOutcome::Cancelled => {
                     reply.cancelled = true;
@@ -581,22 +646,36 @@ impl Core {
     pub fn rows(&self, view_id: u64, start: u64, count: u64) -> RowsReply {
         let count = count.min(1000) as usize;
         match self.view() {
-            Some(v) if v.id == view_id => RowsReply {
-                view_id,
-                start,
-                rows: v
-                    .results
-                    .rows_highlighted(
-                        &v.index.store,
-                        start as usize,
-                        count,
-                        v.highlighter.as_ref(),
-                    )
+            Some(v) if v.id == view_id => {
+                let rows = v.results.rows_highlighted(
+                    &v.index.store,
+                    start as usize,
+                    count,
+                    v.highlighter.as_ref(),
+                );
+                let mut user = lock(&self.user);
+                let runs = (!user.run_history.is_empty())
+                    .then(|| user.run_entries(&v.index.store))
+                    .filter(|r| !r.is_empty());
+                let rows = rows
                     .into_iter()
-                    .map(RowDto::from)
-                    .collect(),
-                stale: false,
-            },
+                    .map(|r| {
+                        let run = runs.and_then(|m| m.get(&EntryId::new(r.id)));
+                        let mut dto = RowDto::from(r);
+                        if let Some(run) = run {
+                            dto.run_count = Some(run.count);
+                            dto.date_run = (run.last != 0).then(|| filetime_to_unix_ms(run.last));
+                        }
+                        dto
+                    })
+                    .collect();
+                RowsReply {
+                    view_id,
+                    start,
+                    rows,
+                    stale: false,
+                }
+            }
             _ => RowsReply {
                 view_id,
                 start,
@@ -616,6 +695,53 @@ impl Core {
             path.push('\\');
         }
         Some(path)
+    }
+
+    /// Records that row `row` of view `view_id` was opened (run history,
+    /// HIST-006). Returns its full path.
+    pub fn record_run(&self, view_id: u64, row: u64) -> Option<String> {
+        let path = self.full_path(view_id, row)?;
+        lock(&self.user).record_run(&path, now_filetime());
+        Some(path)
+    }
+
+    /// Sets the run count of row `row` of view `view_id` (HIST-007).
+    pub fn set_run_count(&self, view_id: u64, row: u64, count: u64) -> Option<String> {
+        let path = self.full_path(view_id, row)?;
+        lock(&self.user).set_run_count(&path, count, now_filetime());
+        Some(path)
+    }
+
+    /// The row of view `view_id` with the highest run count (HIST-008:
+    /// Enter in the search box selects it); on a tie the most recently run,
+    /// then the first row. `None` when no result was ever run.
+    pub fn top_run_row(&self, view_id: u64) -> Option<u64> {
+        let v = self.view().filter(|v| v.id == view_id)?;
+        let mut user = lock(&self.user);
+        if user.run_history.is_empty() {
+            return None;
+        }
+        let runs = user.run_entries(&v.index.store);
+        if runs.is_empty() {
+            return None;
+        }
+        v.results
+            .rows_where(|id| runs.contains_key(&id))
+            .into_iter()
+            .max_by(|(ra, a), (rb, b)| {
+                let (a, b) = (&runs[a], &runs[b]);
+                a.count
+                    .cmp(&b.count)
+                    .then(a.last.cmp(&b.last))
+                    .then(rb.cmp(ra))
+            })
+            .map(|(row, _)| row as u64)
+    }
+
+    /// Records a search in the search history (HIST-001: Enter in the search
+    /// box, or an action on a result).
+    pub fn record_search(&self, text: &str) {
+        lock(&self.user).record_search(text, now_filetime());
     }
 
     /// Makes `store` the searchable index.
@@ -1265,6 +1391,11 @@ fn ms(d: Duration) -> f64 {
 /// Milliseconds since 1970 of a FILETIME.
 pub fn filetime_to_unix_ms(ft: u64) -> i64 {
     (ft as i64 - UNIX_EPOCH_FILETIME as i64).div_euclid(10_000)
+}
+
+/// Now as a FILETIME.
+pub fn now_filetime() -> u64 {
+    gf_engine::source::crawler::filetime(SystemTime::now())
 }
 
 #[cfg(test)]

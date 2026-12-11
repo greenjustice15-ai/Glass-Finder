@@ -1,6 +1,6 @@
 import { formatCount, formatDate, formatMegabytes, formatSeconds } from "../format";
 import { api } from "../api";
-import { useUi } from "../store";
+import { actions, OPTION_BADGES, OPTION_KEYS, useUi } from "../store";
 
 function IndexText() {
   const status = useUi((s) => s.status);
@@ -68,6 +68,31 @@ function latencyText(last: number, all: number[]): string {
   return `${text} (p50 ${percentile(all, 0.5).toFixed(0)}, p95 ${percentile(all, 0.95).toFixed(0)}, n ${all.length})`;
 }
 
+/** The active filter (FLT-010: double-click clears it) and the search
+ * options that are on (SB-004). */
+function Indicators() {
+  const request = useUi((s) => s.request);
+  const on = OPTION_KEYS.filter((k) => request[k]);
+  return (
+    <>
+      {on.length > 0 && (
+        <span className="shrink-0 font-mono text-[10px] opacity-80" title="Search options that are on">
+          {on.map((k) => OPTION_BADGES[k]).join(" ")}
+        </span>
+      )}
+      {request.filter !== "" && (
+        <span
+          className="shrink-0 rounded bg-blue-600 px-1.5 text-white"
+          title="Active filter. Double-click to clear it."
+          onDoubleClick={() => actions.setFilter("")}
+        >
+          {request.filter}
+        </span>
+      )}
+    </>
+  );
+}
+
 /** Result count, index status, timings and memory. */
 export function StatusBar() {
   const count = useUi((s) => s.count);
@@ -91,6 +116,7 @@ export function StatusBar() {
         {formatCount(count)} {count === 1 ? "object" : "objects"}
       </span>
       <span className="min-w-0 flex-1 truncate">{message ?? <IndexText />}</span>
+      <Indicators />
       <span className="shrink-0 tabular-nums" title={`${timing}. ${hotkey}`}>
         {latency !== null ? latencyText(latency, latencies) : timing}
       </span>

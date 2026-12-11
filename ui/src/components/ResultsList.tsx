@@ -136,6 +136,7 @@ export function ResultsList() {
   const reveal = useUi((s) => s.reveal);
   useUi((s) => s.rowsVersion);
   const status = useUi((s) => s.status);
+  const focusList = useUi((s) => s.focusList);
 
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -165,6 +166,11 @@ export function ResultsList() {
       if (scroller.current) setScrollTop(scroller.current.scrollTop);
     });
   }, []);
+
+  // Enter in the search box moves the focus to the list (KEY-003).
+  useEffect(() => {
+    if (focusList > 0) scroller.current?.focus();
+  }, [focusList]);
 
   const range = visibleRange(scrollTop, count, ROW_HEIGHT, viewport);
 
@@ -218,7 +224,7 @@ export function ResultsList() {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-white dark:bg-neutral-900" role="grid" aria-rowcount={count}>
       <Header />
-      <div ref={scroller} onScroll={onScroll} data-results-scroller className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+      <div ref={scroller} tabIndex={-1} onScroll={onScroll} data-results-scroller className="relative outline-none min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         <div style={{ height: range.scrollHeight }} className="relative">
           <div className="sticky top-0 overflow-hidden" style={{ height: viewport }}>
             {rows}

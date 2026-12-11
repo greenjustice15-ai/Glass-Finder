@@ -99,8 +99,12 @@ pub struct FunctionTerm {
     pub quoted: bool,
 }
 
-/// Parses search text. Never fails.
+/// Parses search text. Never fails. With [`SearchOptions::regex`] the whole
+/// text is one regular expression, as if `regex*:` stood before it (RX-002).
 pub fn parse(text: &str, options: &SearchOptions) -> Ast {
+    if options.regex && !text.is_empty() {
+        return parse_with(&format!("regex*:{text}"), options, options.precedence);
+    }
     let ast = parse_with(text, options, options.precedence);
     // `?and-precedence:` / `?or-precedence:` (SYN-009) anywhere in the text
     // set the precedence for the whole query: the last one wins.
@@ -1139,7 +1143,7 @@ fn of_kind(k: Kinds, inner: Node) -> Node {
 
 /// The extensions of a built-in macro: the default filters of 1.5.0.1424b,
 /// verbatim (FLT-003).
-fn macro_extensions(m: Macro) -> &'static str {
+pub fn macro_extensions(m: Macro) -> &'static str {
     match m {
         Macro::Audio => {
             "aac;ac3;adt;adts;aif;aifc;aiff;amr;ape;au;cda;dts;ec3;fla;flac;lpcm;m1a;m2a;m3u;m3u8;m4a;m4b;m4p;mid;midi;mka;mp2;mp3;mpa;mpc;oga;ogg;opus;ra;rmi;snd;wav;wax;weba;wma"

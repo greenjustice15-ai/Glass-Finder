@@ -16,8 +16,11 @@
 //! UTF-16 code units of the shown strings (what the UI slices), sorted and
 //! merged. A term with `no-highlight:` (HL-003) marks nothing. With
 //! punctuation or white space ignored, a mark spans the source text from the
-//! first to the last character the match used. Not yet: the "highlight
-//! filename only" option (HL-002).
+//! first to the last character the match used. `stem:` terms mark the name
+//! (HL-004). [`Highlighter::filename_only`] marks path terms in the name
+//! column only (HL-002), and only the first [`MAX_HIGHLIGHT`] UTF-16 units of
+//! a string are marked. [`markup`] writes ranges as Everything's IPC and SDK
+//! do (HL-005).
 
 use crate::query::Query;
 use crate::query::parse::{Node, TextSpec};
@@ -25,6 +28,10 @@ use crate::query::text::{Folding, Token, Words, fold_char, word_edge_ok};
 
 /// A highlighted range: start and end in UTF-16 code units.
 pub type Range16 = [u32; 2];
+
+/// Marks end at this many UTF-16 units of a string (Everything's maximum
+/// highlight length, HL-002).
+pub const MAX_HIGHLIGHT: u32 = 4096;
 
 /// How one term marks text.
 #[derive(Clone, Debug)]
@@ -50,6 +57,7 @@ struct Term {
 #[derive(Clone, Debug, Default)]
 pub struct Highlighter {
     terms: Vec<Term>,
+    filename_only: bool,
 }
 
 impl Highlighter {
@@ -57,8 +65,19 @@ impl Highlighter {
     /// outside a NOT.
     pub fn new(query: &Query) -> Self {
         let mut terms = Vec::new();
-        collect(query.node(), &mut terms);
-        Self { terms }
+        collect(query.highlight_node(), &mut terms);
+        Self {
+            terms,
+            filename_only: false,
+        }
+    }
+
+    /// Options > View > "Highlight filename only" (HL-002): path terms mark
+    /// only the name column.
+    #[must_use]
+    pub fn filename_only(mut self, on: bool) -> Self {
+        self.filename_only = on;
+        self
     }
 
     /// True if it never marks anything.
@@ -96,7 +115,7 @@ impl Highlighter {
             match (term.path, &full_text) {
                 (true, Some(full)) => {
                     for [s, e] in full.ranges(&term.marker) {
-                        if s < path16.saturating_sub(1) {
+                        if s < path16.saturating_sub(1) && !self.filename_only {
                             in_path.push([s, e.min(path16 - 1)]);
                         }
                         if e > path16 {
@@ -111,10 +130,48 @@ impl Highlighter {
     }
 }
 
+/// `text` with the `ranges` marked as Everything's IPC and SDK mark them
+/// (HL-005): each range between `*` characters, and a literal `*` doubled.
+pub fn markup(text: &str, ranges: &[Range16]) -> String {
+    let mut out = String::with_capacity(text.len() + 2 * ranges.len());
+    let mut at = 0u32;
+    let mut i = 0;
+    let mut open = false;
+    for c in text.chars() {
+        if open && at >= ranges[i][1] {
+            out.push('*');
+            open = false;
+            i += 1;
+        }
+        while !open && i < ranges.len() && ranges[i][1] <= at {
+            i += 1;
+        }
+        if !open && i < ranges.len() && at >= ranges[i][0] {
+            out.push('*');
+            open = true;
+        }
+        if c == '*' {
+            out.push_str("**");
+        } else {
+            out.push(c);
+        }
+        at += c.len_utf16() as u32;
+    }
+    if open {
+        out.push('*');
+    }
+    out
+}
+
 fn collect(node: &Node, out: &mut Vec<Term>) {
     match node {
         Node::Text(spec) if spec.no_highlight => {}
         Node::Text(spec) => out.push(term(spec)),
+        Node::Stem(spec) if !spec.no_highlight => {
+            let mut t = term(spec);
+            t.path = false;
+            out.push(t);
+        }
         Node::And(items) | Node::Or(items) => {
             for n in items {
                 collect(n, out);
@@ -264,6 +321,9 @@ impl<'a> Shown<'a> {
 
 /// Sorts ranges and merges overlapping or touching ones.
 fn merge(mut ranges: Vec<Range16>) -> Vec<Range16> {
+    for r in &mut ranges {
+        r[1] = r[1].min(MAX_HIGHLIGHT);
+    }
     ranges.retain(|r| r[0] < r[1]);
     ranges.sort_unstable();
     let mut out: Vec<Range16> = Vec::with_capacity(ranges.len());
@@ -336,5 +396,38 @@ mod tests {
         assert_eq!(hl("regex:^re.o", "report", "").0, [[0, 4]]);
         // An invalid pattern is literal text.
         assert_eq!(hl("regex:a(", "xa(", "").0, [[1, 3]]);
+    }
+
+    #[test]
+    fn filename_only_keeps_path_terms_out_of_the_path_column() {
+        let q = Query::parse("\\src\\main", &SearchOptions::default());
+        let (name, path) = Highlighter::new(&q)
+            .filename_only(true)
+            .highlight("main.rs", "C:\\p\\src");
+        assert_eq!(name, [[0, 4]]);
+        assert!(path.is_empty());
+    }
+
+    #[test]
+    fn marks_stop_at_the_maximum_length() {
+        let long = format!("{}x", "a".repeat(5000));
+        assert!(hl("x", &long, "").0.is_empty());
+        assert_eq!(hl("a", &long, "").0, [[0, MAX_HIGHLIGHT]]);
+    }
+
+    #[test]
+    fn stem_terms_mark_the_name() {
+        assert_eq!(hl("stem:rep", "report.rep", "").0, [[0, 3], [7, 10]]);
+        assert!(hl("no-highlight:stem:rep", "report", "").0.is_empty());
+    }
+
+    #[test]
+    fn markup_stars_ranges_and_doubles_literal_stars() {
+        assert_eq!(markup("report.pdf", &[[0, 3]]), "*rep*ort.pdf");
+        assert_eq!(markup("a*b", &[]), "a**b");
+        assert_eq!(markup("a*b", &[[1, 2]]), "a****b");
+        assert_eq!(markup("abcd", &[[0, 1], [2, 4]]), "*a*b*cd*");
+        assert_eq!(markup("😀x", &[[2, 3]]), "😀*x*");
+        assert_eq!(markup("ab", &[[1, 1], [1, 2]]), "a*b*");
     }
 }

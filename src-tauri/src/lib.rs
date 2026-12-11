@@ -15,6 +15,9 @@
 
 pub mod cli;
 pub mod core;
+pub mod settings;
+pub mod userapi;
+pub mod userdata;
 
 #[cfg(windows)]
 mod app;

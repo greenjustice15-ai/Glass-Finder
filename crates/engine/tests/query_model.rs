@@ -331,6 +331,8 @@ fn options() -> impl Strategy<Value = SearchOptions> {
             match_suffix: w[1],
             ignore_punctuation: w[2] && w[3],
             ignore_whitespace: w[3] && !w[0],
+            // The global regex toggle (RX-002), one case in eight.
+            regex: b[0] && b[1] && b[2],
             match_case: b[0],
             match_whole_word: b[1],
             match_path: b[2],

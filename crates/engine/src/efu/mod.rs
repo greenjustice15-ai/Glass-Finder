@@ -6,7 +6,7 @@
 //! exact bytes Everything's tools write. Details of each side are on
 //! [`read_efu`] and [`write_efu`].
 
-mod csv;
+pub(crate) mod csv;
 mod date;
 mod read;
 mod write;

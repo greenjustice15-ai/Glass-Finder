@@ -37,6 +37,10 @@ pub struct SearchOptions {
     pub ignore_punctuation: bool,
     /// Ignore white space in names and terms (OPT-008). Default off.
     pub ignore_whitespace: bool,
+    /// The whole search is one regular expression (Search > Enable Regex,
+    /// Ctrl+R; OPT-009, RX-002): the same as `regex*:` before the text.
+    /// Default off.
+    pub regex: bool,
     /// `*` and `?` are wildcards (INI `wildcards`, OPT-010). Default on.
     pub wildcards: bool,
     /// A wildcard term must match the whole name ("Match whole filename when
@@ -68,6 +72,7 @@ impl SearchOptions {
         match_suffix: false,
         ignore_punctuation: false,
         ignore_whitespace: false,
+        regex: false,
         wildcards: true,
         match_whole_filename_with_wildcards: true,
         precedence: Precedence::OrFirst,

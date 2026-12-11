@@ -34,8 +34,8 @@ fn known_differences() -> HashMap<String, String> {
         .collect()
 }
 
-/// The engine's options for a corpus line; Everything's regex toggle
-/// becomes `regex*:` (the rest of the text is one regex, SYN-016).
+/// The engine's options for a corpus line: the Search menu toggles, Enable
+/// Regex included (`SearchOptions::regex`, RX-002).
 fn engine_query(q: &CorpusQuery) -> (String, SearchOptions) {
     let Flags {
         case,
@@ -57,14 +57,10 @@ fn engine_query(q: &CorpusQuery) -> (String, SearchOptions) {
         match_suffix: suffix,
         ignore_punctuation,
         ignore_whitespace,
+        regex,
         ..SearchOptions::default()
     };
-    let text = if regex {
-        format!("regex*:{}", q.text)
-    } else {
-        q.text.clone()
-    };
-    (text, options)
+    (q.text.clone(), options)
 }
 
 #[test]

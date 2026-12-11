@@ -10,6 +10,8 @@
 
 use crate::cli::{Benchmark, Launch};
 use crate::core::{Core, IndexStatus, Notice, RowsReply, SearchReply, SearchRequest};
+use crate::userapi;
+use crate::userdata::UserData;
 use gf_engine::index::snapshot;
 use gf_engine::source::crawler::CrawlRoot;
 use serde::Serialize;
@@ -82,16 +84,133 @@ async fn open_result(
     row: u64,
     reveal: bool,
 ) -> Result<(), String> {
-    let path = state
-        .core
-        .full_path(view_id, row)
-        .ok_or_else(|| "the results changed; try again".to_string())?;
+    let path = if reveal {
+        state.core.full_path(view_id, row)
+    } else {
+        // Opening counts in the run history (HIST-006).
+        state.core.record_run(view_id, row)
+    }
+    .ok_or_else(|| "the results changed; try again".to_string())?;
     if reveal {
         gf_winapp::reveal_in_explorer(&path);
     } else {
         gf_winapp::shell_open(&path);
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn get_lists(state: State<'_, AppState>) -> Result<userapi::ListsDto, String> {
+    Ok(userapi::lists(&state.core))
+}
+
+#[tauri::command]
+async fn set_filters(
+    state: State<'_, AppState>,
+    filters: Vec<userapi::FilterDto>,
+) -> Result<(), String> {
+    userapi::set_filters(&state.core, filters);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_bookmarks(
+    state: State<'_, AppState>,
+    bookmarks: Vec<userapi::BookmarkDto>,
+) -> Result<(), String> {
+    userapi::set_bookmarks(&state.core, bookmarks);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_macros(
+    state: State<'_, AppState>,
+    macros: Vec<userapi::MacroDto>,
+) -> Result<(), String> {
+    userapi::set_macros(&state.core, macros);
+    Ok(())
+}
+
+#[tauri::command]
+async fn search_suggestions(
+    state: State<'_, AppState>,
+    typed: String,
+) -> Result<Vec<String>, String> {
+    Ok(userapi::suggestions(&state.core, &typed))
+}
+
+#[tauri::command]
+async fn record_search(state: State<'_, AppState>, text: String) -> Result<(), String> {
+    state.core.record_search(&text);
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_search_history(
+    state: State<'_, AppState>,
+    order: String,
+) -> Result<Vec<userapi::SearchHistoryDto>, String> {
+    Ok(userapi::search_history(&state.core, &order))
+}
+
+#[tauri::command]
+async fn clear_search_history(state: State<'_, AppState>) -> Result<(), String> {
+    state.core.user().clear_search_history();
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_run_history(
+    state: State<'_, AppState>,
+) -> Result<Vec<userapi::RunHistoryDto>, String> {
+    Ok(userapi::run_history(&state.core))
+}
+
+#[tauri::command]
+async fn clear_run_history(state: State<'_, AppState>) -> Result<(), String> {
+    state.core.user().clear_run_history();
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_run_count(
+    state: State<'_, AppState>,
+    view_id: u64,
+    row: u64,
+    count: u64,
+) -> Result<(), String> {
+    state
+        .core
+        .set_run_count(view_id, row, count)
+        .map(|_| ())
+        .ok_or_else(|| "the results changed; try again".into())
+}
+
+#[tauri::command]
+async fn top_run_row(state: State<'_, AppState>, view_id: u64) -> Result<Option<u64>, String> {
+    Ok(state.core.top_run_row(view_id))
+}
+
+#[tauri::command]
+async fn get_settings(state: State<'_, AppState>) -> Result<Vec<(String, String)>, String> {
+    Ok(userapi::settings(&state.core))
+}
+
+#[tauri::command]
+async fn set_settings(
+    state: State<'_, AppState>,
+    values: Vec<(String, String)>,
+) -> Result<(), String> {
+    userapi::set_settings(&state.core, values);
+    Ok(())
+}
+
+#[tauri::command]
+async fn advanced_search_text(
+    state: State<'_, AppState>,
+    fields: userapi::AdvancedDto,
+) -> Result<String, String> {
+    Ok(userapi::advanced_text(&state.core, fields))
 }
 
 #[tauri::command]
@@ -212,6 +331,12 @@ fn webview_data_dir() -> Option<PathBuf> {
     Some(data_dir()?.join("WebView2"))
 }
 
+/// `%APPDATA%\GlassFinder`: settings, filters, bookmarks and histories
+/// (ARCHITECTURE 10).
+fn roaming_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("GlassFinder"))
+}
+
 /// `%LOCALAPPDATA%\GlassFinder`: the app's data folder.
 fn data_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("GlassFinder"))
@@ -282,7 +407,8 @@ pub fn run() {
             core: Arc::new(
                 snapshot_path()
                     .map_or_else(Core::new, Core::with_snapshot)
-                    .with_volume_source(Arc::new(crate::service::ServiceSource)),
+                    .with_volume_source(Arc::new(crate::service::ServiceSource))
+                    .with_user_data(roaming_dir().map_or_else(UserData::default, UserData::load)),
             ),
             start_hidden: launch.start_hidden,
             benchmark: launch.benchmark,
@@ -295,6 +421,21 @@ pub fn run() {
             get_status,
             full_path,
             open_result,
+            get_lists,
+            set_filters,
+            set_bookmarks,
+            set_macros,
+            search_suggestions,
+            record_search,
+            get_search_history,
+            clear_search_history,
+            get_run_history,
+            clear_run_history,
+            set_run_count,
+            top_run_row,
+            get_settings,
+            set_settings,
+            advanced_search_text,
             rebuild_index,
             ui_ready,
             hide_window,
