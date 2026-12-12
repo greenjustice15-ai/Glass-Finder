@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, type DriveRow, type OptionDef, type OptionsDto } from "../api";
-import { folderRows, folderValues, joinList, splitList } from "../indexlists";
+import { FOLDER_KEYS, type FolderRow, folderRows, folderValues, joinList, splitList } from "../indexlists";
 import { shortcutOf } from "../keys";
 import { actions } from "../store";
 import { Button, Dialog } from "./Dialog";
@@ -123,6 +123,9 @@ function DrivesTable({ onChoice }: { onChoice: (values: [string, string][]) => v
           <th className="px-2">File system</th>
           <th className="px-2">Kind</th>
           <th className="px-2">Indexed</th>
+          <th className="px-2" title="Drives read by Glass Finder itself (not NTFS through the service) are watched for changes">
+            Monitor
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -145,6 +148,20 @@ function DrivesTable({ onChoice }: { onChoice: (values: [string, string][]) => v
                 }}
               />
             </td>
+            <td className="px-2">
+              <input
+                type="checkbox"
+                disabled={d.family === "none" || d.family === "ntfs" || d.family === "network" || !d.included}
+                checked={d.monitored && d.family !== "ntfs"}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  void api.driveChoice(d.letter, on, true).then((values) => {
+                    onChoice(values);
+                    setDrives(drives.map((x) => (x.letter === d.letter ? { ...x, monitored: on } : x)));
+                  });
+                }}
+              />
+            </td>
           </tr>
         ))}
       </tbody>
@@ -152,28 +169,62 @@ function DrivesTable({ onChoice }: { onChoice: (values: [string, string][]) => v
   );
 }
 
-/** Folder indexes with their subfolder flags (OPTS-013). */
+/** Folder indexes with subfolders, monitoring, a rescan schedule and
+ * Rescan Now (OPTS-013). */
 function FoldersPage({ value, set }: { value: (k: string) => string; set: (k: string, v: string) => void }) {
-  const rows = folderRows(value("folders"), value("folder_subfolders"));
-  const save = (next: { path: string; subfolders: boolean }[]) => {
-    const [f, s] = folderValues(next);
-    set("folders", f);
-    set("folder_subfolders", s);
+  const rows = folderRows(value);
+  const save = (next: FolderRow[]) => {
+    for (const [k, v] of folderValues(next)) set(k, v);
   };
+  const edit = (i: number, patch: Partial<FolderRow>) => save(rows.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   return (
     <div className="flex flex-col gap-2">
       <p className="text-neutral-600 dark:text-neutral-300">
-        Folders are read when Glass Finder starts and when the settings change; each one becomes a root named by its path. Changes in them are not followed yet.
+        Each folder becomes a root named by its path. Monitored folders are read again a second after a change; schedules read them again at a time or
+        interval. Changes apply with OK or Apply.
       </p>
       <div className="overflow-auto rounded border border-neutral-300 dark:border-neutral-600">
         {rows.map((r, i) => (
-          <div key={r.path} className="flex items-center gap-2 border-b border-neutral-200 px-2 py-0.5 dark:border-neutral-700">
-            <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{r.path}</span>
-            <label className="flex items-center gap-1">
-              <input type="checkbox" checked={r.subfolders} onChange={(e) => save(rows.map((x, j) => (j === i ? { ...x, subfolders: e.target.checked } : x)))} />
-              Subfolders
-            </label>
-            <Button onClick={() => save(rows.filter((_, j) => j !== i))}>Remove</Button>
+          <div key={r.path} className="flex flex-col gap-1 border-b border-neutral-200 px-2 py-1 dark:border-neutral-700">
+            <div className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={r.path}>
+                {r.path}
+              </span>
+              <Button onClick={() => void api.rescan(r.path)}>Rescan Now</Button>
+              <Button onClick={() => save(rows.filter((_, j) => j !== i))}>Remove</Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1">
+                <input type="checkbox" checked={r.subfolders} onChange={(e) => edit(i, { subfolders: e.target.checked })} />
+                Subfolders
+              </label>
+              <label className="flex items-center gap-1">
+                <input type="checkbox" checked={r.monitor} onChange={(e) => edit(i, { monitor: e.target.checked })} />
+                Monitor changes
+              </label>
+              <select className={INPUT} value={r.type} onChange={(e) => edit(i, { type: e.target.value })} aria-label="Rescan">
+                <option value="0">Never rescan</option>
+                <option value="1">Rescan every day at</option>
+                <option value="2">Rescan every</option>
+              </select>
+              {r.type === "1" && (
+                <input className={`${INPUT} w-20`} type="time" value={r.at} onChange={(e) => edit(i, { at: e.target.value })} aria-label="Time" />
+              )}
+              {r.type === "2" && (
+                <>
+                  <input
+                    className={`${INPUT} w-16`}
+                    value={r.interval}
+                    onChange={(e) => edit(i, { interval: e.target.value.replace(/\D/g, "") || "1" })}
+                    aria-label="Interval"
+                  />
+                  <select className={INPUT} value={r.unit} onChange={(e) => edit(i, { unit: e.target.value })} aria-label="Unit">
+                    <option value="0">minutes</option>
+                    <option value="1">hours</option>
+                  </select>
+                </>
+              )}
+            </div>
           </div>
         ))}
       </div>
@@ -181,7 +232,8 @@ function FoldersPage({ value, set }: { value: (k: string) => string; set: (k: st
         <Button
           onClick={() =>
             void api.pickFolder().then((p) => {
-              if (p && !rows.some((r) => r.path.toLowerCase() === p.toLowerCase())) save([...rows, { path: p, subfolders: true }]);
+              if (p && !rows.some((r) => r.path.toLowerCase() === p.toLowerCase()))
+                save([...rows, { path: p, subfolders: true, monitor: true, type: "1", at: "03:00", interval: "1", unit: "1" }]);
             }, () => {})
           }
         >
@@ -193,7 +245,7 @@ function FoldersPage({ value, set }: { value: (k: string) => string; set: (k: st
 }
 
 /** Keys a page draws itself, so the generic rows leave them out. */
-const CUSTOM_KEYS = new Set(["folders", "folder_subfolders", "ntfs_volume_paths", "ntfs_volume_includes", "refs_volume_paths", "refs_volume_includes", "fat_volume_paths", "fat_volume_includes"]);
+const CUSTOM_KEYS = new Set([...FOLDER_KEYS, "ntfs_volume_monitors", "refs_volume_monitors", "fat_volume_monitors", "ntfs_volume_paths", "ntfs_volume_includes", "refs_volume_paths", "refs_volume_includes", "fat_volume_paths", "fat_volume_includes"]);
 
 function Setting({
   def,
@@ -431,6 +483,11 @@ export function Options({ page: first }: { page?: string }) {
                 </div>
               )}
               {page === "indexes" && <IndexesPage />}
+              {(page === "filelists" || page === "indexes") && (
+                <div>
+                  <Button onClick={() => void api.rescan(null)}>Rescan All Now</Button>
+                </div>
+              )}
             </>
           )}
         </div>

@@ -607,6 +607,7 @@ async fn drive_choice(
     state: State<'_, AppState>,
     letter: char,
     on: bool,
+    monitor: Option<bool>,
 ) -> Result<Vec<(String, String)>, String> {
     let drives = tauri::async_runtime::spawn_blocking(system_drives)
         .await
@@ -616,12 +617,30 @@ async fn drive_choice(
         .find(|d| d.letter == letter)
         .ok_or("no such drive")?;
     let mut s = state.core.user().settings.clone();
-    crate::indexing::set_included(&mut s, d, on);
+    if monitor == Some(true) {
+        crate::indexing::set_monitored(&mut s, d, on);
+    } else {
+        crate::indexing::set_included(&mut s, d, on);
+    }
     Ok(crate::indexing::KEYS
         .iter()
         .filter(|k| k.contains("_volume_"))
         .map(|k| ((*k).to_owned(), s.get(k)))
         .collect())
+}
+
+/// Rescan Now (IDX-023): the source named (a folder index or file list),
+/// or all with `None`; indexes again when no live index has it.
+#[tauri::command]
+async fn rescan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: Option<String>,
+) -> Result<(), String> {
+    if state.core.rescan(name.as_deref()) == 0 {
+        start_indexing(&app, false);
+    }
+    Ok(())
 }
 
 /// A folder from the folder picker (Options > Folders, M3.7).
@@ -1087,6 +1106,7 @@ pub fn run() {
             drive_choice,
             pick_folder,
             pick_file_list,
+            rescan,
             get_options,
             set_options,
             export_settings,

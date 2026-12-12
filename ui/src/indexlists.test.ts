@@ -7,12 +7,15 @@ describe("index lists", () => {
     expect(splitList("*.tmp;*.bak")).toEqual(["*.tmp", "*.bak"]);
     expect(splitList("")).toEqual([]);
     expect(joinList(["D:\\a,b", "E:\\c"])).toBe('"D:\\a,b",E:\\c');
-    const rows = folderRows("D:\\x,E:\\y", "1,0");
-    expect(rows).toEqual([
-      { path: "D:\\x", subfolders: true },
-      { path: "E:\\y", subfolders: false },
-    ]);
-    expect(folderValues(rows)).toEqual(["D:\\x,E:\\y", "1,0"]);
-    expect(folderRows("D:\\x", "")).toEqual([{ path: "D:\\x", subfolders: true }]);
+  });
+  it("reads and writes folder rows", () => {
+    const s: Record<string, string> = { folders: "D:\\x,E:\\y", folder_subfolders: "1,0", folder_update_types: "2,0", folder_update_intervals: "15", folder_update_interval_types: "0" };
+    const rows = folderRows((k) => s[k]);
+    expect(rows[0]).toEqual({ path: "D:\\x", subfolders: true, monitor: true, type: "2", at: "03:00", interval: "15", unit: "0" });
+    expect(rows[1]).toEqual({ path: "E:\\y", subfolders: false, monitor: true, type: "0", at: "03:00", interval: "1", unit: "1" });
+    const v = Object.fromEntries(folderValues(rows));
+    expect(v["folders"]).toBe("D:\\x,E:\\y");
+    expect(v["folder_update_types"]).toBe("2,0");
+    expect(v["folder_monitor_changes"]).toBe("1,1");
   });
 });

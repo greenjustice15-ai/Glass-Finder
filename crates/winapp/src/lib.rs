@@ -17,6 +17,7 @@ pub mod dropfiles;
 #[cfg(all(windows, feature = "shell"))]
 #[allow(unsafe_code, reason = "Win32 and COM FFI")]
 pub mod shell;
+pub mod watch;
 
 /// The title of Glass Finder's message boxes.
 pub const TITLE: &str = "Glass Finder";
@@ -75,6 +76,19 @@ pub struct Drive {
     pub kind: DriveKind,
     /// The file system name.
     pub file_system: String,
+}
+
+/// The local time's offset from UTC in seconds now (daylight saving
+/// included); 0 when it cannot be read or not on Windows (M3.7b schedules).
+pub fn utc_offset_seconds() -> i64 {
+    #[cfg(windows)]
+    {
+        win::utc_offset_seconds()
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
 }
 
 /// Every drive letter in use with its kind and file system (M3.7).
@@ -242,6 +256,21 @@ mod win {
         // SAFETY: `params` is fully initialised with its size; the strings are
         // NUL-terminated and outlive the call, which blocks until closed.
         unsafe { MessageBoxIndirectW(&params) };
+    }
+
+    pub fn utc_offset_seconds() -> i64 {
+        use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        // SAFETY: an all-zero TIME_ZONE_INFORMATION is valid; the call fills it.
+        let mut tz: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `tz` is a writable structure of the right type.
+        let r = unsafe { GetTimeZoneInformation(&mut tz) };
+        let bias = match r {
+            1 => tz.Bias + tz.StandardBias,
+            2 => tz.Bias + tz.DaylightBias,
+            0 => tz.Bias,
+            _ => return 0,
+        };
+        -i64::from(bias) * 60
     }
 
     pub fn drives() -> Vec<super::Drive> {

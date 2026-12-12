@@ -292,9 +292,11 @@ export const api = {
   exportSettings: () => invoke<string | null>("export_settings"),
   importSettings: () => invoke<[number, string[]] | null>("import_settings"),
   indexDrives: () => invoke<DriveRow[]>("index_drives"),
-  driveChoice: (letter: string, on: boolean) => invoke<[string, string][]>("drive_choice", { letter, on }),
+  driveChoice: (letter: string, on: boolean, monitor = false) =>
+    invoke<[string, string][]>("drive_choice", { letter, on, monitor }),
   pickFolder: () => invoke<string | null>("pick_folder"),
   pickFileList: () => invoke<string | null>("pick_file_list"),
+  rescan: (name: string | null) => invoke<void>("rescan", { name }),
   appInfo: () => invoke<AppInfo>("app_info"),
   benchmarkDone: (report: unknown) => invoke<void>("benchmark_done", { report }),
 };
@@ -342,4 +344,6 @@ export interface DriveRow {
   fileSystem: string;
   family: "ntfs" | "refs" | "fat" | "network" | "none";
   included: boolean;
+  /** Its changes are followed (drives that are crawled, not served). */
+  monitored: boolean;
 }

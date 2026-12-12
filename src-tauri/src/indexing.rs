@@ -10,6 +10,7 @@
 
 use crate::core::{FolderRoot, IndexExtras};
 use crate::settings::Settings;
+use crate::sources::Schedule;
 use gf_engine::index::exclude::{Exclusions, split_list};
 use gf_engine::index::store::ColumnConfig;
 use gf_engine::source::crawler::CrawlRoot;
@@ -89,7 +90,16 @@ pub const KEYS: &[&str] = &[
     "fat_volume_includes",
     "folders",
     "folder_subfolders",
+    "folder_monitor_changes",
+    "folder_update_types",
+    "folder_update_ats",
+    "folder_update_intervals",
+    "folder_update_interval_types",
+    "ntfs_volume_monitors",
+    "refs_volume_monitors",
+    "fat_volume_monitors",
     "filelists",
+    "filelist_monitor_changes",
     "exclude_list_enabled",
     "exclude_hidden_files_and_folders",
     "exclude_system_files_and_folders",
@@ -133,13 +143,40 @@ pub fn included(s: &Settings, d: &Drive) -> bool {
     s.flag(key)
 }
 
+/// Whether a crawled drive's changes are followed (`*_volume_monitors`; on
+/// unless set to 0).
+pub fn monitored(s: &Settings, d: &Drive) -> bool {
+    let Some(p) = Family::of(d).prefix() else {
+        return true;
+    };
+    let paths = split_list(&s.get(&format!("{p}_volume_paths")));
+    let flags = split_list(&s.get(&format!("{p}_volume_monitors")));
+    let me = format!("{}:", d.letter.to_ascii_uppercase());
+    paths
+        .iter()
+        .position(|x| x.trim_end_matches('\\').eq_ignore_ascii_case(&me))
+        .and_then(|i| flags.get(i))
+        .is_none_or(|f| f != "0")
+}
+
 /// Sets a drive's own choice.
 pub fn set_included(s: &mut Settings, d: &Drive, on: bool) {
+    set_flag(s, d, "includes", on);
+}
+
+/// Sets whether a crawled drive's changes are followed (M3.7b).
+pub fn set_monitored(s: &mut Settings, d: &Drive, on: bool) {
+    set_flag(s, d, "monitors", on);
+}
+
+/// One of a drive's own flags (`*_volume_includes` or `*_volume_monitors`),
+/// kept parallel to `*_volume_paths` (missing flags are on).
+fn set_flag(s: &mut Settings, d: &Drive, which: &str, on: bool) {
     let Some(p) = Family::of(d).prefix() else {
         return;
     };
     let pk = format!("{p}_volume_paths");
-    let fk = format!("{p}_volume_includes");
+    let fk = format!("{p}_volume_{which}");
     let mut paths = split_list(&s.get(&pk));
     let mut flags = split_list(&s.get(&fk));
     flags.resize(paths.len(), "1".into());
@@ -153,6 +190,20 @@ pub fn set_included(s: &mut Settings, d: &Drive, on: bool) {
     }
     s.set(&pk, &join_list(&paths));
     s.set(&fk, &flags.join(","));
+    // The other flag list stays as long as the paths.
+    let other = format!(
+        "{p}_volume_{}",
+        if which == "includes" {
+            "monitors"
+        } else {
+            "includes"
+        }
+    );
+    let mut rest = split_list(&s.get(&other));
+    if !rest.is_empty() && rest.len() < paths.len() {
+        rest.resize(paths.len(), "1".into());
+        s.set(&other, &rest.join(","));
+    }
 }
 
 /// Everything's list form: quoted when a value has a comma.
@@ -191,14 +242,37 @@ pub fn plan(s: &Settings, drives: &[Drive]) -> (Vec<CrawlRoot>, IndexExtras, Vec
         .map(|d| CrawlRoot::drive(d.letter))
         .collect();
     let folders = split_list(&s.get("folders"));
-    let subfolders = split_list(&s.get("folder_subfolders"));
+    let list = |k: &str| split_list(&s.get(k));
+    let (subfolders, monitor) = (list("folder_subfolders"), list("folder_monitor_changes"));
+    let (types, ats, intervals, units) = (
+        list("folder_update_types"),
+        list("folder_update_ats"),
+        list("folder_update_intervals"),
+        list("folder_update_interval_types"),
+    );
+    let at = |v: &[String], i: usize, d: &str| v.get(i).cloned().unwrap_or_else(|| d.to_owned());
     let folders = folders
         .iter()
         .enumerate()
         .map(|(i, f)| FolderRoot {
             root: folder_root(f),
             subfolders: subfolders.get(i).is_none_or(|v| v != "0"),
+            monitor: monitor.get(i).is_none_or(|v| v != "0"),
+            schedule: Schedule::parse(
+                &at(&types, i, "1"),
+                &at(&ats, i, "03:00"),
+                &at(&intervals, i, "1"),
+                &at(&units, i, "1"),
+            ),
         })
+        .collect();
+    // Crawled drives are watched unless their own choice says not
+    // (`*_volume_monitors`, parallel to `*_volume_paths`).
+    let monitored_volumes = drives
+        .iter()
+        .filter(|d| included(s, d) && Family::of(d) != Family::Ntfs)
+        .filter(|d| monitored(s, d))
+        .map(|d| format!("{}:", d.letter.to_ascii_uppercase()))
         .collect();
     let file_lists = split_list(&s.get("filelists"))
         .into_iter()
@@ -233,6 +307,8 @@ pub fn plan(s: &Settings, drives: &[Drive]) -> (Vec<CrawlRoot>, IndexExtras, Vec
         IndexExtras {
             folders,
             file_lists,
+            monitor_file_lists: s.flag("filelist_monitor_changes"),
+            monitored_volumes,
             exclusions,
             columns,
         },
@@ -249,6 +325,8 @@ pub struct DriveRow {
     pub file_system: String,
     pub family: Family,
     pub included: bool,
+    /// Its changes are followed (crawled drives, M3.7b).
+    pub monitored: bool,
 }
 
 /// The drives for the Options pages.
@@ -261,6 +339,7 @@ pub fn drive_rows(s: &Settings, drives: &[Drive]) -> Vec<DriveRow> {
             file_system: d.file_system.clone(),
             family: Family::of(d),
             included: included(s, d),
+            monitored: monitored(s, d),
         })
         .collect()
 }
@@ -314,6 +393,21 @@ mod tests {
         assert!(included(&s, &c));
         assert!(!included(&s, &x));
         assert_eq!(drive_rows(&s, &all)[3].family, Family::Refs);
+        // Crawled drives are watched unless their own flag says not; NTFS
+        // drives are not (D-057).
+        let watched = |s: &Settings| plan(s, &all).1.monitored_volumes;
+        assert_eq!(watched(&s), ["F:", "Z:"]);
+        set_monitored(&mut s, &f, false);
+        assert_eq!(watched(&s), ["Z:"]);
+        assert_eq!(s.get("fat_volume_paths"), "F:");
+        assert_eq!(s.get("fat_volume_monitors"), "0");
+        set_included(&mut s, &drive('G', DriveKind::Fixed, "FAT32"), true);
+        assert_eq!(
+            s.get("fat_volume_monitors"),
+            "0,1",
+            "kept parallel to the paths"
+        );
+        assert!(!drive_rows(&s, &all)[2].monitored);
     }
 
     #[test]
@@ -321,6 +415,10 @@ mod tests {
         let mut s = Settings::in_memory();
         s.set("folders", r#""D:\Work, old",E:\Photos\"#);
         s.set("folder_subfolders", "1,0");
+        s.set("folder_monitor_changes", "0");
+        s.set("folder_update_types", "2,0");
+        s.set("folder_update_intervals", "30");
+        s.set("folder_update_interval_types", "0");
         s.set("filelists", r"D:\lists\a.efu");
         s.set("exclude_hidden_files_and_folders", "1");
         s.set("index_attributes", "1");
@@ -331,6 +429,10 @@ mod tests {
         assert_eq!(x.folders[1].root.name, r"E:\Photos");
         assert_eq!(x.folders[1].root.path, PathBuf::from(r"E:\Photos\"));
         assert!(x.folders[0].subfolders && !x.folders[1].subfolders);
+        assert!(!x.folders[0].monitor && x.folders[1].monitor);
+        assert_eq!(x.folders[0].schedule, Schedule::Every { seconds: 1800 });
+        assert_eq!(x.folders[1].schedule, Schedule::Never);
+        assert!(x.monitor_file_lists);
         assert_eq!(x.file_lists, [PathBuf::from(r"D:\lists\a.efu")]);
         assert!(x.exclusions.hidden);
         assert!(x.columns.attributes && x.columns.size && !x.columns.date_created);

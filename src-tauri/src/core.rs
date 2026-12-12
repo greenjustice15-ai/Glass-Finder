@@ -155,6 +155,31 @@ struct Live {
     volumes: Vec<VolumeRecord>,
     /// What the changes did so far.
     stats: ApplyStats,
+    /// The extra sources and their roots (M3.7).
+    sources: Vec<crate::sources::Source>,
+    /// Watchers or schedules read sources again, so the publisher stays.
+    watching: bool,
+    /// Stops the watchers when the live index goes.
+    watchers: Watchers,
+}
+
+/// Stop flags of the watchers of one live index; dropping it stops them.
+#[derive(Default)]
+struct Watchers(Vec<Arc<AtomicBool>>);
+
+impl Drop for Watchers {
+    fn drop(&mut self) {
+        for s in &self.0 {
+            s.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Seconds since 1970.
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 impl std::fmt::Debug for Live {
@@ -506,6 +531,10 @@ pub struct FolderRoot {
     pub root: CrawlRoot,
     /// Index the folders below too (`folder_subfolders`).
     pub subfolders: bool,
+    /// Follow its changes (`folder_monitor_changes`, M3.7b).
+    pub monitor: bool,
+    /// When it is read again besides that (M3.7b).
+    pub schedule: crate::sources::Schedule,
 }
 
 /// What the app indexes besides the volumes it passes to
@@ -516,6 +545,10 @@ pub struct IndexExtras {
     pub folders: Vec<FolderRoot>,
     /// File lists (`.efu`) whose entries join the index.
     pub file_lists: Vec<PathBuf>,
+    /// Follow changes to the file lists (`filelist_monitor_changes`).
+    pub monitor_file_lists: bool,
+    /// Crawled volumes whose changes are followed (by root name).
+    pub monitored_volumes: Vec<String>,
     /// Exclusions.
     pub exclusions: gf_engine::index::exclude::Exclusions,
     /// The optional columns (`index_size`, `index_date_*`,
@@ -1018,8 +1051,13 @@ impl Core {
     /// Saves the current index to the snapshot path, if there is one and the
     /// index is a finished crawl. Returns the file size.
     pub fn save(&self, roots: &[CrawlRoot]) -> Option<u64> {
+        self.save_volumes(&Self::records(roots))
+    }
+
+    /// Volume records for crawled roots (no journal to follow).
+    fn records(roots: &[CrawlRoot]) -> Vec<VolumeRecord> {
         let now = gf_engine::source::crawler::filetime(SystemTime::now());
-        let volumes: Vec<VolumeRecord> = roots
+        roots
             .iter()
             .map(|r| VolumeRecord {
                 name: r.name.clone(),
@@ -1027,8 +1065,7 @@ impl Core {
                 last_scan: now,
                 ..VolumeRecord::default()
             })
-            .collect();
-        self.save_volumes(&volumes)
+            .collect()
     }
 
     /// [`Core::save`] with the volume records given.
@@ -1197,8 +1234,18 @@ impl Core {
                 if let Ok(mut done) = done
                     && core.is_current(id)
                 {
-                    core.finish_extras(&mut done.store, &extras);
+                    // The folder indexes are in the crawl; the file lists are
+                    // read and grafted (M3.7).
+                    let mut sources = crate::sources::sources_for(&extras, &[], unix_now());
+                    crate::sources::prepare(&mut done.store, &sources, &extras);
+                    crate::sources::claim(&done.store, &mut sources);
+                    crate::sources::read_lists(&mut done.store, &mut sources, &extras);
                     core.install(done.store, false);
+                    // Watched or scheduled sources keep a live index (M3.7b),
+                    // armed before the run reports ready.
+                    if sources.iter().any(crate::sources::Source::live) {
+                        core.watch_crawled(id, &roots, sources, &notify);
+                    }
                     core.finish_run(done.elapsed, false);
                     core.announce(&*notify);
                     core.save(&roots);
@@ -1218,61 +1265,31 @@ impl Core {
         lock(&self.extras).clone()
     }
 
-    /// Crawls `volumes` (volumes the source does not serve) and the folder
-    /// indexes, reads the file lists and leaves out the exclusions: the
-    /// roots to graft next to the served volumes. `None` when there is
-    /// nothing besides them.
-    fn crawl_extras(&self, volumes: &[CrawlRoot], cancel: &AtomicBool) -> Option<Store> {
-        let extras = self.extras();
-        let mut roots: Vec<CrawlRoot> = volumes.to_vec();
-        roots.extend(extras.folders.iter().map(|f| f.root.clone()));
-        if roots.is_empty() && extras.file_lists.is_empty() {
-            return None;
-        }
-        let columns = extras.build_columns();
-        let mut store = if roots.is_empty() {
-            Store::new(columns)
-        } else {
-            let options = CrawlOptions {
-                columns,
-                ..CrawlOptions::default()
-            };
-            crawl(&roots, &options, &CrawlProgress::default(), cancel, |_| {})
-                .ok()?
-                .store
+    /// Asks for the sources named `name` (a root name or a file list's path;
+    /// all with `None`) to be read again now (IDX-023). Returns how many
+    /// sources of the live index will be; 0 when there is no live index with
+    /// sources (the app then indexes again).
+    pub fn rescan(&self, name: Option<&str>) -> usize {
+        let mut live = lock(&self.live);
+        let Some(l) = live.as_mut() else {
+            return 0;
         };
-        self.finish_extras(&mut store, &extras);
-        Some(store)
-    }
-
-    /// Folder depth limits, file lists and exclusions on a crawled store.
-    fn finish_extras(&self, store: &mut Store, extras: &IndexExtras) {
-        use gf_engine::index::exclude;
-        let flat: Vec<String> = extras
-            .folders
-            .iter()
-            .filter(|f| !f.subfolders)
-            .map(|f| f.root.name.to_lowercase())
-            .collect();
-        if !flat.is_empty() {
-            exclude::limit_depth(store, 1, |n| flat.contains(&n.to_lowercase()));
-        }
-        let options = gf_engine::efu::EfuReadOptions {
-            columns: store.config(),
-            base_dir: None,
-        };
-        for list in &extras.file_lists {
-            match gf_engine::efu::read_efu_file(list, &options) {
-                Ok(Ok((s, _))) => {
-                    if let Err(e) = exclude::graft(store, &s) {
-                        eprintln!("Glass Finder: file list {}: {e:?}", list.display());
-                    }
+        let mut n = 0;
+        for s in &mut l.sources {
+            let hit = name.is_none_or(|want| match &s.key {
+                crate::sources::SourceKey::Root(r) => {
+                    r.eq_ignore_ascii_case(want.trim_end_matches('\\'))
                 }
-                Ok(Err(e)) => eprintln!("Glass Finder: file list {}: {e:?}", list.display()),
-                Err(e) => eprintln!("Glass Finder: file list {}: {e}", list.display()),
+                crate::sources::SourceKey::List(p) => {
+                    p.to_string_lossy().eq_ignore_ascii_case(want)
+                }
+            });
+            if hit {
+                s.forced = true;
+                n += 1;
             }
         }
-        exclude::apply(store, &extras.exclusions);
+        n
     }
 
     /// A journal change as the exclusions allow it: an item they leave out
@@ -1385,11 +1402,8 @@ impl Core {
             }
         }
         let cancel = lock(&self.crawling).cancel.clone();
-        if let Some(x) = self.crawl_extras(&rest, &cancel)
-            && let Err(e) = gf_engine::index::exclude::graft(&mut store, &x)
-        {
-            eprintln!("Glass Finder: adding folder indexes and file lists: {e:?}");
-        }
+        let mut sources = crate::sources::sources_for(&extras, &rest, unix_now());
+        crate::sources::read_all(&mut store, &mut sources, &extras, &cancel);
         if !self.is_current(id) {
             return true;
         }
@@ -1417,7 +1431,7 @@ impl Core {
         });
         self.finish_run(start.elapsed(), true);
         self.go_live(
-            id, all, &letters, &starts, store, maps, sort, volumes, &source, notify,
+            id, all, &letters, &starts, store, maps, sort, volumes, sources, &source, notify,
         );
         self.save_current();
         true
@@ -1494,21 +1508,20 @@ impl Core {
         // file lists) are read again and replace the saved ones (M3.7).
         let mut store = store.clone();
         let mut sort = index.sort.clone();
-        let names: Vec<String> = saved.iter().map(|v| v.name.to_lowercase()).collect();
-        let stale = gf_engine::index::exclude::delete_roots(&mut store, |n| {
-            !names.contains(&n.to_lowercase())
-        });
-        let cancel = lock(&self.crawling).cancel.clone();
-        let fresh = self.crawl_extras(rest, &cancel);
-        if let Some(x) = &fresh
-            && let Err(e) = gf_engine::index::exclude::graft(&mut store, x)
-        {
-            eprintln!("Glass Finder: adding folder indexes and file lists: {e:?}");
+        // Every root but the served volumes' is an extra one (by id: a file
+        // list may hold a root named like a volume).
+        let stale: Vec<EntryId> = store.roots().filter(|r| !root_ids.contains(r)).collect();
+        for &r in &stale {
+            let _ = store.delete_subtree(r);
         }
+        let cancel = lock(&self.crawling).cancel.clone();
+        let extras = self.extras();
+        let mut sources = crate::sources::sources_for(&extras, rest, unix_now());
+        crate::sources::read_all(&mut store, &mut sources, &extras, &cancel);
         if !self.is_current(id) {
             return Ok(());
         }
-        if stale > 0 || fresh.is_some() {
+        if !stale.is_empty() || sources.iter().any(|s| !s.roots.is_empty()) {
             sort = SortIndex::build(&store);
             self.install_index(Index {
                 store: store.clone(),
@@ -1529,6 +1542,7 @@ impl Core {
             maps,
             sort,
             saved.clone(),
+            sources,
             source,
             notify,
         );
@@ -1548,10 +1562,12 @@ impl Core {
         maps: Vec<VolumeMap>,
         sort: SortIndex,
         volumes: Vec<VolumeRecord>,
+        sources: Vec<crate::sources::Source>,
         source: &Arc<dyn VolumeSource>,
         notify: &Notify,
     ) {
         let mut store = store;
+        let watching = sources.iter().any(crate::sources::Source::live);
         // Changes are tracked from the content `sort` describes.
         store.track_changes();
         let followed: Vec<(usize, u8, JournalStart)> = letters
@@ -1570,8 +1586,15 @@ impl Core {
             following: followed.len(),
             volumes,
             stats: ApplyStats::default(),
+            sources,
+            watching,
+            watchers: Watchers::default(),
         });
         self.announce(&**notify);
+        if watching {
+            self.spawn_watchers(id);
+            self.spawn_rescanner(id);
+        }
         for (volume, letter, start) in followed {
             self.spawn_follower(
                 id,
@@ -1584,6 +1607,149 @@ impl Core {
             );
         }
         self.spawn_publisher(id, notify.clone());
+    }
+
+    /// A crawled index with watched or scheduled sources becomes a live
+    /// index of its own (no volumes followed), so their changes are
+    /// published as for followed volumes (M3.7b).
+    fn watch_crawled(
+        self: &Arc<Self>,
+        id: u64,
+        roots: &[CrawlRoot],
+        sources: Vec<crate::sources::Source>,
+        notify: &Notify,
+    ) {
+        let Some(index) = self.index() else {
+            return;
+        };
+        let mut store = index.store.clone();
+        store.track_changes();
+        *lock(&self.live) = Some(Live {
+            id,
+            store,
+            maps: Vec::new(),
+            dirty: false,
+            sort: Some(index.sort.clone()),
+            following: 0,
+            volumes: Self::records(roots),
+            stats: ApplyStats::default(),
+            sources,
+            watching: true,
+            watchers: Watchers::default(),
+        });
+        self.spawn_watchers(id);
+        self.spawn_rescanner(id);
+        self.spawn_publisher(id, notify.clone());
+    }
+
+    /// One watcher per monitored source: a change marks it for reading.
+    fn spawn_watchers(self: &Arc<Self>, id: u64) {
+        let targets: Vec<(usize, PathBuf, bool)> =
+            match lock(&self.live).as_ref().filter(|l| l.id == id) {
+                Some(l) => l
+                    .sources
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| s.watch_target().map(|(p, sub)| (i, p, sub)))
+                    .collect(),
+                None => return,
+            };
+        for (i, path, subtree) in targets {
+            let stop = Arc::new(AtomicBool::new(false));
+            let core = self.clone();
+            let started =
+                gf_winapp::watch::watch(&path, subtree, 64 * 1024, stop.clone(), move |changes| {
+                    let mut live = lock(&core.live);
+                    let Some(s) = live
+                        .as_mut()
+                        .filter(|l| l.id == id)
+                        .and_then(|l| l.sources.get_mut(i))
+                    else {
+                        return;
+                    };
+                    let hit = changes.iter().any(|c| match c {
+                        gf_winapp::watch::Change::Overflow => true,
+                        gf_winapp::watch::Change::Path(p) => s.concerns(p),
+                    });
+                    if hit {
+                        s.pending = Some(Instant::now());
+                    }
+                });
+            match started {
+                Ok(_) => {
+                    if let Some(l) = lock(&self.live).as_mut().filter(|l| l.id == id) {
+                        l.watchers.0.push(stop);
+                    } else {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                }
+                Err(e) => eprintln!("Glass Finder: {e}"),
+            }
+        }
+    }
+
+    /// Reads sources again when a change waited long enough, a schedule is
+    /// due or Rescan Now asked, until the run ends.
+    fn spawn_rescanner(self: &Arc<Self>, id: u64) {
+        let core = self.clone();
+        let cancel = lock(&self.crawling).cancel.clone();
+        let spawned = std::thread::Builder::new()
+            .name("gf-rescan".into())
+            .spawn(move || {
+                let offset = gf_winapp::utc_offset_seconds();
+                loop {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if !core.is_current(id) {
+                        return;
+                    }
+                    let now = Instant::now();
+                    let wall = unix_now();
+                    let due: Vec<(usize, crate::sources::Source)> = {
+                        let mut live = lock(&core.live);
+                        let Some(l) = live.as_mut().filter(|l| l.id == id) else {
+                            return;
+                        };
+                        l.sources
+                            .iter_mut()
+                            .enumerate()
+                            .filter(|(_, s)| {
+                                let since =
+                                    s.last_end.map_or(Duration::MAX, |e| now.duration_since(e));
+                                s.forced
+                                    || s.change_due(now, since)
+                                    || s.schedule.due(s.last_scan, wall, offset)
+                            })
+                            .map(|(i, s)| {
+                                s.forced = false;
+                                s.pending = None;
+                                (i, s.clone())
+                            })
+                            .collect()
+                    };
+                    let extras = core.extras();
+                    for (i, s) in due {
+                        let start = Instant::now();
+                        let part = crate::sources::read_one(&s, &extras, &cancel);
+                        let mut live = lock(&core.live);
+                        let Some(l) = live.as_mut().filter(|l| l.id == id) else {
+                            return;
+                        };
+                        let Some(src) = l.sources.get_mut(i) else {
+                            continue;
+                        };
+                        if let Some(p) = part {
+                            crate::sources::replace(&mut l.store, src, &p);
+                            l.dirty = true;
+                        }
+                        src.last_scan = unix_now();
+                        src.took = start.elapsed();
+                        src.last_end = Some(Instant::now());
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("Glass Finder: no thread to read sources again: {e}");
+        }
     }
 
     /// Follows one volume, applying its changes to the live store.
@@ -1682,7 +1848,7 @@ impl Core {
                             return;
                         };
                         if !l.dirty {
-                            if l.following == 0 {
+                            if l.following == 0 && !l.watching {
                                 return;
                             }
                             continue;
@@ -1699,6 +1865,7 @@ impl Core {
                             for m in &mut l.maps {
                                 m.remap(&ids);
                             }
+                            crate::sources::remap(&mut l.sources, &ids);
                         }
                         // A delta that grew too large is merged into new
                         // sort data; the change log then starts again from
@@ -2249,8 +2416,12 @@ mod tests {
                     name: r"F:\Projects".into(),
                 },
                 subfolders,
+                monitor: false,
+                schedule: crate::sources::Schedule::Never,
             }],
             file_lists: vec![list.to_path_buf()],
+            monitor_file_lists: false,
+            monitored_volumes: Vec::new(),
             exclusions: gf_engine::index::exclude::Exclusions::parse(
                 false, false, ex, "", "", files,
             )
@@ -2298,6 +2469,65 @@ mod tests {
         assert!(names(&core, "notes").is_empty(), "*.txt is excluded");
         let r = core.search(&request(r"F:\Projects\", "name", false));
         assert_eq!(r.count, 1, "only docs below the folder index");
+        let _ = std::fs::remove_file(&list);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn monitored_folders_and_file_lists_follow_their_changes() {
+        let dir = TempDir::new("watch-vol");
+        let other = TempDir::new("watch-folder");
+        let list = file_list("watch");
+        let core = Arc::new(Core::new());
+        let mut extras = extras_for(&other, &list, true, "", "*.tmp");
+        extras.folders[0].monitor = true;
+        extras.monitor_file_lists = true;
+        core.set_extras(extras);
+        let roots = vec![CrawlRoot {
+            path: dir.0.clone(),
+            name: "T:".into(),
+        }];
+        core.start_indexing(roots, false, |_| {});
+        wait_for(&core, "the crawl", |s| s.state == "ready");
+        assert!(names(&core, "fresh").is_empty());
+        std::fs::write(other.0.join("fresh-notes.md"), "x").unwrap();
+        std::fs::write(other.0.join("fresh-scratch.tmp"), "x").unwrap();
+        wait_names(&core, "fresh", &["fresh-notes.md"]);
+        std::fs::write(
+            &list,
+            "Filename,Size\r\n\"Z:\\Archive\\new-report.pdf\",5\r\n",
+        )
+        .unwrap();
+        wait_names(&core, "-report", &["new-report.pdf"]);
+        // The volume and the folder index are untouched.
+        assert_eq!(names(&core, "docs"), ["docs", "docs"]);
+        let _ = std::fs::remove_file(&list);
+    }
+
+    #[test]
+    fn rescan_now_reads_a_scheduled_folder_again() {
+        let dir = TempDir::new("rescan-vol");
+        let other = TempDir::new("rescan-folder");
+        let list = file_list("rescan");
+        let core = Arc::new(Core::new());
+        let mut extras = extras_for(&other, &list, true, "", "");
+        extras.folders[0].schedule = crate::sources::Schedule::Every { seconds: 86_400 };
+        core.set_extras(extras);
+        let roots = vec![CrawlRoot {
+            path: dir.0.clone(),
+            name: "T:".into(),
+        }];
+        assert_eq!(core.rescan(None), 0, "no live index yet");
+        core.start_indexing(roots, false, |_| {});
+        wait_for(&core, "the crawl", |s| s.state == "ready");
+        std::fs::write(other.0.join("later-notes.md"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(names(&core, "later").is_empty(), "not watched");
+        assert_eq!(core.rescan(Some(r"F:\Projects\")), 1);
+        wait_names(&core, "later", &["later-notes.md"]);
+        assert_eq!(core.rescan(Some(r"Q:\Elsewhere")), 0);
+        assert_eq!(core.rescan(None), 2, "the folder index and the file list");
+        wait_names(&core, "old-report", &["old-report.pdf"]);
         let _ = std::fs::remove_file(&list);
     }
 
@@ -2370,10 +2600,12 @@ mod tests {
     /// Starts like the app does (snapshot, then the source) and waits until
     /// the index is followed; then makes sure it is saved.
     fn start_with(file: &SnapFile, source: Arc<FakeSource>) -> Arc<Core> {
-        let core = Arc::new(Core::with_snapshot(file.0.clone()).with_volume_source(source));
+        let core = Arc::new(Core::with_snapshot(file.0.clone()).with_volume_source(source.clone()));
         core.start_indexing(vec![CrawlRoot::drive('T')], true, |_| {});
+        // Live as soon as the follower is counted; its thread asks the
+        // source a moment later.
         wait_for(&core, "following", |s| {
-            s.state == "ready" && s.live_volumes == 1
+            s.state == "ready" && s.live_volumes == 1 && !source.follows().is_empty()
         });
         // The indexer saves a fresh read itself; this waits for that save
         // (or does it), so the next start finds the file.
@@ -2399,6 +2631,16 @@ mod tests {
         let file = SnapFile::new("replay-extras");
         let other = TempDir::new("replay-extras");
         let list = file_list("replay-extras");
+        // A list whose root is named like the served volume: replaying must
+        // replace it, not keep it as part of the volume.
+        let twin =
+            std::env::temp_dir().join(format!("gf-app-replay-twin-{}.efu", std::process::id()));
+        std::fs::write(&twin, "Filename\r\n\"T:\\listed-twin.pdf\"\r\n").unwrap();
+        let with_twin = || {
+            let mut e = extras_for(&other, &list, true, "", "");
+            e.file_lists.push(twin.clone());
+            e
+        };
         let start = |extras: IndexExtras| {
             let source = Arc::new(FakeSource::new(9, None));
             let core =
@@ -2411,13 +2653,14 @@ mod tests {
             core.save_current();
             (core, source)
         };
-        let (core, _) = start(extras_for(&other, &list, true, "", ""));
+        let (core, _) = start(with_twin());
         assert_eq!(names(&core, "song"), ["song.mp3"]);
+        assert_eq!(names(&core, "twin"), ["listed-twin.pdf"]);
         drop(core);
         // The folder changed while Glass Finder was not running; the next
         // start replays the volume and reads the folder again.
         std::fs::write(other.0.join("music").join("new-song.mp3"), b"x").unwrap();
-        let (core, source) = start(extras_for(&other, &list, true, "", ""));
+        let (core, source) = start(with_twin());
         assert_eq!(source.scans(), 0);
         assert!(core.status().replay);
         assert_eq!(names(&core, "song"), ["new-song.mp3", "song.mp3"]);
@@ -2426,12 +2669,19 @@ mod tests {
             ["old-report.pdf"],
             "the file list once"
         );
+        assert_eq!(
+            names(&core, "twin"),
+            ["listed-twin.pdf"],
+            "the twin list once"
+        );
         drop(core);
         // Without extras the saved folder index is dropped.
         let (core, _) = start(IndexExtras::default());
         assert!(names(&core, "song").is_empty());
+        assert!(names(&core, "twin").is_empty());
         assert_eq!(names(&core, "report"), ["report-2026.pdf"]);
         let _ = std::fs::remove_file(&list);
+        let _ = std::fs::remove_file(&twin);
     }
 
     #[test]
@@ -2541,7 +2791,10 @@ mod tests {
         let core = Arc::new(Core::with_snapshot(file.0.clone()).with_volume_source(gone.clone()));
         core.start_indexing(vec![CrawlRoot::drive('T')], true, |_| {});
         let s = wait_for(&core, "the new read", |s| {
-            s.state == "ready" && s.live_volumes == 1 && gone.scans() == 1
+            s.state == "ready"
+                && s.live_volumes == 1
+                && gone.scans() == 1
+                && gone.follows().len() == 2
         });
         assert!(!s.replay);
         assert_eq!(s.indexed, 4);

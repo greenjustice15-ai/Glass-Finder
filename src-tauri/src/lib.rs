@@ -21,6 +21,7 @@ pub mod fileops;
 pub mod indexing;
 pub mod options;
 pub mod settings;
+pub mod sources;
 pub mod userapi;
 pub mod userdata;
 

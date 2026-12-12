@@ -312,13 +312,22 @@ pub fn limit_depth(store: &mut Store, depth: u32, pick: impl Fn(&str) -> bool) -
     removed
 }
 
+/// What [`graft`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Grafted {
+    /// Entries copied.
+    pub copied: usize,
+    /// The new roots in `dst`, with their names, in `src`'s root order.
+    pub roots: Vec<(String, EntryId)>,
+}
+
 /// Copies every root of `src` with its entries into `dst` (as new roots,
 /// next to any of the same name). Returns the number of entries copied.
 ///
 /// # Errors
 ///
 /// When `dst` cannot take more entries.
-pub fn graft(dst: &mut Store, src: &Store) -> Result<usize, StoreError> {
+pub fn graft(dst: &mut Store, src: &Store) -> Result<Grafted, StoreError> {
     let mut map: HashMap<u32, EntryId> = HashMap::with_capacity(src.len());
     let mut pending: Vec<EntryId> = Vec::new();
     let mut copied = 0;
@@ -377,7 +386,14 @@ pub fn graft(dst: &mut Store, src: &Store) -> Result<usize, StoreError> {
         }
         pending = rest;
     }
-    Ok(copied)
+    let roots = src
+        .roots()
+        .filter_map(|r| {
+            map.get(&r.as_u32())
+                .map(|&n| (src.name(r).to_string_lossy().into_owned(), n))
+        })
+        .collect();
+    Ok(Grafted { copied, roots })
 }
 
 #[cfg(test)]
@@ -482,7 +498,10 @@ mod tests {
             (3, Some(2), "main.rs", false, 0),
             (4, Some(1), "a.md", false, 0),
         ]);
-        assert_eq!(graft(&mut dst, &src).unwrap(), 4);
+        let g = graft(&mut dst, &src).unwrap();
+        assert_eq!(g.copied, 4);
+        assert_eq!(g.roots.len(), 1);
+        assert_eq!(dst.full_path(g.roots[0].1), r"D:\Projects");
         assert!(paths(&dst).contains(&r"D:\Projects\src\main.rs".to_owned()));
         assert_eq!(dst.roots().count(), 2);
         assert_eq!(limit_depth(&mut dst, 1, |n| n.contains('\\')), 1);
