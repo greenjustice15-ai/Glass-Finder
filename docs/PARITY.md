@@ -588,25 +588,25 @@ Name and path are always indexed and always fast-sorted.
 
 ### 3.6 File actions (P2 open/copy, P3 the rest)
 
-- [ ] ACT-001 Open (Enter, double-click); "Close window on execute"
-- [ ] ACT-002 Open path (Ctrl+Enter); open path with double-click in the path column
-- [ ] ACT-003 Explore and open-path commands configurable (`open_*_command2`, `explore_*_command2`) for third-party file managers
-- [ ] ACT-004 Custom open commands (`custom_open_commands` JSON)
-- [ ] ACT-005 Copy files (Ctrl+C / Ctrl+Insert), cut (Ctrl+X), paste into the selected folder (Ctrl+V / Shift+Insert)
-- [ ] ACT-006 Copy full path as text (Ctrl+Shift+C); "Double quote copy as path"
-- [ ] ACT-007 Delete to Recycle Bin (Delete); permanent delete (Shift+Delete) with confirmation
-- [ ] ACT-008 Rename (F2); "Do not select extension when renaming"
-- [ ] ACT-009 Multi-file rename (F2 with several selected): text changes, extension changes, find and replace, edit all names in one box
-- [ ] ACT-010 Advanced Rename, Copy To, Move To dialogs; `-rename`, `-copyto`, `-moveto`, `-rename-list`, `-copy-to-list`, `-move-to-list` **1.5**
-- [ ] ACT-011 Properties (Alt+Enter)
-- [ ] ACT-012 Shell context menu (`IContextMenu`) with shell extensions; Shift for extended verbs; `context_menu_remove_verbs`
-- [ ] ACT-013 Everything's own context items: Open, Open Path, Copy Full Path, Set Run Count..., Search &lt;property&gt;..., Find &lt;property&gt; Duplicates, Read Extended Information; each shown / shown with Shift / hidden; each can run a command (`%1`, `$openpath("%1")`) **1.5**
-- [ ] ACT-014 Drag and drop out to Explorer and other apps
-- [ ] ACT-015 Undo (Ctrl+Z) and Undo History for rename, move and delete **1.5**
-- [ ] ACT-016 Read extended information (Ctrl+E): gather size, dates, attributes for the selection
-- [ ] ACT-017 Reload icons, sizes, dates and attributes (F5)
-- [ ] ACT-018 Export results (Ctrl+S): EFU, CSV, TXT, TSV, JSON, HTML, M3U, M3U8; "export selection only"
-- [ ] ACT-019 Warnings when opening or pasting to many items (`open_many_files_warning_threshold` 32, `paste_many_destinations_warning_threshold` 32)
+- [x] ACT-001 Open (Enter, double-click); "Close window on execute" M3.5: Enter opens the selection (several rows through `open_rows`), double-click opens; `close_on_execute` hides the window after opening
+- [x] ACT-002 Open path (Ctrl+Enter); open path with double-click in the path column M3.5: Ctrl+Enter opens the folders of the selection with the item selected (Phase 2: double-click in the path column)
+- [~] ACT-003 Explore and open-path commands configurable (`open_*_command2`, `explore_*_command2`) for third-party file managers M3.5: `open_file_command2`, `open_folder_command2` and `open_path_command2` run instead of the shell when set, as `$exec(...)` or a plain command line with `%1` (D-054). `explore_command2` and `explore_path_command2` are read with the Options (M3.6). Tests `actions::tests::paste_folders_and_open_commands`
+- [~] ACT-004 Custom open commands (`custom_open_commands` JSON) M3.5: the command line part (`actions::command_line`); the `custom_open_commands` JSON list and its menu items come with the Options (M3.6)
+- [x] ACT-005 Copy files (Ctrl+C / Ctrl+Insert), cut (Ctrl+X), paste into the selected folder (Ctrl+V / Shift+Insert) M3.5: Ctrl+C, Ctrl+Insert and Ctrl+X put the files on the clipboard as Explorer does (`CF_HDROP` and `Preferred DropEffect`); Ctrl+V and Shift+Insert paste into the selected folder, or the folder of the selected file, through the shell (its progress and conflict dialogs; a copy into the item's own folder gets " - Copy"); a pasted cut is pasted once. Tests `dropfiles::tests::paths_round_trip`, `shell::tests::copies_moves_and_deletes_files`, `actions::tests::copies_and_moves_record_only_new_items`
+- [x] ACT-006 Copy full path as text (Ctrl+Shift+C); "Double quote copy as path" M3.5: Ctrl+Shift+C copies the paths of all selected rows, one per line; `double_quote_copy_as_path` quotes them
+- [x] ACT-007 Delete to Recycle Bin (Delete); permanent delete (Shift+Delete) with confirmation M3.5: Delete to the Recycle Bin, Shift+Delete permanently, both through the shell with its own confirmation (and its warning when an item is too big for the bin). Tests `actions::tests::deletes_renames_and_undo`, `shell::tests::copies_moves_and_deletes_files` (permanent delete only: the tests do not touch the Recycle Bin)
+- [x] ACT-008 Rename (F2); "Do not select extension when renaming" M3.5: F2 edits the name in place; Enter or leaving the box renames, Escape cancels; the name is checked first (characters, reserved names, a name taken); `rename_select_filepart_only` (on) selects the name without its extension. Tests `fileops::tests::names_follow_windows_rules`, `fileops::tests::plans_catch_clashes`
+- [x] ACT-009 Multi-file rename (F2 with several selected): text changes, extension changes, find and replace, edit all names in one box M3.5: F2 with several selected opens Advanced Rename: old and new format (`*` and `?` captured as `%1` to `%9`), find and replace, regex, case, numbering, edit all names, with a preview of every new name and its problem; a batch with a problem does not run; swaps (a to b, b to a) work. Tests `fileops::tests::rules_make_new_names`, `fileops::tests::renames_swap_and_undo`
+- [~] ACT-010 Advanced Rename, Copy To, Move To dialogs; `-rename`, `-copyto`, `-moveto`, `-rename-list`, `-copy-to-list`, `-move-to-list` **1.5** M3.5: Advanced Rename, Copy To and Move To (a folder picker, then the shell) in the Edit menu. The command-line forms (`-rename`, `-copyto`, ...) come with M3.8
+- [x] ACT-011 Properties (Alt+Enter) M3.5: Alt+Enter and Edit > Properties; one window for several items (`SHMultiFileProperties`)
+- [~] ACT-012 Shell context menu (`IContextMenu`) with shell extensions; Shift for extended verbs; `context_menu_remove_verbs` M3.5: right-click shows the Explorer context menu of the selection with its shell extensions and submenus (Send To, Open With: `IContextMenu3` messages are forwarded), Shift+right-click the extended verbs, Shift+F10 and the Menu key at the focused row; Rename runs Glass Finder's own rename. `context_menu_remove_verbs` comes with the Options (M3.6). `allow_context_menu=0` shows Glass Finder's own menu
+- [~] ACT-013 Everything's own context items: Open, Open Path, Copy Full Path, Set Run Count..., Search &lt;property&gt;..., Find &lt;property&gt; Duplicates, Read Extended Information; each shown / shown with Shift / hidden; each can run a command (`%1`, `$openpath("%1")`) **1.5** M3.5: Open Path, Copy Full Path, Copy Name and Set Run Count... are inserted at the top of the Explorer menu; their visibility and commands per item come with the Options (M3.6)
+- [x] ACT-014 Drag and drop out to Explorer and other apps M3.5: pressing a row and moving 5 pixels drags the selection out (a press on a selected row keeps the selection) (`DoDragDrop` with the shell's data object), copy, move or link as the target and keys choose
+- [~] ACT-015 Undo (Ctrl+Z) and Undo History for rename, move and delete **1.5** M3.5: Ctrl+Z and Edit > Undo undo the last rename, move or copy; Edit > Undo History lists the last 100. Only items whose target did not exist before are recorded, so undo never touches a file that was there before (D-054). A delete to the Recycle Bin is listed but restored from the bin (VERIFY whether Everything 1.5 restores it). Tests `actions::tests::*`, `fileops::tests::renames_swap_and_undo`
+- [~] ACT-016 Read extended information (Ctrl+E): gather size, dates, attributes for the selection M3.5: not built; reading properties on demand comes with property indexing (P5)
+- [~] ACT-017 Reload icons, sizes, dates and attributes (F5) M3.5: F5 runs the search again, which reads sizes and dates from the index; reloading icons waits for the icons of P4
+- [x] ACT-018 Export results (Ctrl+S): EFU, CSV, TXT, TSV, JSON, HTML, M3U, M3U8; "export selection only" M3.5: File > Export (Ctrl+S) and Export Selection: the Save As dialog with EFU, CSV, TXT, TSV, JSON, HTML, M3U and M3U8; CSV, TSV, JSON and HTML write the shown columns with raw values (D-054). Tests `efu::export::tests::*`, `columns::tests::views_sort_by_any_column_and_rows_carry_values`
+- [~] ACT-019 Warnings when opening or pasting to many items (`open_many_files_warning_threshold` 32, `paste_many_destinations_warning_threshold` 32) M3.5: `open_many_files_warning_threshold` (32) asks before opening more items. Paste has one destination in Glass Finder, so `paste_many_destinations_warning_threshold` does not apply
 
 ### 3.7 Advanced Search dialog (P3) (VERIFY: the docs only show a screenshot)
 
@@ -636,23 +636,23 @@ Scopes: Global, Search Edit, Result List (Options > Keyboard). M3.4: the command
 
 ### 4.2 Result list
 
-- [ ] KEY-010 F2 rename (multi-rename when several selected)
-- [ ] KEY-011 Delete recycle · Shift+Delete permanent
+- [x] KEY-010 F2 rename (multi-rename when several selected) M3.5 (ACT-008, ACT-009)
+- [x] KEY-011 Delete recycle · Shift+Delete permanent M3.5 (ACT-007)
 - [ ] KEY-012 Left / Right scroll horizontally · Ctrl+Left / Ctrl+Right scroll a page
-- [ ] KEY-013 Enter open · Ctrl+Enter open path · Alt+Enter properties
+- [x] KEY-013 Enter open · Ctrl+Enter open path · Alt+Enter properties M3.5: Alt+Enter Properties
 - [x] KEY-014 Ctrl+Plus auto-fit columns M3.4 (Ctrl+Plus and Ctrl+=)
 - [x] KEY-015 Up, Down, Page Up, Page Down, Home, End move focus and selection; with Shift extend; with Ctrl move focus only; with Ctrl+Shift extend and keep M3.4: in the search box the keys select one row
 - [~] KEY-016 Space select focused · Ctrl+Space toggle focused · Escape cancel M3.4: Space and Ctrl+Space; Escape clears the search or hides the window (Phase 2)
-- [~] KEY-017 Ctrl+A select all · Ctrl+C / Ctrl+Insert copy · Ctrl+X cut · Ctrl+V / Shift+Insert paste M3.4: Ctrl+A; copy, cut and paste of files come with M3.5
+- [x] KEY-017 Ctrl+A select all · Ctrl+C / Ctrl+Insert copy · Ctrl+X cut · Ctrl+V / Shift+Insert paste M3.4: Ctrl+A; copy, cut and paste of files come with M3.5 M3.5: Ctrl+C, Ctrl+Insert, Ctrl+X, Ctrl+V and Shift+Insert copy, cut and paste files
 - [~] KEY-018 Ctrl+Shift+C copy full path · Ctrl+E read extended information Phase 2: Ctrl+Shift+C; Ctrl+E with property indexing (P5)
-- [ ] KEY-019 Shift+F10 / Menu key context menu
+- [x] KEY-019 Shift+F10 / Menu key context menu M3.5
 - [~] KEY-020 Printable characters jump to name; Backspace edits the jump text M3.4: see SEL-003
 
 ### 4.3 Global (any search window)
 
 - [ ] KEY-030 Escape or Ctrl+W close window · F1 help · Ctrl+F1 about
 - [x] KEY-031 F3, Ctrl+F, Alt+D focus and select the search box M3.4
-- [ ] KEY-032 F5 reload · F11 full screen · Ctrl+` debug console
+- [~] KEY-032 F5 reload · F11 full screen · Ctrl+` debug console M3.5: F5 runs the search again; F11 and the debug console with the views (P4)
 - [ ] KEY-033 Ctrl+Tab / Ctrl+Shift+Tab cycle windows or tabs · Tab / Shift+Tab move between search box and list
 - [ ] KEY-034 Alt+1/2/3/4 window size presets · Alt+P preview pane
 - [ ] KEY-035 Ctrl+Shift+1 extra large thumbnails · Ctrl+Shift+2 large · Ctrl+Shift+3 medium · Ctrl+Shift+6 details · Ctrl+Alt+Plus / Minus thumbnail size
@@ -660,10 +660,10 @@ Scopes: Global, Search Edit, Result List (Options > Keyboard). M3.4: the command
 - [x] KEY-037 Ctrl+B whole word · Ctrl+I match case · Ctrl+M diacritics · Ctrl+R regex · Ctrl+U match path Phase 2 and M3.3 (Ctrl+R); editable bindings come with M3.4 editable since M3.4
 - [x] KEY-038 Ctrl+D bookmark · Ctrl+Shift+B organize bookmarks · Ctrl+Shift+F organize filters M3.3
 - [ ] KEY-039 Ctrl+N new window · Ctrl+T new tab (see D-001)
-- [ ] KEY-040 Ctrl+O open file list · Ctrl+S export · Ctrl+P options · Ctrl+Q exit
+- [~] KEY-040 Ctrl+O open file list · Ctrl+S export · Ctrl+P options · Ctrl+Q exit M3.5: Ctrl+S export; the others with file lists (M3.7) and the Options (M3.6)
 - [ ] KEY-041 Ctrl+Plus / Ctrl+Minus / Ctrl+0 text size · Ctrl+wheel change view
 - [x] KEY-042 Alt+Home home · Alt+Left back · Alt+Right forward (and mouse buttons) M3.3 (HIST-009)
-- [~] KEY-043 Ctrl+H / Ctrl+Shift+H search history · Ctrl+Z undo M3.3: Ctrl+H; Ctrl+Shift+H (VERIFY) and undo (M3.5) not yet
+- [~] KEY-043 Ctrl+H / Ctrl+Shift+H search history · Ctrl+Z undo M3.3: Ctrl+H; Ctrl+Shift+H (VERIFY) and undo (M3.5) not yet M3.5: Ctrl+Z undoes file actions
 
 ### 4.4 System-wide hotkeys
 
@@ -675,8 +675,8 @@ Scopes: Global, Search Edit, Result List (Options > Keyboard). M3.4: the command
 
 ## 5. Menus (P3)
 
-- [ ] MENU-001 File: New Window, New Tab, Open File List, Close File List, Export, Exit
-- [~] MENU-002 Edit: Undo, Undo History, Cut, Copy, Paste, Copy Full Path, Select All, Invert Selection, Advanced Rename (VERIFY items beyond Undo) M3.4: Copy Full Path, Select All, Invert Selection; the rest with M3.5
+- [~] MENU-001 File: New Window, New Tab, Open File List, Close File List, Export, Exit M3.5: Export and Export Selection; the rest with file lists (M3.7) and windows (D-001)
+- [x] MENU-002 Edit: Undo, Undo History, Cut, Copy, Paste, Copy Full Path, Select All, Invert Selection, Advanced Rename (VERIFY items beyond Undo) M3.4: Copy Full Path, Select All, Invert Selection; the rest with M3.5 M3.5: Undo, Undo History, Cut, Copy, Paste, Copy Full Path, Rename, Advanced Rename, Copy To, Move To, Delete, Properties, Select All, Invert Selection
 - [~] MENU-003 View: Details, thumbnail sizes, Large Icons, Preview, Folders, Filters, Bookmarks sidebars, Filter bar, Status bar, Full screen, On top, Window size, Text size, Sort by, Goto (Show All History) M3.4: Sort by (eleven columns), Ascending, Descending, Mix Files and Folders, Clear Secondary Sort, Columns..., Size Columns to Fit; the rest with M3.6 and P4
 - [x] MENU-004 Search: Advanced Search, Match Case, Whole Word, Path, Diacritics, Prefix, Suffix, Ignore Punctuation, Ignore White-space, Enable Regex, the filter list, Add to filters, Organize filters M3.3: `ui/src/components/MenuBar.tsx`
 - [x] MENU-005 Bookmarks: Add to Bookmarks, Organize Bookmarks, bookmark list M3.3: with the bookmark folders as headings
@@ -912,6 +912,7 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-051 | How filters and macros combine with the search (FLT-006, SYN-017, BM-003) | A filter is ANDed with the search and its terms are not highlighted; its own match settings apply to its text only. Macros of the lists (`Macros.csv` first, then filters', then bookmarks') win over the built-in macros and functions of the same name, not over modifiers; `::name:` keeps the built-in meaning. `$param:` in a macro is replaced by the value; without it a value is ANDed (`name:value` = `<macro> value`). Nothing is expanded in quotes, after `regex:` or after a `*` modifier; expansion stops at depth 8 and does not expand a macro inside itself | resolved (the OR of FLT-006 is VERIFY) |
 | D-052 | Results view details (COL, SORT) | Folders come first in the name order only; `sort_mix` mixes them. A sort that has no saved order compares values, unknown values last in both directions, ties by the name order. The Type column shows "File folder", "&lt;EXT&gt; File" or "File" until shell types are read; `type:` searches stay unknown. Columns are saved as `columns=name:280,path:400,...` (Everything's `column_*` keys are per column number and are not read). `size_format` is 0 Auto, 1 Bytes, 2 KB (the default), 3 MB. No sort animation | resolved |
 | D-053 | Editable keyboard shortcuts | Commands have ids (`search.matchCase`, `sort.size`, ...) and Everything's default keys; changes are saved as `keyboard_shortcuts=id=Ctrl+X;F3|id2=` with only the changed commands. Assigning a key that another command uses takes it from that command. The movement keys are fixed. Everything's numeric key codes in its INI are not read | resolved |
+| D-054 | File actions (ACT) | Copy, move and delete go through `SHFileOperationW`, so the shell shows its own progress, conflict and confirmation dialogs and Explorer's undo sees them. Undo records only items whose target did not exist before (and, for a move, whose source is gone), so it never deletes or moves back a file that was there before; undo of a copy moves the copies to the Recycle Bin; a delete to the Recycle Bin is not undone by Glass Finder. Open commands: `$exec(...)` or a plain command line, `%1` and `$filename` replaced by the quoted path, the path appended when neither is there. Export writes raw values: sizes in bytes, dates as ISO 8601 UTC, durations in seconds; UTF-8 with CRLF, with a byte order mark for CSV, TSV and M3U8 (VERIFY against Everything's export) | resolved (export format VERIFY) |
 | D-039 | What exactly is highlighted (Highlighting page: "matched text") | Every occurrence of each term's literal text, with the term's case and diacritic folding, for terms outside a NOT; for a wildcard term each literal piece between the wildcards (anchored pieces only at the anchor); whole-word terms only at word edges; `regex:` terms their matches. Name terms in the name column, path terms (`path:`, text with `\`) in both columns. Shown bold | VERIFY |
 
 ## 16. Not implemented (N/A)

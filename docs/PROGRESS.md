@@ -644,6 +644,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | M3.2 Oracle | Done: a (the harness: IPC3 client, oracle tree, 660-query corpus, golden format, runner, comparison test), b (the golden file from the reference copy, 149 differences) and c (136 differences resolved in the engine, 13 recorded as decisions; Everything's name order D-018); follow-up: collation keys bring the sort build back to 0.4 s at 2M | 2026-12-11 | the M3.2a to M3.2c commits and the collation-key commit |
 | M3.3 Search features | Done locally: filters, bookmarks, user macros, search and run history in Everything's CSV files, the global regex toggle, Advanced Search, highlighting options; menus, dialogs and shortcuts in the UI | 2026-12-11 | f4b2b76 |
 | M3.4 Results view | Done locally: any column, secondary and tertiary sorts, sort-mix, columns shown, moved, resized and saved, size formats, multi-selection, type-ahead, selection size in the status bar, editable keyboard shortcuts, Edit, View and Tools menus | 2026-12-11 | b0dac5c, 6e556f2 |
+| M3.5 File actions | Done locally: copy, cut and paste of files, Recycle Bin and permanent delete, rename in place, Advanced Rename, Copy To, Move To, Properties, the Explorer context menu, drag out, undo, export in eight formats, open commands | 2026-12-12 | 01f81b0 |
 
 ### M3.1a Values and the indexed columns
 
@@ -1086,3 +1087,47 @@ Design: ARCHITECTURE 3.3 ("Decisions made in M3.4"), 3.6, 9; PARITY 3.1, 3.2, 3.
 - Type-ahead has no Backspace editing and the status bar shows no jump text (SEL-003, SB-007; VERIFY how Everything edits it). Selected item details in the status bar and its format tokens (SB-002, SB-003) come with the Options (M3.6), the views other than details with P4.
 - The app's `core` snapshot and journal tests failed three times while `bench_report` ran at the same time on all cores, and passed in each run without it: their waits are timing-sensitive under full load (a follow-up, not caused by this milestone).
 - Not verified: the app in a real window (no simulated keystrokes on this machine; column dragging, the dialogs and the keys were checked by type checks, unit tests and the build only), the GitHub Actions run, the tests on Linux.
+
+### M3.5 File actions
+
+Design: ARCHITECTURE 3.3 ("Decisions made in M3.5"); PARITY 3.6, 4.2 and 5; D-054 (file actions).
+
+**Built**
+
+- Engine, `efu::export`: results as EFU (`write_efu_entries`, any entries in any order), CSV, TSV, TXT, JSON, HTML, M3U and M3U8; the shown columns with raw values (sizes in bytes, dates as ISO 8601 UTC, durations in seconds, fixed decimals), quoting per format, a byte order mark for CSV, TSV and M3U8.
+- `gf-winapp`: `dropfiles` (the `CF_HDROP` block, built and read as bytes on every platform) and, behind the `shell` feature, `shell`: copy, move, Recycle Bin and permanent delete through `SHFileOperationW` (pairs with `FOF_MULTIDESTFILES`, " - Copy" for a copy into the item's own folder), files on the clipboard with `Preferred DropEffect`, Properties for one or several items, the Explorer context menu (shell extensions, extended verbs, Glass Finder's items on top, `IContextMenu3` messages through a window subclass), drag out (`DoDragDrop` with an `IDropSource` of its own and the shell's data object), the folder picker and the Save As dialog.
+- App, `fileops.rs`: Windows name checks; the multi-file rename rules (old and new format, find and replace, regex, case, numbering, edit all names); plans that catch clashes before anything runs; renames with swaps and chains; the undo history (100 actions) with labels.
+- App, `actions.rs`: copy and move into a folder, delete, paste (into the selected folder or the selected file's folder), rename, the rename preview and undo over a `Shell` trait, recording only what can be undone safely; open commands from the settings.
+- App, `core.rs` and `app.rs`: `Core::paths`, `Core::export`, the undo history; 15 commands (`copy_files`, `paste_files`, `delete_files`, `rename_items`, `rename_preview`, `rename_many`, `transfer_files`, `show_properties`, `shell_menu`, `drag_out`, `undo_last`, `undo_list`, `export_results`, `open_rows`, `selected_paths`); the settings `close_on_execute`, `double_quote_copy_as_path`, `rename_select_filepart_only`, `open_many_files_warning_threshold`, `allow_context_menu` and the three `*_command2` keys.
+- UI: Cut, Copy, Paste, Delete, Shift+Delete, F2 in place (the name without its extension selected), Advanced Rename with a live preview, Copy To, Move To, Properties, Ctrl+Z and Undo History, Export and Export Selection, F5, Shift+F10 and the Menu key, all in the keymap; right-click shows the Explorer menu; pressing a row and moving 5 pixels drags the selection out (a press on a selected row keeps the selection); File and Edit menus; several selected rows open together, with the warning above 32.
+
+**Tests**
+
+- `efu::export::tests` (3): tables with raw values (CSV, TSV, JSON, HTML), the path lists and EFU, values as text.
+- `dropfiles::tests::paths_round_trip`; `shell::tests::copies_moves_and_deletes_files` (copy, a copy into its own folder, a paired move and a permanent delete in a temporary folder, without windows; the Recycle Bin and the clipboard are not touched by tests, so the user's are left alone).
+- `fileops::tests` (4): Windows name rules, every rename rule, clashes in plans, renames with a swap and their undo on disk.
+- `actions::tests` (3, with a fake shell on a temporary folder): copies and moves record only new items and undo leaves an existing file alone; deletes, renames and their undo; paste folders and open command lines.
+- `columns::tests::views_sort_by_any_column_and_rows_carry_values` also exports rows through `Core` and reads their paths.
+- UI: `keymap.test.ts` checks the file action keys and that they work in the list only.
+
+**Results** (2M synthetic entries, `bench_report`, the build before M3.3 (6f468dc) and this one alternately from a detached worktree, two runs each; started on mains power, `BatteryStatus` read 1 (battery) when the runs ended, so the power may have changed during them): no regression from M3.3 to M3.5. `rep` 3.8 and 4.1 ms p50 for the old build, 4.1 and 4.1 ms for the new one; `regex:` 19.8 and 19.7 against 18.5 and 19.8 ms; `audio:` 10.9 and 9.6 against 9.7 and 9.6 ms; refinement 0.9 ms in all four runs; switching to a saved order 0.9 to 1.3 ms; sort data built in 285 to 346 ms. The M3.4 sorts without a saved order: 4.8 to 5.6 ms p50 for `rep`, 640 to 740 ms for all 2M entries. M3.5 changed the engine only in the EFU writer (an entries iterator) and the new export module, neither on the search or sort path.
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo test --release -p gf-engine --test oracle` | 3 passed |
+| `cargo test --workspace` | Exit 0, 348 tests in 33 binaries |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npx tsc --noEmit`, `npx vitest run`, `npx vite build` (in `ui`) | Exit 0; 28 tests in 8 files; 305 kB of JavaScript |
+| `bench_report -- 2000000`, the M3.2 build (6f468dc) and this one alternately, twice (mains power) | No regression in any row (mains power at the start) |
+
+**Limits**
+
+- None of the windows were seen: the context menu, drag out, Properties, the pickers, the clipboard and the shell's dialogs were checked by the build, type checks and the tests above only (no simulated keystrokes on this machine; the tests do not use the user's Recycle Bin or clipboard). To be tried by hand.
+- Undo does not restore items from the Recycle Bin (VERIFY what Everything 1.5 does); undo of a copy moves the copies to the Recycle Bin.
+- The export's value formats are Glass Finder's own (D-054, VERIFY against Everything's CSV export).
+- `custom_open_commands`, `explore_*_command2`, `context_menu_remove_verbs` and the per-item settings of Everything's own menu items come with the Options (M3.6); the command-line forms of rename, copy and move with M3.8; reading properties on demand (Ctrl+E) with P5.

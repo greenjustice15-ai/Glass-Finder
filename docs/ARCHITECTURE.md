@@ -78,6 +78,7 @@ The engine is a library. It has no UI code and no Tauri dependency. The query mo
 | `lists` | M3.3: filters, bookmarks, user macros, search and run history; their CSV files (D-050) and the macro table they make (`macro_table`) |
 | `query::macros`, `query::advanced` | M3.3: expansion of user macros before parsing (D-051); the Advanced Search dialog's search text |
 | `results::spec` | M3.4: sorts without a saved order: up to three keys of any column or property, sort-mix, unknown last (`SortSpec`, `SortedResults::with_spec`, D-052) |
+| `efu::export` | M3.5: results as EFU, CSV, TSV, TXT, JSON, HTML, M3U, M3U8 with raw values (D-054) |
 
 ### 3.2 Entry store
 
@@ -245,6 +246,19 @@ Code: `gf_engine::results::{SortSpec, SortKey, ExtraValues, NoExtra}` (`results/
 - **A selection is ranges, sizes are summed in the core.** The UI holds sorted row ranges with an anchor and a focus, so Ctrl+A over 2M rows is one range; the status bar asks the core for the count and size of those ranges (`selection_summary`), which reads the store and never ships rows.
 - **Shortcuts are commands with ids.** The window's keys go through one table (`keymap.ts`) of commands, scopes and default keys; changes are stored by command id (D-053). Menus read their key text from the same table, so a changed key shows everywhere.
 - **Not built in this part.** Sort progress for slow properties (SORT-007, with P5), shell type names (D-052), the status bar's item details and format tokens (SB-002, SB-003; M3.6), the other views, sidebars and tabs (P4), and with them the filter bar and the filter and bookmark sidebars that M3.3 left for this part (FLT-008, BM-004, VIEW-008). The run count and date run are columns and sort keys; as search functions they wait for the property work (HIST-006).
+
+#### Decisions made in M3.5 (file actions)
+
+Code: `gf_engine::efu::{export, ExportFormat, ExportColumn, write_efu_entries}`; `gf_winapp::dropfiles` and `gf_winapp::shell` (feature `shell`); in the app `fileops.rs` (name checks, rename rules, plans, renames with swaps, the undo history), `actions.rs` (actions over a `Shell`), `Core::{paths, export, undo}` and the commands in `app.rs`; in the UI the file actions of `store.ts`, `RenameBox` in `ResultsList`, `AdvancedRename` and `UndoHistory` in `Dialogs`.
+
+- **The shell does the work.** Copy, move and delete use `SHFileOperationW`, so conflicts, progress, confirmations and the Recycle Bin behave exactly as in Explorer, and Explorer's own undo sees them. The index follows the changes through the journal or the watcher like any other change; no action edits the index itself.
+- **Actions over a `Shell` trait.** `actions.rs` decides what is recorded and what undo does without calling Windows; `app.rs` plugs in the real shell, the tests a fake one on a temporary folder. That keeps the undo rules (D-054) tested on every platform.
+- **Undo is conservative.** An action records only items whose target did not exist before; a rename batch is undone by renaming back, a move by moving back as pairs (`FOF_MULTIDESTFILES`), a copy by moving the copies to the Recycle Bin. A delete is listed but not undone.
+- **Renames are planned, then run.** Every new name is checked (Windows characters and reserved names, two items to one name, a name taken by an item that stays) before anything is renamed; swaps and chains go through temporary names. Renames in place use `std::fs::rename`, not the shell, so they are atomic per item and need no window.
+- **Windows that need the UI thread run there.** The context menu, drag out, the folder picker and Save As run on the main thread through `run_on_main_thread` (OLE is initialised there and the menu needs the window's messages); the file operations and the clipboard run on blocking threads with COM. The context menu forwards `WM_INITMENUPOPUP`, `WM_DRAWITEM`, `WM_MEASUREITEM` and `WM_MENUCHAR` to `IContextMenu3` through a window subclass while it is open, so Send To and Open With fill in.
+- **COM bindings only for the app.** `gf-winapp` uses `windows-sys` for the console programs and the `windows` crate (already in the tree through Tauri, no new crates) behind its `shell` feature, which only the app enables.
+- **Export writes raw values** in the engine (`efu::export`), with the columns and their kinds from the app, so the same code serves the window, the command line (M3.8) and IPC (M3.9).
+- **Not built in this part.** Everything's per-item context menu settings and `custom_open_commands` (M3.6), the command-line rename and copy forms (M3.8), restoring from the Recycle Bin, reading properties on demand (P5).
 
 
 ### 3.4 Memory budget and the WebView2 caveat

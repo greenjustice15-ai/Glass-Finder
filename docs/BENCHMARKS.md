@@ -239,6 +239,7 @@ Each milestone that changes the engine runs `bench_report` at 2M against the bui
 |---|---|---|
 | M3.3 Search features | battery, old and new build alternately, two runs each | No regression: `rep` 4.1–4.6 ms p50 for both builds, `regex:` 19.0–21.7 ms, `audio:` 10.6 against 10.9–11.0 ms, refinement 0.9–1.0 ms, sort data 330–384 ms. To be measured again on mains power |
 | M3.4 Results view | battery, old and new build alternately, two runs each | No regression: `rep` 4.1–4.2 ms p50 old, 4.4–4.7 ms new; `regex:` 19.6–20.3 against 20.0–22.8 ms; `audio:` 10.7–10.9 against 10.7–11.1 ms; saved-order switches 0.9–1.2 ms. New rows (sorts without a saved order): `rep` 3.8–5.4 ms, all 2M entries 160–720 ms. To be measured again on mains power |
+| M3.3 to M3.5, again | started on mains power (`BatteryStatus` 1 at the end), the build before M3.3 (6f468dc) and the M3.5 build alternately, two runs each | No regression: `rep` 3.8–4.1 ms p50 old, 4.1 ms new; `regex:` 19.7–19.8 against 18.5–19.8 ms; `audio:` 9.6–10.9 against 9.6–9.7 ms; refinement 0.9 ms; saved-order switches 0.9–1.3 ms; sort data 285–346 ms. Sorts without a saved order: `rep` 4.8–5.6 ms, all 2M entries 640–740 ms |
 
 ## App (from PROGRESS.md)
 
