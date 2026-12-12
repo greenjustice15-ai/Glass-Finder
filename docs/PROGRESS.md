@@ -649,6 +649,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | M3.7a Indexing options | Done locally: drive choice by family and per drive, folder indexes, file lists and exclusions in the index plan; Volumes, Folders, File Lists and Exclude pages | 2026-12-12 | 641c37a |
 | M3.7b Monitoring and rescans | Done locally: watched folder indexes, file lists and crawled drives, rescan schedules, Rescan Now and Rescan All Now; replay replaces extra roots by id | 2026-12-12 | 8702ff5 |
 | M3.7c File lists | Done locally: Open and Close File List (Ctrl+O), the File List Editor, File > Exit (Ctrl+Q) | 2026-12-12 | f779231, 3f07f6b |
+| M3.7d Recent changes and the index journal | Done locally: recent changes, the Index Journal, Pause Updates and Update Indexes, the Index menu | 2026-12-12 | bf51797 |
 
 ### M3.1a Values and the indexed columns
 
@@ -1303,3 +1304,43 @@ Design: ARCHITECTURE 3.3 ("Decisions made in M3.7"); PARITY 2.1 to 2.6 and 6; D-
 - Double-clicking an `.efu` in Explorer and the `-filelist`, `-edit` and `-create-file-list` command line come with M3.11 and M3.8.
 - The editor draws the first 5 000 rows (the rest are counted) and adds one file at a time; it has no sorting, search or in-place editing of a row, and Add Folder has no include or exclude filters (EFU-011).
 - An opened list is read whole into memory and is not watched; reopen it to see changes.
+
+### M3.7d Recent changes, the index journal and pausing updates
+
+**Design** Recent changes and the journal are both filled from the changes the live updates apply (D-059). The follower compares the apply counts before and after each change to name it: Create, Delete, Rename, Move or Modify, for a file or a folder. The journal keeps those rows with their paths up to `journal_max_size` KB, dropping the oldest. The live index keeps a date recently changed per entry; it is remapped when the store is compacted and published with each update, so views and sorts read it next to the run history. Pause Updates keeps applying changes and saving, and only stops publishing until Update Indexes or resume.
+
+**Built**
+
+- App `journal.rs`: `Journal` (`push`, `query` with an action and a text, `to_csv`, `set_max_kb`, `clear`), `Kind::of_stats`, `action_names`.
+- Core: the follower logs each applied change when `journal` or `index_recent_changes` is on (read per batch, so the settings apply at once); `Live.recent`, remapped on compaction; `Core.recent` published with the store; `recent_for` (none for an opened file list); `journal`, `set_paused`, `update_now`, `apply_index_settings`; `IndexStatus.paused`. The publisher waits while paused, and Update Indexes counts as done only once something is published.
+- Columns: Date Recently Changed is offered and filled from the live index (`RunValues` carries it; `is_extra`).
+- Settings (4): `index_recent_changes` 1, `journal` 1, `journal_max_size` 1024, `monitor_pause` 0; the first three on Options > Indexes.
+- Commands: `set_paused`, `update_indexes`, `journal_rows`, `journal_export`, `journal_clear`, `reveal_path`.
+- UI: the Index menu (Index Journal, Pause Updates, Update Indexes, Rescan All Now, Force Rebuild, Index Options); the Index Journal dialog (`IndexJournal.tsx`) with Search, Action, Refresh, Open Path, Copy Full Path, Export and Clear; "updates paused" in the status bar.
+
+**Tests**
+
+- `journal::tests` (2): rows kept within the size, newest first, filtered by action and text, CSV; the kind of an applied change.
+- `core::tests::live_changes_fill_the_journal_and_recent_changes_and_can_pause`: a created file is logged and gets a recent change; while paused a rename is applied and logged but not published until Update Indexes; a delete is logged with the old path; with the journal off nothing more is logged.
+- UI: `indexjournal.test.ts`.
+
+**Results** All checks pass (372 tests). The engine did not change, so there is no benchmark. The test found that Update Indexes could be used up by a publisher round that skipped publishing because the user was typing; the request now stays until something is published.
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo test --workspace` | Exit 0, 372 tests |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npx tsc --noEmit`, `npx vitest run`, `npx vite build` (in `ui`) | Exit 0; 36 tests in 13 files; 331 kB of JavaScript |
+
+**Limits**
+
+- Not tried in the running app: the Index menu, the journal dialog and pausing were checked by the build and the tests above only.
+- Recent changes and the journal are in memory only: a restart starts them empty, and "Load recent changes from USN journal" (IDX-008) is not built.
+- Only the journal followers feed them; rereads of folder indexes, file lists and crawled drives (M3.7b) do not.
+- `rc:` and `date-recently-changed:` searches are not built (FN-005); the column shows and sorts.
+- The journal's Source Date Changed column, its log file (`journal_log`) and the size advice dialogs come later. Property indexing is deferred to P5 (PARITY 2.7).
