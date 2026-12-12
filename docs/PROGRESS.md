@@ -647,6 +647,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | M3.5 File actions | Done locally: copy, cut and paste of files, Recycle Bin and permanent delete, rename in place, Advanced Rename, Copy To, Move To, Properties, the Explorer context menu, drag out, undo, export in eight formats, open commands | 2026-12-12 | 01f81b0 |
 | M3.6 Options | Done locally: the Options dialog with twelve pages from one list, checks on both sides, Restore Defaults, Advanced, export and import; search, view, theme, scale, tray, hotkey and Home settings applied | 2026-12-12 | fb0bbd1 |
 | M3.7a Indexing options | Done locally: drive choice by family and per drive, folder indexes, file lists and exclusions in the index plan; Volumes, Folders, File Lists and Exclude pages | 2026-12-12 | 641c37a |
+| M3.7b Monitoring and rescans | Done locally: watched folder indexes, file lists and crawled drives, rescan schedules, Rescan Now and Rescan All Now; replay replaces extra roots by id | 2026-12-12 | 8702ff5 |
 
 ### M3.1a Values and the indexed columns
 
@@ -1216,3 +1217,49 @@ Design: ARCHITECTURE 3.3 ("Decisions made in M3.7"); PARITY 2.1 to 2.6 and 6; D-
 - Crawled roots (other drives, folder indexes, file lists) are read at each run and not followed yet: a change shows after the next run (M3.7b adds monitoring and schedules).
 - A changed index setting reads everything again, the served volumes included (a quick reindex, IDX-051, comes later); exclusions that changed while Glass Finder was closed apply to a replayed volume only after a Rebuild.
 - Fixed FAT and exFAT drives are no longer indexed by default (Everything's default, D-056); turn on `auto_include_fixed_fat_volumes` or tick the drive.
+
+### M3.7b Monitoring, rescans and schedules
+
+**Design** Each source besides the served volumes (a folder index, a file list, a drive Glass Finder crawls itself) keeps the ids of its roots in the live index, so it can be read again on its own (D-057). A watcher (`ReadDirectoryChangesW`, overlapped, 64 KB) marks a source when something in its folder changes, or for a file list when the list's own file does; a full buffer always counts as a change. One rescan thread per live index reads a marked source after a second of quiet and at least four times its last read's duration, a scheduled source when its time comes, and any source on Rescan Now. The read runs outside the lock; then the source's old roots are deleted and the new ones grafted under the lock, and the publisher sends the delta as for journal changes. A crawled index with watched or scheduled sources becomes a live index with no volumes followed. On replay, every root that is not a served volume's is dropped by id and the sources are read again, which fixes a file list root named like a volume being kept and doubled.
+
+**Built**
+
+- `gf_winapp::watch`: `watch(folder, subtree, buffer, stop, on_change)` on its own thread, `Change::{Path, Overflow}`, `parse_notifications`; `gf_winapp::utc_offset_seconds`.
+- `gf_engine::index::exclude::graft` returns the new roots (`Grafted`).
+- App `sources.rs`: `Source`, `SourceKey`, `Schedule` (never, daily at a time, every N minutes or hours; `due` with the local offset), `sources_for`, `read_all`, `read_lists`, `read_one`, `replace`, `claim`, `remap`, `prepare`.
+- Core: `Live` holds the sources, the watchers' stop flags and `watching`; `spawn_watchers`, `spawn_rescanner`, `watch_crawled`, `rescan(name)`; the publisher stays while sources are watched and remaps their roots on compaction.
+- Settings (11 defaults): `folder_monitor_changes`, `folder_update_types`, `folder_update_ats`, `folder_update_intervals`, `folder_update_interval_types`, `ntfs_volume_monitors`, `refs_volume_monitors`, `fat_volume_monitors` (empty: on, daily at 03:00), `filelist_monitor_changes` (1); all trigger a reindex when changed.
+- Commands: `rescan(name)` (Rescan Now; indexes again when no live source matches), `drive_choice` takes `monitor`.
+- UI: Options > Folders rows with Subfolders, Monitor changes, the schedule (never, daily at, every N minutes or hours) and Rescan Now; a Monitor column in the drive table; Rescan All Now on the Indexes and File Lists pages.
+
+**Tests**
+
+- `sources::tests` (2): schedules parse and fall due (daily with a UTC offset, missed days, intervals); a change waits for quiet and four times the last read, and a list watches only its own file.
+- `core::tests` (2 new, 1 extended): a monitored folder index and file list follow file changes in a crawled index (an excluded new file stays out); Rescan Now reads a scheduled, unwatched folder again, by name and all; replay drops a file list's root named like the served volume and reads it once.
+- `indexing::tests`: monitor flags per drive, kept parallel to the paths; folder monitoring and schedules from the settings.
+- `watch::tests` (2): a notification chain; changes in a real folder.
+- UI: `indexlists.test.ts` (folder rows with monitoring and schedules).
+
+**Results** All checks pass (366 tests). The engine change (`graft` returns the new roots) is off the search path; at 2M the M3.7a build and this one match within run-to-run noise (on battery, alternating). Two flaws found while testing were fixed: a watcher was armed only after its thread started, so a change right after the run reported ready could be missed (`watch` now returns once the first request is issued, and the crawl arms its watchers before reporting ready); and two older replay tests checked the follower's start before its thread had asked the source, which failed under load (they now wait for it).
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo test --release -p gf-engine --test oracle` | 3 passed |
+| `cargo test --workspace` | Exit 0, 366 tests |
+| `cargo test -p glass-finder --lib`, five times in a row | 47 passed each time (after the two fixes in Results) |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npx tsc --noEmit`, `npx vitest run`, `npx vite build` (in `ui`) | Exit 0; 34 tests in 11 files; 323 kB of JavaScript |
+| `bench_report -- 2000000`, the M3.7a build and this one alternately, twice | `rep` p50 4.1 / 4.2 ms (M3.7a) against 4.1 / 4.1 ms; `regex:` 21.6 / 21.7 against 21.6 / 21.1 ms; `audio:` 9.7 ms in all; refinement 0.9 ms in all; Extension then size 638.9 / 652.8 against 644.7 / 662.4 ms. On battery |
+
+**Limits**
+
+- Not tried with this machine's real folders and drives: watchers, schedules and Rescan Now were checked by the tests above only.
+- A reread replaces the whole source (a folder index crawled again, a list read again); Everything's fast rescan of changed folders only (IDX-025) comes later. A busy folder is read at most every four times its read duration.
+- Drives crawled without the service (FAT, ReFS, network, NTFS when the service is not there) are watched only when not NTFS; they have no schedule yet, and Rescan Now on a served NTFS drive indexes everything again.
+- The buffer size and rescan-on-full-buffer options, include-only per volume and a Rescan entry in the Index menu come later.
+- In a crawled index the rereads are saved with the index (every few minutes and on exit) like journal changes; the drives themselves are read again at each start.
