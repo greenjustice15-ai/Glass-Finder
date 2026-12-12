@@ -1139,7 +1139,7 @@ Design: ARCHITECTURE 3.3 ("Decisions made in M3.6"); PARITY section 6; D-055 (op
 
 **Built**
 
-- App, `options.rs`: the twelve pages (General, UI, Home, Search, Results, View, Context Menu, Fonts and Colors, Keyboard, History, Indexes, Advanced) and 74 settings with their kinds, ranges and choices; settings Glass Finder does not act on yet are greyed with the milestone that will; checks, export, import, Restore Defaults per page. 51 new defaults in `settings.rs`.
+- App, `options.rs`: the twelve pages (General, UI, Home, Search, Results, View, Context Menu, Fonts and Colors, Keyboard, History, Indexes, Advanced) and 74 settings with their kinds, ranges and choices; settings Glass Finder does not act on yet are greyed with the milestone that will; checks, export, import, Restore Defaults per page. 50 new defaults in `settings.rs`.
 - Search page: `options::syntax` gives every search the wildcard, literal operator and precedence settings; forward slashes become backslashes outside regex searches; search as you type (off: Enter searches) and the search delay; select the search on the first click; focus the search when the window is activated.
 - Home page: match options, search text, sort and columns from the defaults or the last values (the match options are kept under Everything's `match_*` keys).
 - UI and View pages: run in background (off: closing exits), tray icon, single or double click on the tray, the toggle and show window hotkeys from the settings, the UI scale (WebView zoom); alternate rows, the row under the mouse, the selected item in the status bar.
