@@ -33,6 +33,7 @@ import {
   type SizeStandard,
   valueColumns,
 } from "./columns";
+import { applyAppearance } from "./appearance";
 import { NavHistory } from "./nav";
 import * as Sel from "./selection";
 import { RowCache } from "./rowCache";
@@ -78,6 +79,7 @@ export type Dialog =
   | { kind: "advancedSearch" }
   | { kind: "setRunCount"; row: number; count: number }
   | { kind: "historyOptions" }
+  | { kind: "options"; page?: string }
   | { kind: "addColumns" }
   | { kind: "keyboard" }
   | { kind: "rename" }
@@ -102,6 +104,8 @@ export interface UiState {
   display: DisplaySettings;
   /** Changed keyboard shortcuts (keymap.ts). */
   keymap: Overrides;
+  /** The UI scale (1 = 100%; OPTS-002). */
+  zoom: number;
   /** Bumped when a new view should start at the top. */
   scrollReset: number;
   /** Bumped when the selection should be scrolled into view. */
@@ -167,6 +171,7 @@ export const useUi = create<UiState>(() => ({
   columnInfo: [],
   display: DEFAULT_DISPLAY,
   keymap: {},
+  zoom: 1,
   scrollReset: 0,
   reveal: 0,
   rowsVersion: 0,
@@ -265,10 +270,56 @@ async function runSearch(typed: boolean): Promise<SearchReply | null> {
   }
 }
 
+let delayTimer: number | undefined;
+let textTimer: number | undefined;
+
+/// The keys under which the last match options are kept for "Use last
+/// value" on the Home page (OPTS-003; Everything's names).
+export const LAST_KEYS: Record<OptionKey, string> = {
+  matchCase: "match_case",
+  matchWholeWord: "match_whole_word",
+  matchPath: "match_path",
+  matchDiacritics: "match_diacritics",
+  matchPrefix: "match_prefix",
+  matchSuffix: "match_suffix",
+  ignorePunctuation: "ignore_punctuation",
+  ignoreWhitespace: "ignore_whitespace",
+  regex: "regex",
+};
+
+/** What a new window starts with for a match option: `home_*` 1 = on,
+ * 0 = off, 2 = the last value (OPTS-003). */
+export function homeFlag(settings: Record<string, string>, key: OptionKey): boolean | null {
+  const home = settings[`home_${LAST_KEYS[key]}`] ?? "2";
+  if (home === "1") return true;
+  if (home === "0") return false;
+  const last = settings[LAST_KEYS[key]];
+  return last === undefined ? null : last === "1";
+}
+
 function setRequest(patch: Partial<SearchRequest>, typed = false): void {
   useUi.setState((s) => ({ request: { ...s.request, ...patch } }));
-  void runSearch(typed);
   noteNav(!typed);
+  window.clearTimeout(delayTimer);
+  const settings = useUi.getState().settings;
+  if (patch.text !== undefined && settings["home_search"] === "1") {
+    // The last search text, for the Home page's "Use last value".
+    window.clearTimeout(textTimer);
+    const text = patch.text;
+    textTimer = window.setTimeout(() => void api.setSettings([["search", text]]).catch(() => {}), 1000);
+  }
+  // Search as you type and the search delay (OPTS-004); Enter searches
+  // when typing does not.
+  if (typed && settings["search_as_you_type"] === "0") return;
+  const delay = typed ? Number(settings["search_delay"] ?? 0) : 0;
+  if (delay > 0) delayTimer = window.setTimeout(() => void runSearch(typed), delay);
+  else void runSearch(typed);
+}
+
+/** Runs the typed search now (Enter with `search_as_you_type` off). */
+export function searchNow(): void {
+  window.clearTimeout(delayTimer);
+  void runSearch(true);
 }
 
 export const OPTION_LABELS: Record<OptionKey, string> = {
@@ -341,7 +392,10 @@ export const actions = {
     else if (useUi.getState().suggestions) useUi.setState({ suggestions: null });
   },
   toggleOption(key: OptionKey): void {
-    setRequest({ [key]: !useUi.getState().request[key] });
+    const on = !useUi.getState().request[key];
+    setRequest({ [key]: on });
+    // Kept for "Use last value" (OPTS-003).
+    void api.setSettings([[LAST_KEYS[key], on ? "1" : "0"]]).catch(() => {});
   },
   setFilter(filter: string): void {
     const f = useUi.getState().lists.filters.find((x) => x.name === filter);
@@ -597,15 +651,30 @@ export const actions = {
   /** The Explorer context menu with Glass Finder's items on top (ACT-012,
    * ACT-013); Glass Finder's own menu when the shell's cannot be shown. */
   async shellMenu(row: number, at: [number, number] | null, extended: boolean): Promise<void> {
-    const { viewId } = useUi.getState();
-    const own: [string, () => void][] = [
-      ["Open Path", () => void actions.open(row, true)],
-      ["Copy Full Path", () => void actions.copyPath(row)],
-      ["Copy Name", () => void actions.copyName(row)],
-      ["Set Run Count...", () => actions.openDialog({ kind: "setRunCount", row, count: rowCache.get(row)?.runCount ?? 0 })],
-    ];
+    const { viewId, settings, zoom } = useUi.getState();
+    // Each item: shown (1), shown with Shift (2) or hidden (0) (OPTS-007).
+    const shown = (key: string) => {
+      const v = settings[key] ?? "1";
+      return v === "1" || (v === "2" && extended);
+    };
+    const own: [string, () => void][] = (
+      [
+        ["context_menu_open_path", "Open Path", () => void actions.open(row, true)],
+        ["context_menu_copy_full_path", "Copy Full Path", () => void actions.copyPath(row)],
+        ["context_menu_copy_name", "Copy Name", () => void actions.copyName(row)],
+        [
+          "context_menu_set_run_count",
+          "Set Run Count...",
+          () => actions.openDialog({ kind: "setRunCount", row, count: rowCache.get(row)?.runCount ?? 0 }),
+        ],
+      ] as [string, string, () => void][]
+    )
+      .filter(([k]) => shown(k))
+      .map(([, l, f]) => [l, f]);
     try {
-      const choice = await api.shellMenu(viewId, actions.ranges(), at, extended, own.map(([l]) => l));
+      // Page pixels to window pixels with the UI scale.
+      const scaled: [number, number] | null = at ? [at[0] * zoom, at[1] * zoom] : null;
+      const choice = await api.shellMenu(viewId, actions.ranges(), scaled, extended, own.map(([l]) => l));
       if (choice === "rename") actions.startRename();
       else if (choice.startsWith("item:")) own[Number(choice.slice(5))]?.[1]();
     } catch {
@@ -701,11 +770,22 @@ export const actions = {
     const columnInfo = await api.getColumns().catch(() => [] as ColumnInfo[]);
     const one = (k: string) => s[k] ?? "";
     const known = (n: string) => n === "" || columnInfo.length === 0 || columnInfo.some((c) => c.name === n);
+    // The Home page (OPTS-003): match options, search text, sort, columns.
+    const flags: Partial<SearchRequest> = {};
+    for (const k of OPTION_KEYS) {
+      const v = homeFlag(s, k);
+      if (v !== null) flags[k] = v;
+    }
+    const lastSort = s["home_sort"] !== "0";
     useUi.setState((x) => ({
       columnInfo,
-      columns: parseColumns(s["columns"]).filter((c) => known(c.name)),
-      request: {
+      columns: s["home_columns"] === "0" ? parseColumns(undefined) : parseColumns(s["columns"]).filter((c) => known(c.name)),
+      request: !lastSort
+        ? { ...x.request, ...flags, text: s["home_search"] === "1" ? (s["search"] ?? "") : x.request.text }
+        : {
         ...x.request,
+        ...flags,
+        text: s["home_search"] === "1" ? (s["search"] ?? "") : x.request.text,
         sort: one("sort") !== "" && known(one("sort")) ? one("sort") : x.request.sort,
         descending: s["sort_ascending"] === undefined ? x.request.descending : s["sort_ascending"] === "0",
         secondarySort: known(one("secondary_sort")) ? one("secondary_sort") : "",
@@ -724,6 +804,7 @@ export const actions = {
         lists,
         settings: s,
         keymap: parseOverrides(s["keyboard_shortcuts"]),
+        zoom: applyAppearance(s),
         display: {
           sizeFormat: (["auto", "bytes", "kb", "mb"] as SizeFormat[])[Number(s["size_format"] ?? 2)] ?? "kb",
           sizeStandard: (["jedec", "iec", "metric"] as SizeStandard[])[Number(s["size_standard"] ?? 0)] ?? "jedec",

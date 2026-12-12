@@ -40,9 +40,9 @@ use windows::Win32::UI::Shell::{
     SHParseDisplayName, SIGDN_FILESYSPATH, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DestroyMenu, GetCursorPos, InsertMenuW, MF_BYPOSITION, MF_SEPARATOR,
-    MF_STRING, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_DRAWITEM,
-    WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
+    CreatePopupMenu, DeleteMenu, DestroyMenu, GetCursorPos, GetMenuItemCount, GetMenuItemID,
+    InsertMenuW, MF_BYPOSITION, MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
 };
 use windows::core::{BOOL, HRESULT, Interface, PCSTR, PCWSTR, PWSTR, implement};
 
@@ -422,6 +422,7 @@ pub fn context_menu(
     at: Option<(i32, i32)>,
     extended: bool,
     own: &[String],
+    remove_verbs: &[String],
 ) -> Result<MenuChoice, String> {
     let hwnd = HWND(hwnd as *mut c_void);
     let pidls = Pidls::of(paths)?;
@@ -439,6 +440,33 @@ pub fn context_menu(
         if hr.is_err() {
             let _ = DestroyMenu(hmenu);
             return Err(hr.message());
+        }
+        // Verbs the settings remove (`context_menu_remove_verbs`).
+        if !remove_verbs.is_empty() {
+            let count = GetMenuItemCount(Some(hmenu));
+            for pos in (0..count.max(0)).rev() {
+                let id = GetMenuItemID(hmenu, pos);
+                if id == u32::MAX || id == 0 {
+                    continue;
+                }
+                let mut buf = [0u16; 128];
+                if menu
+                    .GetCommandString(
+                        (id - 1) as usize,
+                        GCS_VERBW,
+                        None,
+                        windows::core::PSTR(buf.as_mut_ptr().cast()),
+                        buf.len() as u32,
+                    )
+                    .is_ok()
+                {
+                    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                    let verb = String::from_utf16_lossy(&buf[..n]);
+                    if remove_verbs.iter().any(|v| v.eq_ignore_ascii_case(&verb)) {
+                        let _ = DeleteMenu(hmenu, pos as u32, MF_BYPOSITION);
+                    }
+                }
+            }
         }
         // Glass Finder's own items first (ACT-013), then a separator.
         for (i, label) in own.iter().enumerate() {
@@ -592,6 +620,35 @@ pub fn pick_folder(hwnd: isize, title: &str) -> Option<String> {
         dialog
             .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
             .ok()?;
+        let t = wide(title);
+        let _ = dialog.SetTitle(PCWSTR(t.as_ptr()));
+        dialog.Show(Some(HWND(hwnd as *mut c_void))).ok()?;
+        let item = dialog.GetResult().ok()?;
+        take_string(item.GetDisplayName(SIGDN_FILESYSPATH).ok()?)
+    }
+}
+
+/// The Open dialog with `types` (description, extension); `None` when
+/// cancelled.
+pub fn open_file(hwnd: isize, title: &str, types: &[(&str, &str)]) -> Option<String> {
+    let names: Vec<(Vec<u16>, Vec<u16>)> = types
+        .iter()
+        .map(|(d, e)| (wide(&format!("{d} (*.{e})")), wide(&format!("*.{e}"))))
+        .collect();
+    let specs: Vec<COMDLG_FILTERSPEC> = names
+        .iter()
+        .map(|(d, e)| COMDLG_FILTERSPEC {
+            pszName: PCWSTR(d.as_ptr()),
+            pszSpec: PCWSTR(e.as_ptr()),
+        })
+        .collect();
+    // SAFETY: COM calls on the UI thread; the strings outlive the dialog.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let options = dialog.GetOptions().ok()?;
+        dialog.SetOptions(options | FOS_FORCEFILESYSTEM).ok()?;
+        dialog.SetFileTypes(&specs).ok()?;
         let t = wide(title);
         let _ = dialog.SetTitle(PCWSTR(t.as_ptr()));
         dialog.Show(Some(HWND(hwnd as *mut c_void))).ok()?;

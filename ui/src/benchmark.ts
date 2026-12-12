@@ -4,7 +4,7 @@
 // scrolls its own list. Nothing is sent to other programs.
 
 import { api, type SearchReply } from "./api";
-import { ROW_HEIGHT } from "./components/ResultsList";
+import { rowHeight } from "./appearance";
 import { actions, rowCache, useUi } from "./store";
 import { visibleRange } from "./virtual";
 
@@ -118,7 +118,7 @@ async function scroll(frames: number, position: (i: number, el: HTMLElement) => 
     const t = await nextFrame();
     deltas.push(t - last);
     last = t;
-    const r = visibleRange(el.scrollTop, count, ROW_HEIGHT, el.clientHeight);
+    const r = visibleRange(el.scrollTop, count, rowHeight(), el.clientHeight);
     if (!rowCache.has(r.first, r.last)) placeholders++;
   }
   return {
@@ -151,7 +151,7 @@ export async function runBenchmark(): Promise<void> {
   await sleep(500);
   const rows = useUi.getState().count;
   // A steady fast scroll: 20 rows per frame.
-  const steady = await scroll(300, (i) => (i + 1) * ROW_HEIGHT * 20);
+  const steady = await scroll(300, (i) => (i + 1) * rowHeight() * 20);
   // Jumps to far-apart positions every frame (scroll-bar drags).
   const jumps = await scroll(120, (i, el) => ((i * 7919) % 120) / 120 * (el.scrollHeight - el.clientHeight));
 

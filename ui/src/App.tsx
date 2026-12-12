@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { api, events } from "./api";
 import { ContextMenu } from "./components/ContextMenu";
-import { ResultsList, ROW_HEIGHT } from "./components/ResultsList";
+import { ResultsList } from "./components/ResultsList";
+import { rowHeight } from "./appearance";
 import { Dialogs } from "./components/Dialogs";
 import { MenuBar } from "./components/MenuBar";
 import { SearchBar } from "./components/SearchBar";
@@ -57,6 +58,8 @@ function runCommand(id: string, input: HTMLInputElement | null): void {
       return void actions.copyPath(actions.target());
     case "list.openPath":
       return void actions.openSelection(true);
+    case "tools.options":
+      return actions.openDialog({ kind: "options" });
     case "tools.keyboard":
       return actions.openDialog({ kind: "keyboard" });
     case "list.copyFiles":
@@ -138,7 +141,7 @@ function onKeyDown(e: KeyboardEvent, input: HTMLInputElement | null): void {
   if (s.dialog || s.renaming !== null) return;
   if (commandKeys(e, input)) return;
   const ctrl = e.ctrlKey || e.metaKey;
-  const page = pageRows(ROW_HEIGHT, Math.max(ROW_HEIGHT, window.innerHeight - 90));
+  const page = pageRows(rowHeight(), Math.max(rowHeight(), window.innerHeight - 90));
   const inList = document.activeElement !== input;
   // Shift extends, Ctrl moves the focus only, Ctrl+Shift extends and keeps
   // (KEY-015); in the search box the arrows always select one row.
@@ -196,6 +199,23 @@ function onKeyDown(e: KeyboardEvent, input: HTMLInputElement | null): void {
 export function App() {
   const input = useRef<HTMLInputElement>(null);
   const message = useUi((s) => s.message);
+  const zoom = useUi((s) => s.zoom);
+
+  // The UI scale (OPTS-002).
+  useEffect(() => {
+    void api.setZoom(zoom).catch(() => {});
+  }, [zoom]);
+
+  // Focus the search box when the window is activated (OPTS-004).
+  useEffect(() => {
+    const onFocus = () => {
+      if (useUi.getState().settings["focus_search_on_activate"] !== "1" || useUi.getState().dialog) return;
+      input.current?.focus();
+      input.current?.select();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
 
   useEffect(() => {
     const unlisten = [

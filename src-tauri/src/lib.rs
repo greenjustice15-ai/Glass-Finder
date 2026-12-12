@@ -18,6 +18,7 @@ pub mod cli;
 pub mod columns;
 pub mod core;
 pub mod fileops;
+pub mod options;
 pub mod settings;
 pub mod userapi;
 pub mod userdata;

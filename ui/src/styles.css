@@ -1,5 +1,18 @@
 @import "tailwindcss";
 
+/* The theme follows the Options (M3.6): `.dark` on the root, set from the
+   `theme` setting or the system. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --gf-accent: #2563eb;
+  --gf-row-font: 13px;
+}
+
+:root.dark {
+  --gf-accent: #3b82f6;
+}
+
 html,
 body,
 #root {

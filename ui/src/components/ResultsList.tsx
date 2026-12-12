@@ -15,7 +15,7 @@ import * as Sel from "../selection";
 import { actions, pendingLatency, rowCache, useUi } from "../store";
 import { scrollToShow, visibleRange } from "../virtual";
 
-export const ROW_HEIGHT = 22;
+import { rowHeight } from "../appearance";
 
 /** The grid template of the shown columns; the last one takes the rest. */
 function template(columns: ColumnLayout[]): string {
@@ -233,17 +233,22 @@ function ResultRow({
   const display = useUi((s) => s.display);
   const values = valueColumns(columns);
   const renaming = useUi((s) => s.renaming === index);
+  const mouseover = useUi((s) => s.settings["show_mouseover"] !== "0");
+  const alternate = useUi((s) => s.settings["alternate_row_color"] === "1");
+  const look = { mouseover, alternate };
   return (
     <div
       role="row"
       aria-rowindex={index + 1}
       aria-selected={selected}
-      className={`absolute left-0 right-0 grid cursor-default items-center text-[13px] ${
+      className={`absolute left-0 right-0 grid cursor-default items-center text-(length:--gf-row-font) ${
         selected
-          ? "bg-blue-600 text-white dark:bg-blue-500"
-          : "text-neutral-900 hover:bg-blue-50 dark:text-neutral-100 dark:hover:bg-neutral-800"
+          ? "bg-(--gf-accent) text-white"
+          : `text-neutral-900 dark:text-neutral-100 ${look.mouseover ? "hover:bg-blue-50 dark:hover:bg-neutral-800" : ""} ${
+              look.alternate && index % 2 === 1 ? "bg-neutral-100/70 dark:bg-neutral-800/50" : ""
+            }`
       } ${focused ? "outline outline-1 -outline-offset-1 outline-blue-400" : ""}`}
-      style={{ top, height: ROW_HEIGHT, gridTemplateColumns: template(columns), minWidth: totalWidth(columns) }}
+      style={{ top, height: rowHeight(), gridTemplateColumns: template(columns), minWidth: totalWidth(columns) }}
       onMouseDown={(e) => {
         if (renaming) return;
         if (e.button === 0) {
@@ -261,10 +266,18 @@ function ResultRow({
           actions.select(index, false);
         }
       }}
+      onClick={(e) => {
+        // Single-click open (OPTS-005, `single_click_open`).
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || renaming) return;
+        if (useUi.getState().settings["single_click_open"] === "1") void actions.openSelection(false);
+      }}
       onDoubleClick={(e) => {
-        // Double-click in the path column opens the path (ACT-002).
+        // Double-click in the path column opens the path (ACT-002,
+        // `double_click_path2`).
+        if (useUi.getState().settings["single_click_open"] === "1") return;
         const cell = (e.target as HTMLElement).closest("[data-column]");
-        void actions.open(index, cell?.getAttribute("data-column") === "path");
+        const inPath = cell?.getAttribute("data-column") === "path" && useUi.getState().settings["double_click_path2"] !== "0";
+        void actions.open(index, inPath);
       }}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -381,7 +394,10 @@ function HeaderMenu({ x, y, column, close }: { x: number; y: number; column: str
 /** The results: a fixed-row-height virtualized list (ARCHITECTURE 9). */
 export function ResultsList() {
   const viewId = useUi((s) => s.viewId);
-  const count = useUi((s) => s.count);
+  // Hide results when the search is empty (OPTS-005).
+  const count = useUi((s) =>
+    s.settings["hide_empty_search_results"] === "1" && s.request.text.trim() === "" && s.request.filter === "" ? 0 : s.count,
+  );
   const selected = useUi((s) => s.selected);
   const selection = useUi((s) => s.selection);
   const scrollReset = useUi((s) => s.scrollReset);
@@ -426,13 +442,13 @@ export function ResultsList() {
     if (focusList > 0) scroller.current?.focus();
   }, [focusList]);
 
-  const range = visibleRange(scrollTop, count, ROW_HEIGHT, viewport);
+  const range = visibleRange(scrollTop, count, rowHeight(), viewport);
 
   // Keep the focused row in view when it moves by keyboard.
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || selected < 0) return;
-    const top = scrollToShow(selected, el.scrollTop, count, ROW_HEIGHT, viewport);
+    const top = scrollToShow(selected, el.scrollTop, count, rowHeight(), viewport);
     if (top !== null) {
       el.scrollTop = top;
       setScrollTop(top);
@@ -460,7 +476,7 @@ export function ResultsList() {
         key={i}
         index={i}
         row={rowCache.get(i)}
-        top={range.offset + (i - range.first) * ROW_HEIGHT}
+        top={range.offset + (i - range.first) * rowHeight()}
         selected={Sel.contains(selection, i)}
         focused={i === selected && Sel.count(selection) > 1}
       />,

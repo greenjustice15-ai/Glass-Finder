@@ -589,12 +589,14 @@ impl Core {
         let spec = request.sort_spec();
         let start = Instant::now();
         let mut highlighter = None;
-        let options = request.options();
+        // The syntax options of the Search page (OPTS-004).
+        let options = crate::options::syntax(request.options(), &lock(&self.user).settings);
         // Macros of the user's lists (FLT-002, BM-003), the active filter
         // (FLT-006) and the highlighting settings (HL-001, HL-002).
         let (text, filter, highlight, filename_only) = {
             let user = lock(&self.user);
-            let text = user.macro_table().expand(&request.text).into_owned();
+            let typed = crate::options::typed_text(&request.text, &options, &user.settings);
+            let text = user.macro_table().expand(&typed).into_owned();
             let filter = user
                 .filters
                 .find(&request.filter)

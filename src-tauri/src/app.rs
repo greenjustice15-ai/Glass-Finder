@@ -35,13 +35,15 @@ struct AppState {
     benchmark: Option<Benchmark>,
     shown_once: AtomicBool,
     hotkey_registered: AtomicBool,
+    /// The Show window hotkey, if set (the other one toggles).
+    show_hotkey: std::sync::Mutex<Option<tauri_plugin_global_shortcut::Shortcut>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AppInfo {
     version: &'static str,
-    hotkey: &'static str,
+    hotkey: String,
     hotkey_registered: bool,
     /// The window runs the built-in benchmark (`--benchmark=<file>`).
     benchmark: bool,
@@ -389,6 +391,15 @@ async fn shell_menu(
     extended: bool,
     own: Vec<String>,
 ) -> Result<String, String> {
+    let remove: Vec<String> = state
+        .core
+        .user()
+        .settings
+        .get("context_menu_remove_verbs")
+        .split(';')
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .collect();
     let paths = only_paths(selected(&state, view_id, &ranges)?);
     let point = match (at, app.get_webview_window(MAIN)) {
         (Some((x, y)), Some(w)) => {
@@ -399,7 +410,7 @@ async fn shell_menu(
         _ => None,
     };
     let choice = on_main(&app, move |hwnd| {
-        gf_winapp::shell::context_menu(hwnd, &paths, point, extended, &own)
+        gf_winapp::shell::context_menu(hwnd, &paths, point, extended, &own, &remove)
     })??;
     Ok(match choice {
         gf_winapp::shell::MenuChoice::Own(verb) => verb,
@@ -537,6 +548,78 @@ async fn open_rows(
         }
     }
     Ok(n)
+}
+
+/// The UI scale (OPTS-002): the page's zoom, 0.75 to 2.
+#[tauri::command]
+async fn set_zoom(app: AppHandle, zoom: f64) -> Result<(), String> {
+    let window = app.get_webview_window(MAIN).ok_or("no window")?;
+    window
+        .set_zoom(zoom.clamp(0.75, 2.0))
+        .map_err(|e| e.to_string())
+}
+
+/// The Options dialog's pages and settings (M3.6).
+#[tauri::command]
+async fn get_options(state: State<'_, AppState>) -> Result<crate::options::OptionsDto, String> {
+    Ok(crate::options::describe(&state.core.user().settings))
+}
+
+/// Applies the Options dialog's changes after checking every value; nothing
+/// is set when one is not valid.
+#[tauri::command]
+async fn set_options(
+    state: State<'_, AppState>,
+    values: Vec<(String, String)>,
+) -> Result<(), String> {
+    if let Some(p) = values.iter().find_map(|(k, v)| crate::options::check(k, v)) {
+        return Err(p);
+    }
+    userapi::set_settings(&state.core, values);
+    Ok(())
+}
+
+/// Tools > Export Settings: the settings to a file chosen in Save As.
+#[tauri::command]
+async fn export_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let Some((path, _)) = on_main(&app, |hwnd| {
+        gf_winapp::shell::save_file(
+            hwnd,
+            "Export Settings",
+            "GlassFinder.ini",
+            &[("Settings", "ini")],
+        )
+    })?
+    else {
+        return Ok(None);
+    };
+    let text = crate::options::exported(&state.core.user().settings);
+    crate::settings::write_atomic(std::path::Path::new(&path), text.as_bytes())
+        .map_err(|e| format!("{path}: {e}"))?;
+    Ok(Some(path))
+}
+
+/// Tools > Import Settings: the known settings of a file chosen in Open.
+/// Returns how many changed and the values that were not valid.
+#[tauri::command]
+async fn import_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<(usize, Vec<String>)>, String> {
+    let Some(path) = on_main(&app, |hwnd| {
+        gf_winapp::shell::open_file(hwnd, "Import Settings", &[("Settings", "ini")])
+    })?
+    else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let mut user = state.core.user();
+    let result = crate::options::import(&mut user.settings, &text);
+    user.save_settings();
+    Ok(Some(result))
 }
 
 #[tauri::command]
@@ -683,7 +766,7 @@ async fn hide_window(app: AppHandle) -> Result<(), String> {
 async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
     Ok(AppInfo {
         version: env!("CARGO_PKG_VERSION"),
-        hotkey: "Ctrl+Alt+Space",
+        hotkey: state.core.user().settings.get("toggle_window_key"),
         hotkey_registered: state.hotkey_registered.load(Ordering::Relaxed),
         benchmark: state.benchmark.is_some(),
     })
@@ -788,7 +871,20 @@ fn snapshot_path() -> Option<PathBuf> {
     Some(data_dir()?.join("Default").join(snapshot::FILE_NAME))
 }
 
-fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+/// A hotkey from the settings (`Ctrl+Alt+Space`); `None` when empty or not
+/// readable.
+fn hotkey(text: &str) -> Option<tauri_plugin_global_shortcut::Shortcut> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    t.to_ascii_lowercase()
+        .replace("win+", "super+")
+        .parse()
+        .ok()
+}
+
+fn build_tray(app: &tauri::App, single_click: bool) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Show Glass Finder", true, None::<&str>)?;
     let rebuild = MenuItem::with_id(app, "rebuild", "Rebuild index", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
@@ -804,14 +900,28 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "quit" => app.exit(0),
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
+        .on_tray_icon_event(move |tray, event| {
+            // `single_click_tray` (the default here, D-055): a click toggles
+            // the window; off: a double-click shows it.
+            let left_up = matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            );
+            let double = matches!(
+                event,
+                TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                }
+            );
+            if single_click && left_up {
                 toggle_main(tray.app_handle());
+            } else if !single_click && double {
+                show_main(tray.app_handle());
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -836,9 +946,19 @@ pub fn run() {
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        toggle_main(app);
+                        let show = app
+                            .state::<AppState>()
+                            .show_hotkey
+                            .lock()
+                            .ok()
+                            .and_then(|s| *s);
+                        if show.as_ref() == Some(shortcut) {
+                            show_main(app);
+                        } else {
+                            toggle_main(app);
+                        }
                     }
                 })
                 .build(),
@@ -854,6 +974,7 @@ pub fn run() {
             benchmark: launch.benchmark,
             shown_once: AtomicBool::new(false),
             hotkey_registered: AtomicBool::new(false),
+            show_hotkey: std::sync::Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             search,
@@ -879,6 +1000,11 @@ pub fn run() {
             undo_list,
             export_results,
             open_rows,
+            set_zoom,
+            get_options,
+            set_options,
+            export_settings,
+            import_settings,
             get_lists,
             set_filters,
             set_bookmarks,
@@ -914,22 +1040,50 @@ pub fn run() {
                 builder = builder.data_directory(dir);
             }
             let window = builder.build()?;
+            let (background, tray, single_click, toggle_key, show_key) = {
+                let state = app.state::<AppState>();
+                let user = state.core.user();
+                let s = &user.settings;
+                (
+                    s.flag("run_in_background"),
+                    s.flag("show_tray_icon"),
+                    s.flag("single_click_tray"),
+                    s.get("toggle_window_key"),
+                    s.get("show_window_key"),
+                )
+            };
             let w = window.clone();
+            let handle = app.handle().clone();
             window.on_window_event(move |event| {
-                // Closing hides to the tray; Exit in the tray menu quits.
+                // Closing hides to the tray (`run_in_background`); without it,
+                // closing exits. Exit in the tray menu always quits.
                 if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = w.hide();
+                    if background {
+                        api.prevent_close();
+                        let _ = w.hide();
+                    } else {
+                        handle.exit(0);
+                    }
                 }
             });
 
-            build_tray(app)?;
+            if tray || !background {
+                build_tray(app, single_click)?;
+            }
 
-            // Another program may own the hotkey; the app still runs.
-            let registered = app.global_shortcut().register(HOTKEY).is_ok();
-            app.state::<AppState>()
-                .hotkey_registered
-                .store(registered, Ordering::Relaxed);
+            // Another program may own a hotkey; the app still runs.
+            let state = app.state::<AppState>();
+            let toggle = hotkey(&toggle_key);
+            let registered = toggle.is_some_and(|k| app.global_shortcut().register(k).is_ok());
+            state.hotkey_registered.store(registered, Ordering::Relaxed);
+            if let Some(k) = hotkey(&show_key)
+                && app.global_shortcut().register(k).is_ok()
+            {
+                *state
+                    .show_hotkey
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(k);
+            }
 
             start_indexing(app.handle(), true);
 

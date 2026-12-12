@@ -286,6 +286,11 @@ export const api = {
   advancedSearchText: (fields: AdvancedFields) => invoke<string>("advanced_search_text", { fields }),
   uiReady: () => invoke<void>("ui_ready"),
   hideWindow: () => invoke<void>("hide_window"),
+  setZoom: (zoom: number) => invoke<void>("set_zoom", { zoom }),
+  getOptions: () => invoke<OptionsDto>("get_options"),
+  setOptions: (values: [string, string][]) => invoke<void>("set_options", { values }),
+  exportSettings: () => invoke<string | null>("export_settings"),
+  importSettings: () => invoke<[number, string[]] | null>("import_settings"),
   appInfo: () => invoke<AppInfo>("app_info"),
   benchmarkDone: (report: unknown) => invoke<void>("benchmark_done", { report }),
 };
@@ -297,3 +302,30 @@ export const events = {
     listen<IndexStatus>("index_status", (e) => f(e.payload)),
   onFocusSearch: (f: () => void): Promise<UnlistenFn> => listen("focus_search", () => f()),
 };
+
+/** What an Options setting holds (M3.6; `options.rs`). */
+export type OptionKind =
+  | { type: "bool" }
+  | { type: "number"; min: number; max: number }
+  | { type: "text" }
+  | { type: "choice"; options: [string, string][] }
+  | { type: "hotkey" };
+
+/** One setting of the Options dialog. */
+export interface OptionDef {
+  key: string;
+  page: string;
+  label: string;
+  kind: OptionKind;
+  /** Not acted on yet: why, or the milestone that will. */
+  later: string | null;
+  /** Applied when Glass Finder starts next. */
+  restart: boolean;
+}
+
+/** The Options dialog's pages, settings and every key's value and default. */
+export interface OptionsDto {
+  pages: [string, string][];
+  options: OptionDef[];
+  values: [string, string, string][];
+}

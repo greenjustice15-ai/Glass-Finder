@@ -60,6 +60,7 @@ export const COMMANDS: Command[] = [
   { id: "file.export", label: "File > Export...", scope: "global", keys: ["Ctrl+S"] },
   { id: "view.reload", label: "Reload", scope: "global", keys: ["F5"] },
   { id: "tools.keyboard", label: "Keyboard Shortcuts...", scope: "global", keys: [] },
+  { id: "tools.options", label: "Tools > Options...", scope: "global", keys: ["Ctrl+P"] },
 ];
 
 /** Changed shortcuts, by command id. */

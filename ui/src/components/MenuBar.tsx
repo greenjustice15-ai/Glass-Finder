@@ -94,7 +94,7 @@ function useMenus(): { name: string; items: Item[] }[] {
     { label: "Show Search History...", keys: k("history.show"), run: () => actions.openDialog({ kind: "searchHistory" }) },
     { label: "Show Run History...", run: () => actions.openDialog({ kind: "runHistory" }) },
     SEP,
-    { label: "History Options...", run: () => actions.openDialog({ kind: "historyOptions" }) },
+    { label: "History Options...", run: () => actions.openDialog({ kind: "options", page: "history" }) },
   ];
   const undoLabels = useUi((s) => s.undoLabels);
   const file: Item[] = [
@@ -136,7 +136,11 @@ function useMenus(): { name: string; items: Item[] }[] {
     { label: "Columns...", run: () => actions.openDialog({ kind: "addColumns" }) },
     { label: "Size Columns to Fit", keys: k("columns.autoFit"), run: () => actions.autoFit(useUi.getState().columns.map((c) => c.name)) },
   ];
-  const tools: Item[] = [{ label: "Keyboard Shortcuts...", keys: k("tools.keyboard"), run: () => actions.openDialog({ kind: "keyboard" }) }];
+  const tools: Item[] = [
+    { label: "Keyboard Shortcuts...", keys: k("tools.keyboard"), run: () => actions.openDialog({ kind: "keyboard" }) },
+    SEP,
+    { label: "Options...", keys: k("tools.options"), run: () => actions.openDialog({ kind: "options" }) },
+  ];
   return [
     { name: "File", items: file },
     { name: "Edit", items: edit },

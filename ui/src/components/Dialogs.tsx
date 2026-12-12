@@ -20,6 +20,7 @@ import { shortcutOf } from "../keys";
 import { bindings, COMMANDS, setKeys, usersOf } from "../keymap";
 import { actions, flagsOf, NO_FLAGS, OPTION_KEYS, OPTION_LABELS, useUi } from "../store";
 import { Button, Check, Dialog, Field, Select } from "./Dialog";
+import { Options } from "./Options";
 
 function FlagChecks({ flags, onChange }: { flags: MatchFlags; onChange: (f: MatchFlags) => void }) {
   return (
@@ -612,7 +613,7 @@ function AddColumns() {
 
 /** Tools > Keyboard Shortcuts (PARITY section 4): each command's keys,
  * changeable; a key another command uses is taken from it. */
-function KeyboardShortcuts() {
+export function KeymapEditor() {
   const keymap = useUi((s) => s.keymap);
   const [filter, setFilter] = useState("");
   const [at, setAt] = useState(COMMANDS[0]!.id);
@@ -631,7 +632,7 @@ function KeyboardShortcuts() {
     setTyped("");
   };
   return (
-    <Dialog title="Keyboard Shortcuts" width={560}>
+    <>
       <div className="flex flex-col gap-2">
         <Field label="Show commands containing" value={filter} onChange={setFilter} />
         <div className="h-64 overflow-auto rounded border border-neutral-300 bg-white dark:border-neutral-600 dark:bg-neutral-900" role="listbox">
@@ -668,6 +669,14 @@ function KeyboardShortcuts() {
           <Button onClick={() => actions.setKeymap({})}>Reset All</Button>
         </div>
       </div>
+    </>
+  );
+}
+
+function KeyboardShortcuts() {
+  return (
+    <Dialog title="Keyboard Shortcuts" width={560}>
+      <KeymapEditor />
     </Dialog>
   );
 }
@@ -884,6 +893,8 @@ export function Dialogs() {
       return <SearchHistory />;
     case "runHistory":
       return <RunHistory />;
+    case "options":
+      return dialog.page === undefined ? <Options /> : <Options page={dialog.page} />;
     case "historyOptions":
       return <HistoryOptions />;
     case "advancedSearch":

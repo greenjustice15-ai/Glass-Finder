@@ -1,5 +1,5 @@
-import { forwardRef, useState } from "react";
-import { actions, type OptionKey, useUi } from "../store";
+import { forwardRef, useRef, useState } from "react";
+import { actions, type OptionKey, searchNow, useUi } from "../store";
 
 const OPTIONS: { key: OptionKey; label: string; title: string }[] = [
   { key: "matchCase", label: "Aa", title: "Match Case (Ctrl+I)" },
@@ -62,6 +62,7 @@ export const SearchBar = forwardRef<HTMLInputElement>(function SearchBar(_props,
   const request = useUi((s) => s.request);
   const suggestions = useUi((s) => s.suggestions);
   const [active, setActive] = useState(-1);
+  const clickSelect = useRef(false);
   const pick = (s: string) => {
     setActive(-1);
     actions.takeSuggestion(s);
@@ -84,6 +85,18 @@ export const SearchBar = forwardRef<HTMLInputElement>(function SearchBar(_props,
             setActive(-1);
             actions.setText(e.target.value);
           }}
+          onMouseUp={(e) => {
+            // Select the search on mouse click (OPTS-004): the first click
+            // into the box selects all of it.
+            if (clickSelect.current && useUi.getState().settings["select_search_on_mouse_click"] !== "0") {
+              e.currentTarget.select();
+              e.preventDefault();
+            }
+            clickSelect.current = false;
+          }}
+          onMouseDown={(e) => {
+            clickSelect.current = document.activeElement !== e.currentTarget;
+          }}
           onBlur={() => actions.closeSuggestions()}
           onKeyDown={(e) => {
             const ctrl = e.ctrlKey || e.metaKey;
@@ -93,6 +106,13 @@ export const SearchBar = forwardRef<HTMLInputElement>(function SearchBar(_props,
               e.stopPropagation();
               setActive(-1);
               void actions.suggest(request.text);
+              return;
+            }
+            // Enter searches when typing does not (OPTS-004).
+            if (e.key === "Enter" && !suggestions && useUi.getState().settings["search_as_you_type"] === "0") {
+              e.preventDefault();
+              e.stopPropagation();
+              searchNow();
               return;
             }
             if (!suggestions) return;

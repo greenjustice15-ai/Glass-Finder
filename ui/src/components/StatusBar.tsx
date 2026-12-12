@@ -4,7 +4,7 @@ import { formatSizeAs } from "../columns";
 import { formatCount, formatDate, formatMegabytes, formatSeconds } from "../format";
 import * as Sel from "../selection";
 import { api } from "../api";
-import { actions, OPTION_BADGES, OPTION_KEYS, useUi } from "../store";
+import { actions, OPTION_BADGES, OPTION_KEYS, rowCache, useUi } from "../store";
 
 function IndexText() {
   const status = useUi((s) => s.status);
@@ -118,6 +118,17 @@ function Counts() {
     return () => window.clearTimeout(t);
   }, [viewId, selection, n, settings]);
   const objects = `${formatCount(count)} ${count === 1 ? "object" : "objects"}`;
+  // The selected item in the status bar (OPTS-006).
+  const focused = useUi((s) => s.selected);
+  const item = n === 1 && settings["show_selected_item_in_statusbar"] === "1" ? rowCache.get(focused) : undefined;
+  if (item) {
+    const full = item.path === "" ? item.name : `${item.path}\\${item.name}`;
+    return (
+      <span className="min-w-0 truncate font-medium" title={full}>
+        {full}
+      </span>
+    );
+  }
   if (n === 0) return <span className="shrink-0 font-medium">{objects}</span>;
   return (
     <span className="shrink-0 font-medium" title={summary ? `${formatCount(summary.files)} files, ${formatCount(summary.folders)} folders` : undefined}>
