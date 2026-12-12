@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { normalizeShortcut } from "../keys";
+import { api } from "../api";
 import { bindings } from "../keymap";
 import { actions, nav, OPTION_KEYS, OPTION_LABELS, useUi } from "../store";
 
@@ -105,6 +106,8 @@ function useMenus(): { name: string; items: Item[] }[] {
     SEP,
     { label: "Export...", keys: k("file.export"), run: () => void actions.exportResults(false) },
     { label: "Export Selection...", run: () => void actions.exportResults(true) },
+    SEP,
+    { label: "Exit", keys: k("file.exit"), run: () => void api.exitApp() },
   ];
   const edit: Item[] = [
     { label: undoLabels[0] ?? "Undo", keys: k("edit.undo"), disabled: undoLabels.length === 0, run: () => void actions.undo() },

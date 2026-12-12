@@ -301,6 +301,7 @@ export const api = {
   rescan: (name: string | null) => invoke<void>("rescan", { name }),
   openFileList: (path: string | null) => invoke<string | null>("open_file_list", { path }),
   closeFileList: () => invoke<boolean>("close_file_list"),
+  exitApp: () => invoke<void>("exit_app"),
   editorState: () => invoke<EditorState>("editor_state"),
   editorAction: (action: EditorActionName, rows: number[] = []) =>
     invoke<{ state: EditorState; message: string }>("editor_action", { action, rows }),

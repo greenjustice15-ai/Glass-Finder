@@ -677,6 +677,12 @@ async fn open_file_list(
     Ok(Some(path))
 }
 
+/// File > Exit (Ctrl+Q): quits, saving the index on the way out.
+#[tauri::command]
+fn exit_app(app: AppHandle) {
+    app.exit(0);
+}
+
 /// File > Close File List: searches run on the index again.
 #[tauri::command]
 fn close_file_list(state: State<'_, AppState>) -> bool {
@@ -1294,6 +1300,7 @@ pub fn run() {
             rescan,
             open_file_list,
             close_file_list,
+            exit_app,
             editor_state,
             editor_action,
             get_options,
