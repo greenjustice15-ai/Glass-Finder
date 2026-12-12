@@ -580,6 +580,7 @@ async fn set_options(
         .iter()
         .any(|(k, _)| crate::indexing::KEYS.contains(&k.as_str()));
     userapi::set_settings(&state.core, values);
+    state.core.apply_index_settings();
     if reindex {
         start_indexing(&app, false);
     }
@@ -675,6 +676,81 @@ async fn open_file_list(
         .await
         .map_err(|e| e.to_string())??;
     Ok(Some(path))
+}
+
+/// Index > Pause Updates (IDX-049): saved as `monitor_pause`.
+#[tauri::command]
+fn set_paused(state: State<'_, AppState>, on: bool) {
+    userapi::set_settings(
+        &state.core,
+        vec![("monitor_pause".into(), if on { "1" } else { "0" }.into())],
+    );
+    state.core.set_paused(on);
+}
+
+/// Index > Update Indexes: the changes so far, once, while paused.
+#[tauri::command]
+fn update_indexes(state: State<'_, AppState>) {
+    state.core.update_now();
+}
+
+/// What the Index Journal shows.
+#[derive(serde::Serialize)]
+struct JournalReply {
+    rows: Vec<crate::journal::Entry>,
+    total: usize,
+    actions: Vec<String>,
+}
+
+/// Index > Index Journal (IDX-048): rows with `action` (all when empty)
+/// whose path holds `text`, newest first.
+#[tauri::command]
+fn journal_rows(state: State<'_, AppState>, action: String, text: String) -> JournalReply {
+    let j = state.core.journal();
+    JournalReply {
+        rows: j.query(&action, &text, 10_000),
+        total: j.len(),
+        actions: crate::journal::action_names(),
+    }
+}
+
+/// The Index Journal's Export: the rows shown, as CSV.
+#[tauri::command]
+async fn journal_export(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: String,
+    text: String,
+) -> Result<Option<String>, String> {
+    let Some((path, _)) = on_main(&app, |hwnd| {
+        gf_winapp::shell::save_file(
+            hwnd,
+            "Export Index Journal",
+            "Index Journal",
+            &[("CSV", "csv")],
+        )
+    })?
+    else {
+        return Ok(None);
+    };
+    let csv = {
+        let j = state.core.journal();
+        j.to_csv(&j.query(&action, &text, usize::MAX))
+    };
+    std::fs::write(&path, csv).map_err(|e| format!("{path}: {e}"))?;
+    Ok(Some(path))
+}
+
+/// The Index Journal's Open Path: Explorer at the item, selected.
+#[tauri::command]
+fn reveal_path(path: String) {
+    gf_winapp::reveal_in_explorer(&path);
+}
+
+/// The Index Journal's Clear.
+#[tauri::command]
+fn journal_clear(state: State<'_, AppState>) {
+    state.core.journal().clear();
 }
 
 /// File > Exit (Ctrl+Q): quits, saving the index on the way out.
@@ -1301,6 +1377,12 @@ pub fn run() {
             open_file_list,
             close_file_list,
             exit_app,
+            set_paused,
+            update_indexes,
+            journal_rows,
+            journal_export,
+            journal_clear,
+            reveal_path,
             editor_state,
             editor_action,
             get_options,

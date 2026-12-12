@@ -539,6 +539,17 @@ pub const OPTIONS: &[OptionDef] = &[
     o("index_date_created", "indexes", "Index date created", B),
     o("index_date_accessed", "indexes", "Index date accessed", B),
     o("index_attributes", "indexes", "Index attributes", B),
+    o("index_recent_changes", "indexes", "Index recent changes", B),
+    o("journal", "indexes", "Enable the index journal", B),
+    o(
+        "journal_max_size",
+        "indexes",
+        "Index journal size (KB)",
+        Kind::Number {
+            min: 64,
+            max: 1_048_576,
+        },
+    ),
     o(
         "auto_include_fixed_volumes",
         "volumes",

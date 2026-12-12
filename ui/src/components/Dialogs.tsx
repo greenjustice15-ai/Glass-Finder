@@ -22,6 +22,7 @@ import { actions, flagsOf, NO_FLAGS, OPTION_KEYS, OPTION_LABELS, useUi } from ".
 import { Button, Check, Dialog, Field, Select } from "./Dialog";
 import { Options } from "./Options";
 import { FileListEditor } from "./FileListEditor";
+import { IndexJournal } from "./IndexJournal";
 
 function FlagChecks({ flags, onChange }: { flags: MatchFlags; onChange: (f: MatchFlags) => void }) {
   return (
@@ -910,6 +911,8 @@ export function Dialogs() {
       return <AdvancedRename />;
     case "fileListEditor":
       return <FileListEditor />;
+    case "indexJournal":
+      return <IndexJournal />;
     case "undoHistory":
       return <UndoHistory />;
   }

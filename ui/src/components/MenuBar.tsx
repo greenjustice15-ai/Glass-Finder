@@ -144,6 +144,18 @@ function useMenus(): { name: string; items: Item[] }[] {
     { label: "Columns...", run: () => actions.openDialog({ kind: "addColumns" }) },
     { label: "Size Columns to Fit", keys: k("columns.autoFit"), run: () => actions.autoFit(useUi.getState().columns.map((c) => c.name)) },
   ];
+  const paused = useUi((s) => s.status?.paused ?? false);
+  const index: Item[] = [
+    { label: "Index Journal...", run: () => actions.openDialog({ kind: "indexJournal" }) },
+    SEP,
+    { label: "Pause Updates", checked: paused, run: () => void actions.setPaused(!paused) },
+    { label: "Update Indexes", disabled: !paused, run: () => void api.updateIndexes() },
+    SEP,
+    { label: "Rescan All Now", run: () => void api.rescan(null) },
+    { label: "Force Rebuild", run: () => void api.rebuildIndex() },
+    SEP,
+    { label: "Index Options...", run: () => actions.openDialog({ kind: "options", page: "indexes" }) },
+  ];
   const tools: Item[] = [
     { label: "Keyboard Shortcuts...", keys: k("tools.keyboard"), run: () => actions.openDialog({ kind: "keyboard" }) },
     SEP,
@@ -156,6 +168,7 @@ function useMenus(): { name: string; items: Item[] }[] {
     { name: "Search", items: search },
     { name: "Bookmarks", items: bookmarks },
     { name: "History", items: history },
+    { name: "Index", items: index },
     { name: "Tools", items: tools },
   ];
 }

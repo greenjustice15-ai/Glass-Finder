@@ -84,7 +84,8 @@ export type Dialog =
   | { kind: "keyboard" }
   | { kind: "rename" }
   | { kind: "undoHistory" }
-  | { kind: "fileListEditor" };
+  | { kind: "fileListEditor" }
+  | { kind: "indexJournal" };
 
 export interface UiState {
   request: SearchRequest;
@@ -716,6 +717,11 @@ export const actions = {
     } catch (e) {
       useUi.setState({ message: String(e) });
     }
+  },
+  /** Index > Pause Updates (IDX-049). */
+  async setPaused(on: boolean): Promise<void> {
+    await api.setPaused(on);
+    actions.setStatus(await api.getStatus());
   },
   /** File > Close File List: back to the index. */
   async closeFileList(): Promise<void> {

@@ -144,6 +144,11 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("index_date_created", "0"),
     ("index_date_accessed", "0"),
     ("index_attributes", "0"),
+    // M3.7d: recent changes, the index journal and pausing (D-059).
+    ("index_recent_changes", "1"),
+    ("journal", "1"),
+    ("journal_max_size", "1024"),
+    ("monitor_pause", "0"),
 ];
 
 /// An INI file's values.

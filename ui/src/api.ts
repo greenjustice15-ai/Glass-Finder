@@ -140,6 +140,8 @@ export interface IndexStatus {
   replay: boolean;
   /** The file list searched in place of the index (EFU-008). */
   fileList: string | null;
+  /** Index > Pause Updates is on (IDX-049). */
+  paused: boolean;
 }
 
 export interface AppInfo {
@@ -302,6 +304,13 @@ export const api = {
   openFileList: (path: string | null) => invoke<string | null>("open_file_list", { path }),
   closeFileList: () => invoke<boolean>("close_file_list"),
   exitApp: () => invoke<void>("exit_app"),
+  setPaused: (on: boolean) => invoke<void>("set_paused", { on }),
+  updateIndexes: () => invoke<void>("update_indexes"),
+  journalRows: (action: string, text: string) =>
+    invoke<{ rows: JournalRow[]; total: number; actions: string[] }>("journal_rows", { action, text }),
+  journalExport: (action: string, text: string) => invoke<string | null>("journal_export", { action, text }),
+  journalClear: () => invoke<void>("journal_clear"),
+  revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   editorState: () => invoke<EditorState>("editor_state"),
   editorAction: (action: EditorActionName, rows: number[] = []) =>
     invoke<{ state: EditorState; message: string }>("editor_action", { action, rows }),
@@ -384,3 +393,12 @@ export type EditorActionName =
   | "save"
   | "save_as"
   | "export";
+
+/** A row of the Index Journal (IDX-048). */
+export interface JournalRow {
+  id: number;
+  /** FILETIME. */
+  date: number;
+  action: string;
+  path: string;
+}

@@ -43,6 +43,7 @@ use gf_engine::source::ntfs::entries::{
     ApplyStats, NtfsBuilder, RecordChange, RecordState, VolumeMap,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -161,6 +162,9 @@ struct Live {
     watching: bool,
     /// Stops the watchers when the live index goes.
     watchers: Watchers,
+    /// Date recently changed (FILETIME) of the entries the updates changed
+    /// (IDX-047).
+    recent: HashMap<EntryId, u64>,
 }
 
 /// Stop flags of the watchers of one live index; dropping it stops them.
@@ -457,6 +461,8 @@ pub struct IndexStatus {
     /// saved, without reading the volumes (`elapsed_ms` is then the time
     /// until it was followed live).
     pub replay: bool,
+    /// Updates are not published (Index > Pause Updates).
+    pub paused: bool,
     /// The file list searched in place of the index, if one is open.
     pub file_list: Option<String>,
 }
@@ -504,6 +510,14 @@ pub struct Core {
     opened: RwLock<Option<(PathBuf, Arc<Index>)>>,
     /// The File List Editor's list (EFU-010).
     editor: Mutex<crate::filelist::Editor>,
+    /// Date recently changed by entry of the published index (IDX-047).
+    recent: RwLock<Arc<HashMap<EntryId, u64>>>,
+    /// The index journal (IDX-048).
+    journal: Mutex<crate::journal::Journal>,
+    /// Updates are applied but not published (IDX-049); `update_once`
+    /// publishes once.
+    paused: AtomicBool,
+    update_once: AtomicBool,
     session: Mutex<Session>,
     epoch: SearchEpoch,
     view: RwLock<Option<Arc<View>>>,
@@ -601,7 +615,26 @@ impl Core {
     #[must_use]
     pub fn with_user_data(self, user: UserData) -> Self {
         *lock(&self.user) = user;
+        self.apply_index_settings();
         self
+    }
+
+    /// Applies `journal_max_size` and `monitor_pause` from the settings
+    /// (M3.7d).
+    pub fn apply_index_settings(&self) {
+        let (kb, paused) = {
+            let u = lock(&self.user);
+            (
+                u.settings
+                    .get("journal_max_size")
+                    .trim()
+                    .parse()
+                    .unwrap_or(1024),
+                u.settings.flag("monitor_pause"),
+            )
+        };
+        lock(&self.journal).set_max_kb(kb);
+        self.set_paused(paused);
     }
 
     /// The undo history of file actions (locked).
@@ -684,6 +717,36 @@ impl Core {
             .map(|(p, _)| p.clone())
     }
 
+    /// The date recently changed values for a view of `index`: none for an
+    /// opened file list.
+    fn recent_for(&self, index: &Arc<Index>) -> Arc<HashMap<EntryId, u64>> {
+        let opened = self.opened.read().unwrap_or_else(PoisonError::into_inner);
+        if opened.as_ref().is_some_and(|(_, i)| Arc::ptr_eq(i, index)) {
+            return Arc::default();
+        }
+        drop(opened);
+        self.recent
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The index journal (IDX-048).
+    pub fn journal(&self) -> std::sync::MutexGuard<'_, crate::journal::Journal> {
+        lock(&self.journal)
+    }
+
+    /// Index > Pause Updates (IDX-049): changes are still applied, but the
+    /// results do not change until resumed or [`Core::update_now`].
+    pub fn set_paused(&self, on: bool) {
+        self.paused.store(on, Ordering::Relaxed);
+    }
+
+    /// Index > Update Indexes: publishes the changes once while paused.
+    pub fn update_now(&self) {
+        self.update_once.store(true, Ordering::Relaxed);
+    }
+
     /// The File List Editor's list.
     pub fn editor(&self) -> std::sync::MutexGuard<'_, crate::filelist::Editor> {
         lock(&self.editor)
@@ -747,9 +810,12 @@ impl Core {
                 user.settings.flag("highlight_filename_only"),
             )
         };
-        // The run history, when a sort key reads it (run count, date run).
-        let runs = columns::uses_runs(&spec)
-            .then(|| RunValues(lock(&self.user).run_entries(&index.store)));
+        // Values the app keeps, when a sort key reads them (run count, date
+        // run, date recently changed).
+        let runs = columns::uses_runs(&spec).then(|| {
+            let recent = self.recent_for(&index);
+            RunValues(lock(&self.user).run_entries(&index.store), recent)
+        });
         let sort = |results: Option<&gf_engine::query::ResultSet>| {
             let extra: &dyn gf_engine::results::ExtraValues = match &runs {
                 Some(r) => r,
@@ -833,8 +899,10 @@ impl Core {
                     v.highlighter.as_ref(),
                 );
                 let runs = {
+                    let recent = self.recent_for(&v.index);
                     let mut user = lock(&self.user);
-                    (!user.run_history.is_empty()).then(|| RunValues(user.run_entries(store)))
+                    (!user.run_history.is_empty() || !recent.is_empty())
+                        .then(|| RunValues(user.run_entries(store), recent))
                 };
                 let props = columns::property_ids(columns);
                 let mut made = lock(&v.columns);
@@ -947,8 +1015,10 @@ impl Core {
             .flat_map(|&(a, b)| a..=b.min(n.saturating_sub(1)))
             .filter_map(|row| v.results.id_at(row as usize));
         let runs = {
+            let recent = self.recent_for(&v.index);
             let mut user = lock(&self.user);
-            (!user.run_history.is_empty()).then(|| RunValues(user.run_entries(store)))
+            (!user.run_history.is_empty() || !recent.is_empty())
+                .then(|| RunValues(user.run_entries(store), recent))
         };
         let props = columns::property_ids(columns);
         let heads: Vec<gf_engine::efu::ExportColumn> = props
@@ -1227,6 +1297,7 @@ impl Core {
             live_volumes,
             live_changes,
             replay: c.replay,
+            paused: self.paused.load(Ordering::Relaxed),
             file_list: self.opened_list().map(|p| p.to_string_lossy().into_owned()),
         }
     }
@@ -1658,6 +1729,7 @@ impl Core {
             sources,
             watching,
             watchers: Watchers::default(),
+            recent: HashMap::new(),
         });
         self.announce(&**notify);
         if watching {
@@ -1705,6 +1777,7 @@ impl Core {
             sources,
             watching: true,
             watchers: Watchers::default(),
+            recent: HashMap::new(),
         });
         self.spawn_watchers(id);
         self.spawn_rescanner(id);
@@ -1840,6 +1913,11 @@ impl Core {
                 // Items the exclusions leave out stay out (M3.7).
                 let ex = core.extras().exclusions;
                 let end = source.follow(letter, start, &mut |usn, changes| {
+                    // Recent changes and the journal (IDX-047, IDX-048), as set now.
+                    let (keep_recent, keep_journal) = {
+                        let u = lock(&core.user);
+                        (u.settings.flag("index_recent_changes"), u.settings.flag("journal"))
+                    };
                     let mut live = lock(&core.live);
                     let Some(l) = live.as_mut().filter(|l| l.id == id) else {
                         return false;
@@ -1851,7 +1929,37 @@ impl Core {
                         } else {
                             Self::filter_change(&ex, &l.store, &l.maps[volume], c)
                         };
-                        l.maps[volume].apply(&mut l.store, filtered.as_ref().unwrap_or(c), &mut stats);
+                        let applied = filtered.as_ref().unwrap_or(c);
+                        if !(keep_recent || keep_journal) {
+                            l.maps[volume].apply(&mut l.store, applied, &mut stats);
+                            continue;
+                        }
+                        let gone = match applied {
+                            RecordChange::Remove(r) if keep_journal => l.maps[volume]
+                                .entry(&l.store, r.record)
+                                .map(|e| (l.store.full_path(e), l.store.is_folder(e))),
+                            _ => None,
+                        };
+                        let before = stats;
+                        l.maps[volume].apply(&mut l.store, applied, &mut stats);
+                        let Some(kind) = crate::journal::Kind::of_stats(&before, &stats) else {
+                            continue;
+                        };
+                        let now = gf_engine::source::crawler::filetime(SystemTime::now());
+                        let entry = match applied {
+                            RecordChange::Upsert(s) => l.maps[volume].entry(&l.store, s.record),
+                            RecordChange::Remove(_) => None,
+                        };
+                        if keep_recent && let Some(e) = entry {
+                            l.recent.insert(e, now);
+                        }
+                        if keep_journal
+                            && let Some((path, folder)) = entry
+                                .map(|e| (l.store.full_path(e), l.store.is_folder(e)))
+                                .or(gone)
+                        {
+                            lock(&core.journal).push(kind, folder, path, now);
+                        }
                     }
                     l.dirty |= stats.changed();
                     add_stats(&mut l.stats, &stats);
@@ -1911,12 +2019,20 @@ impl Core {
                         last_save = Instant::now();
                     }
                     let started = Instant::now();
-                    let (store, previous, rebase, volumes) = {
+                    let (store, previous, rebase, volumes, recent) = {
                         let mut live = lock(&core.live);
                         let Some(l) = live.as_mut().filter(|l| l.id == id) else {
                             return;
                         };
+                        // Paused: changes are applied, not published (IDX-049).
+                        if core.paused.load(Ordering::Relaxed)
+                            && !core.update_once.load(Ordering::Relaxed)
+                        {
+                            continue;
+                        }
                         if !l.dirty {
+                            // Nothing to update: Update Indexes is done.
+                            core.update_once.store(false, Ordering::Relaxed);
                             if l.following == 0 && !l.watching {
                                 return;
                             }
@@ -1926,6 +2042,8 @@ impl Core {
                             continue;
                         }
                         l.dirty = false;
+                        // Update Indexes is done once this publishes.
+                        core.update_once.store(false, Ordering::Relaxed);
                         // Reclaim deleted ids once they are an eighth of all
                         // (the sort data is then built again).
                         let dead = l.store.len() - l.store.live_count();
@@ -1935,6 +2053,10 @@ impl Core {
                                 m.remap(&ids);
                             }
                             crate::sources::remap(&mut l.sources, &ids);
+                            l.recent = std::mem::take(&mut l.recent)
+                                .into_iter()
+                                .filter_map(|(e, t)| ids.get(e).map(|n| (n, t)))
+                                .collect();
                         }
                         // A delta that grew too large is merged into new
                         // sort data; the change log then starts again from
@@ -1946,7 +2068,13 @@ impl Core {
                         if rebase {
                             l.store.track_changes();
                         }
-                        (store, l.sort.clone(), rebase, l.volumes.clone())
+                        (
+                            store,
+                            l.sort.clone(),
+                            rebase,
+                            l.volumes.clone(),
+                            Arc::new(l.recent.clone()),
+                        )
                     };
                     // The changed entries as a delta on the last sort data;
                     // a build when the log cannot describe the changes.
@@ -1962,6 +2090,7 @@ impl Core {
                     if !core.is_current(id) {
                         return;
                     }
+                    *core.recent.write().unwrap_or_else(PoisonError::into_inner) = recent;
                     core.install_index(Index {
                         store,
                         sort,
@@ -2634,6 +2763,73 @@ mod tests {
         assert_eq!(core.rescan(None), 2, "the folder index and the file list");
         wait_names(&core, "old-report", &["old-report.pdf"]);
         let _ = std::fs::remove_file(&list);
+    }
+
+    #[test]
+    fn live_changes_fill_the_journal_and_recent_changes_and_can_pause() {
+        let (tx, rx) = mpsc::channel();
+        let source = Arc::new(FakeSource::new(9, Some(rx)));
+        let core = Arc::new(Core::new().with_volume_source(source));
+        core.start_indexing(vec![CrawlRoot::drive('T')], false, |_| {});
+        wait_for(&core, "following", |s| {
+            s.state == "ready" && s.live_volumes == 1
+        });
+        assert!(core.journal().is_empty());
+        tx.send(vec![RecordChange::Upsert(rec(
+            43,
+            false,
+            30,
+            "fresh.pdf",
+            1,
+        ))])
+        .unwrap();
+        wait_names(&core, "fresh", &["fresh.pdf"]);
+        let rows = core.journal().query("", "", 10);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].action, "File Create");
+        assert!(rows[0].path.ends_with(r"\fresh.pdf"), "{}", rows[0].path);
+        assert_eq!(core.recent_for(&core.index().unwrap()).len(), 1);
+        // Paused: applied (counted) but not published until Update.
+        core.set_paused(true);
+        assert!(core.status().paused);
+        tx.send(vec![RecordChange::Upsert(rec(
+            43,
+            false,
+            30,
+            "renamed.pdf",
+            1,
+        ))])
+        .unwrap();
+        wait_for(&core, "the rename", |s| s.live_changes == 2);
+        std::thread::sleep((QUIET_AFTER_TYPING + PUBLISH_EVERY) * 3);
+        assert_eq!(names(&core, "fresh"), ["fresh.pdf"], "not published");
+        assert_eq!(core.journal().query("File Rename", "", 10).len(), 1);
+        core.update_now();
+        wait_names(&core, "renamed", &["renamed.pdf"]);
+        core.set_paused(false);
+        tx.send(vec![RecordChange::Remove(
+            gf_engine::source::ntfs::FileReference {
+                record: 43,
+                sequence: 1,
+            },
+        )])
+        .unwrap();
+        wait_names(&core, "renamed", &[]);
+        let gone = core.journal().query("File Delete", "", 10);
+        assert!(gone[0].path.ends_with(r"\renamed.pdf"), "{gone:?}");
+        // Off: nothing more is logged.
+        core.user().settings.set("journal", "0");
+        tx.send(vec![RecordChange::Upsert(rec(
+            44,
+            false,
+            30,
+            "quiet.pdf",
+            1,
+        ))])
+        .unwrap();
+        wait_names(&core, "quiet", &["quiet.pdf"]);
+        assert_eq!(core.journal().len(), 3);
+        drop(tx);
     }
 
     #[test]

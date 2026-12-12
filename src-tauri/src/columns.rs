@@ -49,22 +49,40 @@ pub fn sort_spec(keys: &[(&str, bool)], mix: bool) -> SortSpec {
     spec
 }
 
-/// True when a spec reads the run history.
+/// True when a spec reads values kept outside the store (the run history,
+/// recent changes).
 pub fn uses_runs(spec: &SortSpec) -> bool {
-    spec.keys.iter().any(
-        |(k, _)| matches!(k, SortKey::Property(p) if *p == ids::RUN_COUNT || *p == ids::DATE_RUN),
-    )
+    spec.keys
+        .iter()
+        .any(|(k, _)| matches!(k, SortKey::Property(p) if is_extra(*p)))
 }
 
-/// The run history's values: the run count and date run (HIST-006).
-pub struct RunValues(pub Arc<HashMap<EntryId, RunRecord>>);
+/// A property whose values the app keeps: run count, date run (HIST-006)
+/// and date recently changed (IDX-047).
+pub fn is_extra(p: PropertyId) -> bool {
+    p == ids::RUN_COUNT || p == ids::DATE_RUN || p == ids::DATE_RECENTLY_CHANGED
+}
+
+/// Values the app keeps: the run history's run count and date run
+/// (HIST-006), and the date recently changed of the live index (IDX-047,
+/// FILETIME by entry).
+pub struct RunValues(
+    pub Arc<HashMap<EntryId, RunRecord>>,
+    pub Arc<HashMap<EntryId, u64>>,
+);
 
 impl ExtraValues for RunValues {
     fn has(&self, property: PropertyId) -> bool {
-        property == ids::RUN_COUNT || property == ids::DATE_RUN
+        is_extra(property)
     }
 
     fn value(&self, property: PropertyId, entry: EntryId) -> props::Value {
+        if property == ids::DATE_RECENTLY_CHANGED {
+            return self
+                .1
+                .get(&entry)
+                .map_or(props::Value::Unknown, |&t| props::Value::Number(t));
+        }
         match self.0.get(&entry) {
             Some(r) if property == ids::RUN_COUNT => props::Value::Number(r.count),
             Some(r) if property == ids::DATE_RUN && r.last != 0 => props::Value::Number(r.last),
@@ -121,7 +139,7 @@ impl RowColumns {
             .iter()
             .map(|&p| match runs.filter(|r| r.has(p)) {
                 Some(r) => r.value(p, entry),
-                None if p == ids::RUN_COUNT || p == ids::DATE_RUN => props::Value::Unknown,
+                None if is_extra(p) => props::Value::Unknown,
                 None => {
                     let column = self.made.entry(p).or_insert_with(|| {
                         Arc::new(
@@ -209,9 +227,7 @@ pub fn all_columns() -> Vec<ColumnInfo> {
             name: name.to_owned(),
             title: title_of(i.name),
             kind,
-            available: !matches!(props::source(p), props::Source::NotIndexed)
-                || p == ids::RUN_COUNT
-                || p == ids::DATE_RUN,
+            available: !matches!(props::source(p), props::Source::NotIndexed) || is_extra(p),
             core,
         }
     };

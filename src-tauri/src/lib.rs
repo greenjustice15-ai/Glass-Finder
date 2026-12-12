@@ -20,6 +20,7 @@ pub mod core;
 pub mod filelist;
 pub mod fileops;
 pub mod indexing;
+pub mod journal;
 pub mod options;
 pub mod settings;
 pub mod sources;

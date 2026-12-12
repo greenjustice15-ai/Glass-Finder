@@ -10,6 +10,7 @@ function IndexText() {
   const status = useUi((s) => s.status);
   if (!status) return <span>Starting…</span>;
   const roots = status.roots.join(" ");
+  const paused = status.paused ? " · updates paused" : "";
   if (status.fileList) {
     const name = status.fileList.split(/[\\/]/).pop() ?? status.fileList;
     return (
@@ -50,6 +51,7 @@ function IndexText() {
           {formatCount(status.indexed)} files and folders on {roots}, from the saved index and the journal in{" "}
           {formatSeconds(status.elapsedMs)}
           {live}
+          {paused}
         </span>
       );
     }
@@ -57,6 +59,7 @@ function IndexText() {
       <span title="Read from the NTFS master file table through the Glass Finder service">
         {formatCount(status.indexed)} files and folders on {roots}, read in {formatSeconds(status.elapsedMs)}
         {live}
+        {paused}
       </span>
     );
   }
@@ -64,6 +67,7 @@ function IndexText() {
     return (
       <span title={`${formatCount(status.errors)} folders could not be read`}>
         {formatCount(status.indexed)} files and folders on {roots}, indexed in {formatSeconds(status.elapsedMs)}
+        {paused}
       </span>
     );
   }
