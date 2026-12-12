@@ -648,6 +648,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | M3.6 Options | Done locally: the Options dialog with twelve pages from one list, checks on both sides, Restore Defaults, Advanced, export and import; search, view, theme, scale, tray, hotkey and Home settings applied | 2026-12-12 | fb0bbd1 |
 | M3.7a Indexing options | Done locally: drive choice by family and per drive, folder indexes, file lists and exclusions in the index plan; Volumes, Folders, File Lists and Exclude pages | 2026-12-12 | 641c37a |
 | M3.7b Monitoring and rescans | Done locally: watched folder indexes, file lists and crawled drives, rescan schedules, Rescan Now and Rescan All Now; replay replaces extra roots by id | 2026-12-12 | 8702ff5 |
+| M3.7c File lists | Done locally: Open and Close File List (Ctrl+O), the File List Editor, File > Exit (Ctrl+Q) | 2026-12-12 | f779231, 3f07f6b |
 
 ### M3.1a Values and the indexed columns
 
@@ -1263,3 +1264,42 @@ Design: ARCHITECTURE 3.3 ("Decisions made in M3.7"); PARITY 2.1 to 2.6 and 6; D-
 - Drives crawled without the service (FAT, ReFS, network, NTFS when the service is not there) are watched only when not NTFS; they have no schedule yet, and Rescan Now on a served NTFS drive indexes everything again.
 - The buffer size and rescan-on-full-buffer options, include-only per volume and a Rescan entry in the Index menu come later.
 - In a crawled index the rereads are saved with the index (every few minutes and on exit) like journal changes; the drives themselves are read again at each start.
+
+### M3.7c File lists: open, close and the File List Editor
+
+**Design** A file list can be searched in place of the index (D-058): `Core` keeps the opened list next to the index, searches run on it, and the live index keeps changing underneath without rerunning the search; closing the list searches the index again. The File List Editor keeps the list's rows themselves (order and repeats survive editing) and writes them in es.exe's EFU format; other formats are written from a store read back from the rows.
+
+**Built**
+
+- App `filelist.rs`: `read_store`, `read_rows`, `efu_text`, `Row` (path, folder, size, dates, attributes; `of_path` reads one from disk), `Editor` with `open`, `import`, `add_paths` (a folder with everything below it, links listed but not followed), `remove`, `remove_duplicates` (the last row of a path kept, as a reader does), `update` (rows read again from disk, gone ones dropped), `save`, `export`.
+- Core: `open_file_list`, `close_file_list`, `opened_list`, `searched`, `editor`; `IndexStatus.file_list`; the refinement cache is cleared on open and close; `announce` does not rerun the search while a list is open.
+- The crawl saves its index before it reports ready (a test found the save racing a reader).
+- Commands: `open_file_list(path)` (the Open dialog without a path), `close_file_list`, `editor_state`, `editor_action(action, rows)`, `exit_app`.
+- UI: File > Open File List (Ctrl+O), Close File List, File List Editor, Exit (Ctrl+Q); the status bar shows the opened list's name, and a double-click closes it; the File List Editor dialog (`FileListEditor.tsx`) with New, Open, Import, Add File, Add Folder, Remove, Remove Duplicates, Update, Search This List, Save, Save As, Export.
+
+**Tests**
+
+- `filelist::tests` (2): a list edited from a real folder (add with subfolders, a repeat removed, saved and read back, imported, updated after a file changed and one was deleted, a row removed); the EFU text with quoted names and folders, and TXT, M3U and CSV exports.
+- `core::tests::an_opened_file_list_is_searched_in_place_of_the_index`: a missing list fails; an opened list is searched and named in the status; closing it searches the index again.
+- UI: `filelisteditor.test.ts` (FILETIME to milliseconds, row selection).
+
+**Results** All checks pass (369 tests). The engine did not change, so there is no benchmark. Repeated runs of the app tests found a race in an older test: the crawl saved its index after reporting ready, so the test could damage the file and have it overwritten; the crawl now saves first.
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo test --workspace`, twice | Exit 0, 369 tests each time |
+| `cargo test -p glass-finder --lib`, six times in a row | 50 passed each time |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npx tsc --noEmit`, `npx vitest run`, `npx vite build` (in `ui`) | Exit 0; 35 tests in 12 files; 327 kB of JavaScript |
+
+**Limits**
+
+- Not tried in the running app with real lists: the dialogs, the editor and the status bar were checked by the build and the tests above only.
+- Double-clicking an `.efu` in Explorer and the `-filelist`, `-edit` and `-create-file-list` command line come with M3.11 and M3.8.
+- The editor draws the first 5 000 rows (the rest are counted) and adds one file at a time; it has no sorting, search or in-place editing of a row, and Add Folder has no include or exclude filters (EFU-011).
+- An opened list is read whole into memory and is not watched; reopen it to see changes.
