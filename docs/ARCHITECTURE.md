@@ -78,6 +78,7 @@ The engine is a library. It has no UI code and no Tauri dependency. The query mo
 | `lists` | M3.3: filters, bookmarks, user macros, search and run history; their CSV files (D-050) and the macro table they make (`macro_table`) |
 | `query::macros`, `query::advanced` | M3.3: expansion of user macros before parsing (D-051); the Advanced Search dialog's search text |
 | `results::spec` | M3.4: sorts without a saved order: up to three keys of any column or property, sort-mix, unknown last (`SortSpec`, `SortedResults::with_spec`, D-052) |
+| `index::exclude` | M3.7: exclusions (hidden, system, folder and file filters), grafting one store's roots into another, depth limits (D-056) |
 | `efu::export` | M3.5: results as EFU, CSV, TSV, TXT, JSON, HTML, M3U, M3U8 with raw values (D-054) |
 
 ### 3.2 Entry store
@@ -269,6 +270,15 @@ Code: `options.rs` in the app (`OPTIONS`, `PAGES`, `check`, `describe`, `exporte
 - **Most settings apply at once.** The window reads the settings it already loads, so search as you type, the delay, the view, the theme and the scale change at once; the syntax settings reach the engine through `options::syntax` on every search. The tray, background and hotkeys are read when the app starts (they are set up once), and the dialog says so.
 - **The look is CSS variables.** The theme sets `.dark` on the root (Tailwind's dark variant is class-based now), the accent colour and the row font size are variables, and the row height follows the font; the scale is the WebView's zoom, and the context menu's position is scaled with it.
 - **Import takes known keys only.** Import applies keys that have a default and a valid value, names the rest, and leaves the lists and the history alone (they have files of their own, as Everything's wizard leaves them out).
+
+#### Decisions made in M3.7 (indexing options)
+
+Code: `gf_engine::index::exclude` (`Exclusions`, `apply`, `graft`, `delete_roots`, `limit_depth`, `wildcard`, `split_list`); `gf_winapp::drives`; in the app `indexing.rs` (the plan from the settings), `Core::{set_extras, extras}` with `IndexExtras` and `FolderRoot`, and the commands `index_drives`, `drive_choice`, `pick_folder`, `pick_file_list`.
+
+- **One plan per indexing run.** The app turns the settings and the drives into the volumes to index and the extras (folder indexes, file lists, exclusions, columns) before each run; a changed index setting starts a run. The core does not read the settings itself, so it stays testable with fake sources.
+- **Served volumes first, the rest grafted.** The volumes the service serves are read from the MFT and followed through their journals; the volumes it does not serve (FAT, ReFS, network, NTFS without the service), the folder indexes and the file lists are crawled into a store of their own, which is grafted into the served store as more roots before the sort data is built. Without the service everything is one crawl. After a journal replay the saved extra roots are dropped and read again, so a folder that changed while Glass Finder was closed is current.
+- **Exclusions are deletions.** They run on a built store (delete, then compact, then remap the record maps) rather than inside each builder, so every source gets the same rules; a journal change for an excluded item becomes a removal, so it never enters the live index. Leaving out hidden or system items needs the attributes, so the build then keeps the attributes column.
+- **Not built in this part.** Monitoring of crawled roots, rescan schedules and Rescan Now (M3.7b); opening and editing file lists, recent changes and the index journal (M3.7c); property indexing (P5, PARITY 2.7).
 
 
 ### 3.4 Memory budget and the WebView2 caveat

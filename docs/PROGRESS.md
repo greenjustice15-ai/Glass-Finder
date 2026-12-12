@@ -646,6 +646,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | M3.4 Results view | Done locally: any column, secondary and tertiary sorts, sort-mix, columns shown, moved, resized and saved, size formats, multi-selection, type-ahead, selection size in the status bar, editable keyboard shortcuts, Edit, View and Tools menus | 2026-12-11 | b0dac5c, 6e556f2 |
 | M3.5 File actions | Done locally: copy, cut and paste of files, Recycle Bin and permanent delete, rename in place, Advanced Rename, Copy To, Move To, Properties, the Explorer context menu, drag out, undo, export in eight formats, open commands | 2026-12-12 | 01f81b0 |
 | M3.6 Options | Done locally: the Options dialog with twelve pages from one list, checks on both sides, Restore Defaults, Advanced, export and import; search, view, theme, scale, tray, hotkey and Home settings applied | 2026-12-12 | fb0bbd1 |
+| M3.7a Indexing options | Done locally: drive choice by family and per drive, folder indexes, file lists and exclusions in the index plan; Volumes, Folders, File Lists and Exclude pages | 2026-12-12 | 641c37a |
 
 ### M3.1a Values and the indexed columns
 
@@ -1173,3 +1174,45 @@ Design: ARCHITECTURE 3.3 ("Decisions made in M3.6"); PARITY section 6; D-055 (op
 - The General page's installs (startup, shortcuts, URL protocol, EFU association, folder menu) are greyed until M3.11, which installs them only after asking; the index pages (FAT, NTFS, ReFS, network, folders, file lists, properties, exclude) come with M3.7, the server pages with M3.10.
 - The key names of D-055 that Everything's binary does not show are Glass Finder's own (VERIFY against an Everything.ini).
 - Font family, per-state colours, auto scroll, underline icon titles and a command per context menu item come with P4.
+
+
+### M3.7a Indexing options: what is indexed and what is left out
+
+Design: ARCHITECTURE 3.3 ("Decisions made in M3.7"); PARITY 2.1 to 2.6 and 6; D-056 (indexing options).
+
+**Built**
+
+- Engine, `index::exclude`: exclusions (hidden, system, excluded folders by path, wildcard or `regex:`, include-only folders, include-only and excluded files) applied to a built store; grafting one store's roots into another; deleting roots; a depth limit for folder indexes without subfolders; Everything's list form.
+- `gf-winapp`: `drives()` with each drive's kind (`GetDriveTypeW`) and file system (`GetVolumeInformationW`; not asked for network drives).
+- App, `indexing.rs`: the plan from the settings: drives by family and kind with the `auto_include_*` keys and a choice per drive, folder indexes with their subfolder flag, file lists, exclusions, the five column settings; 28 new defaults.
+- Core: `IndexExtras`; served volumes are read and followed, the other volumes, the folder indexes and the file lists are crawled and grafted next to them (also after a journal replay, replacing the saved ones); without the service all of it is one crawl; exclusions on the built store and on every journal change; the build keeps attributes when hidden or system items are left out.
+- Options: the pages Indexes (columns, Force Rebuild), NTFS, ReFS, FAT, Network (auto-include and a drive table), Folders (add with the folder picker, subfolders, remove), File Lists (add with the Open dialog or typed, remove) and Exclude; list settings get a list editor; saving a changed index setting indexes again.
+
+**Tests**
+
+- `index::exclude::tests` (3): wildcards and lists; hidden, folder paths, name filters, `regex:`, include-only files and folders, excluded files; grafting, deleting roots and the depth limit.
+- `indexing::tests` (2): drives by family, kind and their own choice; folders, lists, exclusions (an invalid `regex:` reported), columns, the list form.
+- `core::tests` (3): a crawl with a folder index without subfolders, a file list and exclusions; a served volume with a folder index and a file list, and journal changes where the excluded file stays out; a replay that reads the folder index again (a file added while closed appears) and drops it when it is no longer set.
+- UI: `indexlists.test.ts` (the list form and folder rows).
+
+**Results** All checks pass (360 tests). At 2M the search, refinement and sort rows of the M3.6 build and this one match within run-to-run noise, except `regex:`, which is about 1 ms (5 %) slower at p50 in both pairs (19.3 and 19.4 ms against 21.3 and 21.0 ms). The search path did not change; a third build, the M3.6 tree with only the new `index::exclude` module added, shows the same 1 ms (20.0 and 20.1 ms against 21.1 and 20.9 ms), so it comes from the module's own `regex` code changing the binary's layout, not from slower searching. It is recorded and not chased. The runs were on battery, alternating builds, so only the pairs compare with each other.
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo test --release -p gf-engine --test oracle` | 3 passed |
+| `cargo test --workspace` | Exit 0, 360 tests in 33 binaries |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npx tsc --noEmit`, `npx vitest run`, `npx vite build` (in `ui`) | Exit 0; 33 tests in 11 files; 320 kB of JavaScript |
+| `bench_report -- 2000000`, the M3.6 build (3fc083f) and this one alternately, twice | `rep` p50 4.2 / 4.1 ms (M3.6 runs 1 and 2) against 4.1 / 4.1 ms; `audio:` 9.6 / 9.7 against 9.7 / 9.7 ms; refinement 0.9 ms in all; Extension then size 637.8 / 634.3 against 641.6 / 642.3 ms; `regex:` 19.3 / 19.4 against 21.3 / 21.0 ms, and 20.0 / 20.1 against 21.1 / 20.9 ms for the M3.6 tree with only `index::exclude` added (layout, see Results). On battery. |
+
+**Limits**
+
+- Not tried on this machine's real drives and folders: the drive table, the pickers and a run with folder indexes were checked by the build and the tests above only.
+- Crawled roots (other drives, folder indexes, file lists) are read at each run and not followed yet: a change shows after the next run (M3.7b adds monitoring and schedules).
+- A changed index setting reads everything again, the served volumes included (a quick reindex, IDX-051, comes later); exclusions that changed while Glass Finder was closed apply to a replayed volume only after a Rebuild.
+- Fixed FAT and exFAT drives are no longer indexed by default (Everything's default, D-056); turn on `auto_include_fixed_fat_volumes` or tick the drive.

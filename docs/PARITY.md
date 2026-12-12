@@ -421,33 +421,33 @@ Functions marked † need the property system (Windows Property System, then bui
 
 - [ ] IDX-001 Read the MFT directly for the initial index
 - [ ] IDX-002 Follow the USN change journal for live updates; handle journal wrap, journal re-creation and deletion
-- [ ] IDX-003 Auto-include new fixed volumes (NTFS default on), removable volumes (default off)
-- [ ] IDX-004 Auto-remove offline volumes (NTFS default on)
+- [~] IDX-003 Auto-include new fixed volumes (NTFS default on), removable volumes (default off) M3.7a: `auto_include_fixed_volumes` (on) and `auto_include_removable_volumes` (off) decide at each indexing run (start, a changed setting, Rebuild); a volume that appears while Glass Finder runs joins at the next run (no device notifications yet)
+- [~] IDX-004 Auto-remove offline volumes (NTFS default on) M3.7a: a volume that is not there is not indexed at the next run, so its entries leave the index (no setting; Everything's `auto_remove_offline_*` keys are not read)
 - [ ] IDX-005 Detect moved volumes (drive letter changed; `auto_move_ntfs_volumes` default on)
-- [ ] IDX-006 Per volume: include in database, include only (`;` folder list), monitor changes (default on)
+- [~] IDX-006 Per volume: include in database, include only (`;` folder list), monitor changes (default on) M3.7a: include or leave out per drive (`ntfs_volume_paths` with `ntfs_volume_includes`, D-056), from the drive table on the NTFS, ReFS, FAT, Network page; include only and monitor per volume come later
 - [ ] IDX-007 Per volume: enable USN journal; maximum size (typical 32768 KB); allocation delta (typical 8192 KB; ReFS always 0)
 - [ ] IDX-008 "Load recent changes from USN journal" (default off)
 - [ ] IDX-009 Hard links indexed under every name. Deleted hard links need a rebuild (same limitation as Everything)
 - [ ] IDX-010 Folder junctions are not followed on NTFS. Reparse loops are never followed
 - [ ] IDX-011 Mount points (`find_mount_points_on_removable_volumes`, `scan_volume_drive_letters`)
-- [ ] IDX-012 ReFS options mirror NTFS (auto-include defaults off for ReFS)
+- [~] IDX-012 ReFS options mirror NTFS (auto-include defaults off for ReFS) M3.7a: `auto_include_fixed_refs_volumes` and `auto_include_removable_refs_volumes` (both off) and a choice per drive; ReFS volumes are crawled (the service reads NTFS only)
 - [ ] IDX-013 `-create-usn-journal <vol> <max> <delta>`, `-delete-usn-journal <vol>`
 
 ### 2.2 FAT, exFAT and network drives (P1 crawler, P3 options)
 
-- [ ] IDX-020 FAT/FAT32/exFAT: auto-include fixed or removable, auto-remove offline (all default off) **1.5**
+- [~] IDX-020 FAT/FAT32/exFAT: auto-include fixed or removable, auto-remove offline (all default off) **1.5** M3.7a: `auto_include_fixed_fat_volumes` and `auto_include_removable_fat_volumes` (both off) and a choice per drive; FAT, FAT32 and exFAT volumes are crawled at each run; auto-remove as IDX-004
 - [ ] IDX-021 Include only, monitor changes with `ReadDirectoryChangesW` (default on), buffer size (default 64 KB), rescan on full buffer (default off)
 - [ ] IDX-022 Rescan schedule: every day at a time (default 03:00), every N hours or minutes, or never. A missed rescan runs at the next start
 - [ ] IDX-023 Rescan Now (per volume) and Rescan All Now
-- [ ] IDX-024 Network drives: auto-include mapped drives, auto-remove, buffer max 64 KB **1.5**
+- [~] IDX-024 Network drives: auto-include mapped drives, auto-remove, buffer max 64 KB **1.5** M3.7a: `auto_include_remote_volumes` (off) includes mapped network drives, crawled at each run (their file system is not asked, so a disconnected drive does not hold up the list)
 - [ ] IDX-025 Fast rescan: only rescan folders whose date modified changed (needs date modified indexing; default off)
 - [ ] IDX-026 Mapped drives are not visible to an elevated process: handle and explain this
 
 ### 2.3 Folder indexes (P1 crawler, P3 options) **1.5**
 
-- [ ] IDX-030 Add a folder (local, UNC share, mapped drive, cloud folder); Add Custom (virtual paths); Remove
-- [ ] IDX-031 Per folder: index subfolders (default on), monitor changes (default on), buffer size, rescan on full buffer, fast rescan (NTFS only), schedule
-- [ ] IDX-032 Works without admin or the service
+- [~] IDX-030 Add a folder (local, UNC share, mapped drive, cloud folder); Add Custom (virtual paths); Remove M3.7a: Options > Folders adds a folder (the folder picker, a typed path, a UNC path) and removes one; each becomes a root named by its full path (D-056); Add Custom comes later
+- [~] IDX-031 Per folder: index subfolders (default on), monitor changes (default on), buffer size, rescan on full buffer, fast rescan (NTFS only), schedule M3.7a: index subfolders (`folder_subfolders`, on; off keeps the first level); monitoring, buffer size and schedules come with M3.7b
+- [x] IDX-032 Works without admin or the service M3.7a: folder indexes are crawled by the app itself, without the service or administrator rights
 - [ ] IDX-033 `folder_update_rescan_asap` (run a missed rescan at startup)
 
 ### 2.4 File lists (P3)
@@ -460,7 +460,7 @@ Functions marked † need the property system (Windows Property System, then bui
 - [x] EFU-006 EFU write (export): same format, round-trips. M1.2: `gf_engine::efu::write_efu`, es.exe's format (D-021). Tests `writes_es_export_format`, `reconstructed_folders_are_not_written_and_round_trip`, `synth_roundtrip::round_trip_50k` (and `round_trip_1m`, ignored: byte-identical output and identical store for the 1M synthetic tree)
 - [ ] EFU-007 Other inputs: TXT (one path per line), CSV, Everything `.db` / `.backup.db` (not planned for `.db`; see N/A-07)
 - [ ] EFU-008 Open file list (Ctrl+O, double-click an `.efu`), Close file list (or double-click its name in the status bar), status bar shows the list name
-- [ ] EFU-009 Options > File Lists: include lists in the index; monitor changes (default on)
+- [~] EFU-009 Options > File Lists: include lists in the index; monitor changes (default on) M3.7a: Options > File Lists adds and removes lists (`filelists`); their entries join the index at each run, next to the volumes (an entry in a list and on a volume shows twice, as in Everything); monitoring comes with M3.7b
 - [ ] EFU-010 File List Editor: new, open, save, import (merge), remove duplicates, update (rescan, drop missing), export (CSV, EFU, M3U, M3U8, TXT, TSV)
 - [ ] EFU-011 `-create-file-list <out.efu> <paths>` with include-only/exclude folder and file filters, `-no-subfolders`, `-no-folders`, `-no-files` (filters **1.5**)
 - [ ] EFU-012 File list behaviour keys: `filelist_hide_reconstructed_folders`, `filelist_fast_*_sort`, `filelist_index_folder_size`, `filelist_icons`, `filelist_thumbnails`, `filelist_properties`, `filelist_preview`, `filelist_context_menu`
@@ -468,27 +468,27 @@ Functions marked † need the property system (Windows Property System, then bui
 
 ### 2.5 Exclusions (P3)
 
-- [ ] EXC-001 Exclude hidden files and folders; exclude system files and folders
-- [ ] EXC-002 Exclude folders: paths and filters, including `regex:` filters
-- [ ] EXC-003 Include only files (`;` wildcard list, `regex:` allowed); exclude files (`;` list)
-- [ ] EXC-004 Changing exclusions triggers a quick reindex
+- [x] EXC-001 Exclude hidden files and folders; exclude system files and folders M3.7a: `exclude_hidden_files_and_folders` and `exclude_system_files_and_folders` (both off); a left-out folder takes its contents with it; the attributes are read for this even when the attributes column is off
+- [x] EXC-002 Exclude folders: paths and filters, including `regex:` filters M3.7a: `exclude_folders`: paths, `*` `?` filters and `regex:` filters; a filter with `\` is matched against the full path, one without against the name (D-056); `include_only_folders` keeps only those folders (and their parents)
+- [x] EXC-003 Include only files (`;` wildcard list, `regex:` allowed); exclude files (`;` list) M3.7a: `include_only_files` and `exclude_files` (`;` lists of wildcards or `regex:`); the same rules apply to journal changes, so a new excluded file stays out
+- [~] EXC-004 Changing exclusions triggers a quick reindex M3.7a: changing an exclusion (or any index setting) indexes again at once; a quick reindex that keeps unaffected volumes comes with IDX-051
 - [ ] EXC-005 Result omissions: hide results without reindexing (VERIFY, page not read) **1.5**
 
 ### 2.6 Index contents and fast sorts (P1 engine, P3 options)
 
 Name and path are always indexed and always fast-sorted.
 
-- [ ] IDX-040 Index file size (default on; +8 bytes per file) and fast size sort
+- [~] IDX-040 Index file size (default on; +8 bytes per file) and fast size sort M3.7a: `index_size` (on) in Options > Indexes; fast sorts are always built (D-019)
 - [ ] IDX-041 Index folder size (+8 bytes per folder; excludes excluded files)
-- [ ] IDX-042 Index date created, date modified (default on), date accessed (+8 bytes each) and their fast sorts
-- [ ] IDX-043 Index attributes (+4 bytes) and fast attributes sort
+- [~] IDX-042 Index date created, date modified (default on), date accessed (+8 bytes each) and their fast sorts M3.7a: `index_date_modified` (on), `index_date_created` and `index_date_accessed` (off) in Options > Indexes
+- [~] IDX-043 Index attributes (+4 bytes) and fast attributes sort M3.7a: `index_attributes` (off) in Options > Indexes
 - [ ] IDX-044 Fast extension sort
 - [ ] IDX-045 Run count, date run and date recently changed are always fast-sorted
 - [ ] IDX-046 Fast sorts for Home defaults: only fast sorts are restored from the last value
 - [ ] IDX-047 Index recent changes (separate database) **1.5**
 - [ ] IDX-048 Index journal: log of changes, max size in KB, Index > Index Journal viewer **1.5**
 - [ ] IDX-049 Pause updates / Update indexes (Index menu; monitoring continues while paused)
-- [ ] IDX-050 Force rebuild (Options > Indexes, `-reindex`)
+- [~] IDX-050 Force rebuild (Options > Indexes, `-reindex`) M3.6: Force Rebuild in Options > Indexes; `-reindex` comes with M3.8
 - [ ] IDX-051 Quick reindex: reuse existing indexes when volumes, folders, properties or exclusions change
 
 ### 2.7 Property indexing (P5) **1.5**
@@ -700,13 +700,13 @@ Scopes: Global, Search Edit, Result List (Options > Keyboard). M3.4: the command
 - [~] OPTS-008 **Fonts and Colors**: theme (User default, Dark, Standard); item; font and size; accent colour; item states; foreground, background, bold M3.6: theme (user default, dark, light; applied at once), the result list's font size (the row height follows), the accent colour of selected rows; font family and per-state colours come with P4
 - [x] OPTS-009 **Keyboard**: three hotkeys; command list with filter; add, edit, remove shortcuts with scope; conflicts removed on OK M3.6: the toggle and show window hotkeys (pressed in a box, applied at the next start; Ctrl+Alt+Space by default); the new window hotkey is greyed (one window, D-001); the shortcut editor of M3.4 with its filter, scopes and conflicts on the same page
 - [x] OPTS-010 **History**: search history on/off, keep days, always suggest, sort; run history on/off, keep days; Clear Now for each M3.6: the History page carries the History Options of M3.3 (search and run history on or off, keep forever or days, always suggest); Clear Now is in the Search History and Run History windows
-- [~] OPTS-011 **Indexes**: basic info and fast sorts (2.6); recent changes; journal; database location; multi-user filename; Force Rebuild M3.6: Force Rebuild and what is indexed; recent changes, journal, database location and the multi-user name come with M3.7
-- [ ] OPTS-012 **FAT** **1.5**, **NTFS**, **ReFS**, **Network Drives** **1.5**: per section 2.1 and 2.2
-- [ ] OPTS-013 **Folders** **1.5**: section 2.3
-- [ ] OPTS-014 **File Lists**: section 2.4
+- [~] OPTS-011 **Indexes**: basic info and fast sorts (2.6); recent changes; journal; database location; multi-user filename; Force Rebuild M3.6: Force Rebuild and what is indexed; recent changes, journal, database location and the multi-user name come with M3.7 M3.7a: the five column settings
+- [~] OPTS-012 **FAT** **1.5**, **NTFS**, **ReFS**, **Network Drives** **1.5**: per section 2.1 and 2.2 M3.7a: one page for the four families: the auto-include settings and a drive table (letter, file system, kind, indexed) with a choice per drive; monitoring, include-only and journal settings come with M3.7b
+- [~] OPTS-013 **Folders** **1.5**: section 2.3 M3.7a: folders with Subfolders, Add Folder, Remove; monitoring and schedules come with M3.7b
+- [~] OPTS-014 **File Lists**: section 2.4 M3.7a: file lists with Add File List, a typed path, Remove
 - [ ] OPTS-015 **Network Indexes** **1.5**: see N/A-06
 - [ ] OPTS-016 **Properties** **1.5**: section 2.7
-- [ ] OPTS-017 **Exclude**: section 2.5
+- [x] OPTS-017 **Exclude**: section 2.5 M3.7a: enable exclude list, hidden, system, excluded folders (picker, typed paths and filters), include-only folders, include-only files, excluded files
 - [ ] OPTS-018 **HTTP Server**: section 10
 - [ ] OPTS-019 **ETP/FTP Server**: section 11
 - [ ] OPTS-020 **Plugins** **1.5**: see N/A-01
@@ -914,6 +914,7 @@ Third-party tools (Flow Launcher, PowerToys Run plugins, Listary and others) shi
 | D-053 | Editable keyboard shortcuts | Commands have ids (`search.matchCase`, `sort.size`, ...) and Everything's default keys; changes are saved as `keyboard_shortcuts=id=Ctrl+X;F3|id2=` with only the changed commands. Assigning a key that another command uses takes it from that command. The movement keys are fixed. Everything's numeric key codes in its INI are not read | resolved |
 | D-054 | File actions (ACT) | Copy, move and delete go through `SHFileOperationW`, so the shell shows its own progress, conflict and confirmation dialogs and Explorer's undo sees them. Undo records only items whose target did not exist before (and, for a move, whose source is gone), so it never deletes or moves back a file that was there before; undo of a copy moves the copies to the Recycle Bin; a delete to the Recycle Bin is not undone by Glass Finder. Open commands: `$exec(...)` or a plain command line, `%1` and `$filename` replaced by the quoted path, the path appended when neither is there. Export writes raw values: sizes in bytes, dates as ISO 8601 UTC, durations in seconds; UTF-8 with CRLF, with a byte order mark for CSV, TSV and M3U8 (VERIFY against Everything's export) | resolved (export format VERIFY) |
 | D-055 | Options (OPTS) | The Options dialog is drawn from one list in `options.rs` (key, page, kind, the milestone for settings not acted on yet, restart); the UI and the server check every value; an invalid value saves nothing. Keys use Everything's names where its binary has them; Glass Finder's own where it does not: `search_delay`, `theme` (0 user default, 1 dark, 2 light), `font_size`, `accent_color`, `context_menu_open_path`, `context_menu_copy_full_path`, `context_menu_copy_name`, `context_menu_set_run_count` (1 show, 2 with Shift, 0 hide), `run_on_system_startup`, `folder_context_menu`, `start_menu_shortcuts`, `desktop_shortcut`, `url_protocol`, `efu_association`. Defaults: search as you type on, delay 0 ms, select the search on click on, wildcards match the whole name on, double-click path on, single-click tray on (as in M1), mouseover on, theme user default, font 13 px, toggle hotkey Ctrl+Alt+Space. Rows are always selected whole (`full_row_select` greyed). Check for updates is greyed: there is no update server. Settings export writes the INI keys only. | resolved (Everything's own names for these keys VERIFY) |
+| D-056 | Indexing options (IDX, EXC) | Drives are chosen by family (NTFS, ReFS, FAT and exFAT, network) and kind with Everything's `auto_include_*` keys, and per drive with `ntfs_volume_paths` and `ntfs_volume_includes` (`refs_`, `fat_` alike; Everything keys its volumes by GUID, VERIFY). Defaults: fixed NTFS on, everything else off (so fixed FAT drives, crawled before M3.7, are no longer indexed by default). A folder index is a root named by its full path (`D:\Projects`). File lists join as their own roots, so an item both on a volume and in a list shows twice. Exclusion filters: a `\` in the filter means the full path, otherwise the name; `regex:` filters are case-insensitive. Volumes the service serves are followed; the rest, the folder indexes and the file lists are read at each run (start, a changed setting, Rebuild) and after a journal replay. Excluding hidden or system items reads the attributes even with the attributes column off. | resolved (key names VERIFY) |
 | D-039 | What exactly is highlighted (Highlighting page: "matched text") | Every occurrence of each term's literal text, with the term's case and diacritic folding, for terms outside a NOT; for a wildcard term each literal piece between the wildcards (anchored pieces only at the anchor); whole-word terms only at word edges; `regex:` terms their matches. Name terms in the name column, path terms (`path:`, text with `\`) in both columns. Shown bold | VERIFY |
 
 ## 16. Not implemented (N/A)
