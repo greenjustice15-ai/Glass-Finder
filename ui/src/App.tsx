@@ -87,6 +87,8 @@ function runCommand(id: string, input: HTMLInputElement | null): void {
       return void actions.transfer("move");
     case "edit.undo":
       return void actions.undo();
+    case "file.openList":
+      return void actions.openFileList(null);
     case "file.export":
       return void actions.exportResults(false);
     case "view.reload":

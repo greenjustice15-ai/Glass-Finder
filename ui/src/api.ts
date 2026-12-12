@@ -138,6 +138,8 @@ export interface IndexStatus {
    * saved, without reading the volumes; `elapsedMs` is the time until it was
    * followed live. */
   replay: boolean;
+  /** The file list searched in place of the index (EFU-008). */
+  fileList: string | null;
 }
 
 export interface AppInfo {
@@ -297,6 +299,11 @@ export const api = {
   pickFolder: () => invoke<string | null>("pick_folder"),
   pickFileList: () => invoke<string | null>("pick_file_list"),
   rescan: (name: string | null) => invoke<void>("rescan", { name }),
+  openFileList: (path: string | null) => invoke<string | null>("open_file_list", { path }),
+  closeFileList: () => invoke<boolean>("close_file_list"),
+  editorState: () => invoke<EditorState>("editor_state"),
+  editorAction: (action: EditorActionName, rows: number[] = []) =>
+    invoke<{ state: EditorState; message: string }>("editor_action", { action, rows }),
   appInfo: () => invoke<AppInfo>("app_info"),
   benchmarkDone: (report: unknown) => invoke<void>("benchmark_done", { report }),
 };
@@ -347,3 +354,32 @@ export interface DriveRow {
   /** Its changes are followed (drives that are crawled, not served). */
   monitored: boolean;
 }
+
+/** A row of the File List Editor (EFU-010). */
+export interface FileListRow {
+  path: string;
+  folder: boolean;
+  size: number | null;
+  modified: number | null;
+  created: number | null;
+  attributes: number | null;
+}
+
+export interface EditorState {
+  path: string | null;
+  changed: boolean;
+  rows: FileListRow[];
+}
+
+export type EditorActionName =
+  | "new"
+  | "open"
+  | "import"
+  | "add_file"
+  | "add_folder"
+  | "remove"
+  | "dedupe"
+  | "update"
+  | "save"
+  | "save_as"
+  | "export";

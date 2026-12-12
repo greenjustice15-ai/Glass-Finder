@@ -651,6 +651,191 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     })
 }
 
+/// File > Open File List (EFU-008): the list at `path`, or one chosen in
+/// Open, is searched in place of the index. Returns its path; `None` when
+/// the dialog was cancelled.
+#[tauri::command]
+async fn open_file_list(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<Option<String>, String> {
+    let path = match path {
+        Some(p) => p,
+        None => match on_main(&app, |hwnd| {
+            gf_winapp::shell::open_file(hwnd, "Open File List", &[("File lists", "efu")])
+        })? {
+            Some(p) => p,
+            None => return Ok(None),
+        },
+    };
+    let core = state.core.clone();
+    let p = path.clone();
+    tauri::async_runtime::spawn_blocking(move || core.open_file_list(std::path::Path::new(&p)))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(Some(path))
+}
+
+/// File > Close File List: searches run on the index again.
+#[tauri::command]
+fn close_file_list(state: State<'_, AppState>) -> bool {
+    state.core.close_file_list()
+}
+
+/// The File List Editor's list.
+#[tauri::command]
+fn editor_state(state: State<'_, AppState>) -> crate::filelist::EditorState {
+    state.core.editor().state()
+}
+
+/// What an editor action did.
+#[derive(serde::Serialize)]
+struct EditorReply {
+    state: crate::filelist::EditorState,
+    message: String,
+}
+
+/// A File List Editor action (EFU-010): `new`, `open`, `import`,
+/// `add_file`, `add_folder`, `remove` (the `rows`), `dedupe`, `update`,
+/// `save`, `save_as`, `export`. Dialogs ask for the files they need.
+#[tauri::command]
+async fn editor_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: String,
+    rows: Vec<usize>,
+) -> Result<EditorReply, String> {
+    use gf_engine::efu::ExportFormat;
+    let lists = [("File lists", "efu")];
+    let open = |title: &'static str| {
+        on_main(&app, move |hwnd| {
+            gf_winapp::shell::open_file(hwnd, title, &lists)
+        })
+    };
+    let save_as = |title: &'static str, all: bool| {
+        on_main(&app, move |hwnd| {
+            let types: Vec<(&str, &str)> = if all {
+                [
+                    ExportFormat::Efu,
+                    ExportFormat::Csv,
+                    ExportFormat::Tsv,
+                    ExportFormat::Txt,
+                    ExportFormat::M3u,
+                    ExportFormat::M3u8,
+                ]
+                .iter()
+                .map(|f| (f.description(), f.extension()))
+                .collect()
+            } else {
+                lists.to_vec()
+            };
+            gf_winapp::shell::save_file(hwnd, title, "File List", &types)
+        })
+    };
+    let message = match action.as_str() {
+        "new" => {
+            *state.core.editor() = crate::filelist::Editor::default();
+            String::new()
+        }
+        "open" => match open("Open File List")? {
+            Some(p) => {
+                let e = crate::filelist::Editor::open(std::path::Path::new(&p))?;
+                let n = e.rows.len();
+                *state.core.editor() = e;
+                format!("{n} entries")
+            }
+            None => String::new(),
+        },
+        "import" => match open("Import File List")? {
+            Some(p) => format!(
+                "{} entries added",
+                state.core.editor().import(std::path::Path::new(&p))?
+            ),
+            None => String::new(),
+        },
+        "add_file" => match on_main(&app, |hwnd| {
+            gf_winapp::shell::open_file(hwnd, "Add File", &[("All files", "*")])
+        })? {
+            Some(p) => format!(
+                "{} added",
+                state.core.editor().add_paths(&[p.into()], false)
+            ),
+            None => String::new(),
+        },
+        "add_folder" => match on_main(&app, |hwnd| {
+            gf_winapp::shell::pick_folder(hwnd, "Add Folder")
+        })? {
+            Some(p) => {
+                let core = state.core.clone();
+                let n = tauri::async_runtime::spawn_blocking(move || {
+                    core.editor().add_paths(&[p.into()], true)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                format!("{n} added")
+            }
+            None => String::new(),
+        },
+        "remove" => format!("{} removed", state.core.editor().remove(&rows)),
+        "dedupe" => format!(
+            "{} duplicates removed",
+            state.core.editor().remove_duplicates()
+        ),
+        "update" => {
+            let core = state.core.clone();
+            let (r, d) = tauri::async_runtime::spawn_blocking(move || core.editor().update())
+                .await
+                .map_err(|e| e.to_string())?;
+            format!("{r} refreshed, {d} no longer there")
+        }
+        "save" | "save_as" => {
+            let known = state
+                .core
+                .editor()
+                .path
+                .clone()
+                .filter(|_| action == "save");
+            let target = match known {
+                Some(p) => Some(p),
+                None => save_as("Save File List", false)?.map(|(p, _)| p.into()),
+            };
+            match target {
+                Some(p) => {
+                    state.core.editor().save(&p)?;
+                    format!("saved to {}", p.display())
+                }
+                None => String::new(),
+            }
+        }
+        "export" => match save_as("Export File List", true)? {
+            Some((p, i)) => {
+                let formats = [
+                    ExportFormat::Efu,
+                    ExportFormat::Csv,
+                    ExportFormat::Tsv,
+                    ExportFormat::Txt,
+                    ExportFormat::M3u,
+                    ExportFormat::M3u8,
+                ];
+                let path = std::path::PathBuf::from(&p);
+                let format = path
+                    .extension()
+                    .and_then(|e| ExportFormat::from_extension(&e.to_string_lossy()))
+                    .unwrap_or(formats[i.min(formats.len() - 1)]);
+                state.core.editor().export(&path, format)?;
+                format!("exported to {p}")
+            }
+            None => String::new(),
+        },
+        other => return Err(format!("unknown editor action {other}")),
+    };
+    Ok(EditorReply {
+        state: state.core.editor().state(),
+        message,
+    })
+}
+
 /// A file list from the Open dialog (Options > File Lists, M3.7).
 #[tauri::command]
 async fn pick_file_list(app: AppHandle) -> Result<Option<String>, String> {
@@ -1107,6 +1292,10 @@ pub fn run() {
             pick_folder,
             pick_file_list,
             rescan,
+            open_file_list,
+            close_file_list,
+            editor_state,
+            editor_action,
             get_options,
             set_options,
             export_settings,

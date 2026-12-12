@@ -17,6 +17,7 @@ pub mod actions;
 pub mod cli;
 pub mod columns;
 pub mod core;
+pub mod filelist;
 pub mod fileops;
 pub mod indexing;
 pub mod options;

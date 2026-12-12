@@ -57,6 +57,7 @@ export const COMMANDS: Command[] = [
   { id: "list.copyTo", label: "Edit > Copy To...", scope: "list", keys: [] },
   { id: "list.moveTo", label: "Edit > Move To...", scope: "list", keys: [] },
   { id: "edit.undo", label: "Edit > Undo", scope: "list", keys: ["Ctrl+Z"] },
+  { id: "file.openList", label: "File > Open File List...", scope: "global", keys: ["Ctrl+O"] },
   { id: "file.export", label: "File > Export...", scope: "global", keys: ["Ctrl+S"] },
   { id: "view.reload", label: "Reload", scope: "global", keys: ["F5"] },
   { id: "tools.keyboard", label: "Keyboard Shortcuts...", scope: "global", keys: [] },

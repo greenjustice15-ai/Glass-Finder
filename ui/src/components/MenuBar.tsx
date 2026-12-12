@@ -97,7 +97,12 @@ function useMenus(): { name: string; items: Item[] }[] {
     { label: "History Options...", run: () => actions.openDialog({ kind: "options", page: "history" }) },
   ];
   const undoLabels = useUi((s) => s.undoLabels);
+  const fileList = useUi((s) => s.status?.fileList ?? null);
   const file: Item[] = [
+    { label: "Open File List...", keys: k("file.openList"), run: () => void actions.openFileList(null) },
+    { label: "Close File List", disabled: !fileList, run: () => void actions.closeFileList() },
+    { label: "File List Editor...", run: () => actions.openDialog({ kind: "fileListEditor" }) },
+    SEP,
     { label: "Export...", keys: k("file.export"), run: () => void actions.exportResults(false) },
     { label: "Export Selection...", run: () => void actions.exportResults(true) },
   ];

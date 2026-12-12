@@ -457,6 +457,8 @@ pub struct IndexStatus {
     /// saved, without reading the volumes (`elapsed_ms` is then the time
     /// until it was followed live).
     pub replay: bool,
+    /// The file list searched in place of the index, if one is open.
+    pub file_list: Option<String>,
 }
 
 /// Something the shell should pass on to the UI.
@@ -498,6 +500,10 @@ struct Session {
 #[derive(Debug, Default)]
 pub struct Core {
     index: RwLock<Option<Arc<Index>>>,
+    /// A file list opened in place of the index (EFU-008, M3.7c).
+    opened: RwLock<Option<(PathBuf, Arc<Index>)>>,
+    /// The File List Editor's list (EFU-010).
+    editor: Mutex<crate::filelist::Editor>,
     session: Mutex<Session>,
     epoch: SearchEpoch,
     view: RwLock<Option<Arc<View>>>,
@@ -623,6 +629,66 @@ impl Core {
             .clone()
     }
 
+    /// What searches run on: the opened file list, else the index.
+    pub fn searched(&self) -> Option<Arc<Index>> {
+        let opened = self.opened.read().unwrap_or_else(PoisonError::into_inner);
+        match opened.as_ref() {
+            Some((_, i)) => Some(i.clone()),
+            None => self.index(),
+        }
+    }
+
+    /// Opens a file list in place of the index (EFU-008): searches run on it
+    /// until [`Core::close_file_list`]. Returns its entry count.
+    ///
+    /// # Errors
+    ///
+    /// The list cannot be read.
+    pub fn open_file_list(&self, path: &std::path::Path) -> Result<u64, String> {
+        let store = crate::filelist::read_store(path)?;
+        let n = store.len() as u64;
+        let sort = SortIndex::build(&store);
+        let index = Index {
+            store,
+            sort,
+            partial: false,
+            saved_ms: None,
+            volumes: Vec::new(),
+        };
+        *self.opened.write().unwrap_or_else(PoisonError::into_inner) =
+            Some((path.to_path_buf(), Arc::new(index)));
+        lock(&self.session).searcher.clear();
+        Ok(n)
+    }
+
+    /// Searches the index again. False when no list was open.
+    pub fn close_file_list(&self) -> bool {
+        let was = self
+            .opened
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .is_some();
+        if was {
+            lock(&self.session).searcher.clear();
+        }
+        was
+    }
+
+    /// The file list open in place of the index.
+    pub fn opened_list(&self) -> Option<PathBuf> {
+        self.opened
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(p, _)| p.clone())
+    }
+
+    /// The File List Editor's list.
+    pub fn editor(&self) -> std::sync::MutexGuard<'_, crate::filelist::Editor> {
+        lock(&self.editor)
+    }
+
     /// The current view, if any.
     pub fn view(&self) -> Option<Arc<View>> {
         self.view
@@ -652,7 +718,7 @@ impl Core {
             reply.cancelled = true;
             return reply;
         }
-        let Some(index) = self.index() else {
+        let Some(index) = self.searched() else {
             return reply;
         };
         let spec = request.sort_spec();
@@ -1161,6 +1227,7 @@ impl Core {
             live_volumes,
             live_changes,
             replay: c.replay,
+            file_list: self.opened_list().map(|p| p.to_string_lossy().into_owned()),
         }
     }
 
@@ -1246,9 +1313,11 @@ impl Core {
                     if sources.iter().any(crate::sources::Source::live) {
                         core.watch_crawled(id, &roots, sources, &notify);
                     }
+                    // Saved before the run reports ready, so a ready index is
+                    // on disk too.
+                    core.save(&roots);
                     core.finish_run(done.elapsed, false);
                     core.announce(&*notify);
-                    core.save(&roots);
                 }
             })
             .expect("start the indexing thread");
@@ -1911,7 +1980,10 @@ impl Core {
     }
 
     fn announce(&self, notify: &dyn Fn(Notice)) {
-        if let Some(reply) = self.rerun() {
+        // An opened file list does not change with the index.
+        if self.opened_list().is_none()
+            && let Some(reply) = self.rerun()
+        {
             notify(Notice::ResultsChanged(reply));
         }
         notify(Notice::Status(self.status()));
@@ -2501,6 +2573,39 @@ mod tests {
         wait_names(&core, "-report", &["new-report.pdf"]);
         // The volume and the folder index are untouched.
         assert_eq!(names(&core, "docs"), ["docs", "docs"]);
+        let _ = std::fs::remove_file(&list);
+    }
+
+    #[test]
+    fn an_opened_file_list_is_searched_in_place_of_the_index() {
+        let dir = TempDir::new("open-list");
+        let list = file_list("open-list");
+        let core = Arc::new(Core::new());
+        core.start_indexing(
+            vec![CrawlRoot {
+                path: dir.0.clone(),
+                name: "T:".into(),
+            }],
+            false,
+            |_| {},
+        );
+        wait_for(&core, "the crawl", |s| s.state == "ready");
+        assert!(names(&core, "old-report").is_empty());
+        assert!(core.open_file_list(&dir.0.join("missing.efu")).is_err());
+        assert_eq!(
+            core.open_file_list(&list).unwrap(),
+            3,
+            "Z:, Archive, the file"
+        );
+        assert_eq!(names(&core, "report"), ["old-report.pdf"]);
+        assert_eq!(
+            core.status().file_list,
+            Some(list.to_string_lossy().into_owned())
+        );
+        assert!(core.close_file_list());
+        assert!(!core.close_file_list());
+        assert_eq!(core.status().file_list, None);
+        assert!(names(&core, "report").contains(&"report-2026.pdf".to_owned()));
         let _ = std::fs::remove_file(&list);
     }
 

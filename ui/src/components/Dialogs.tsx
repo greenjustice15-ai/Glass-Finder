@@ -21,6 +21,7 @@ import { bindings, COMMANDS, setKeys, usersOf } from "../keymap";
 import { actions, flagsOf, NO_FLAGS, OPTION_KEYS, OPTION_LABELS, useUi } from "../store";
 import { Button, Check, Dialog, Field, Select } from "./Dialog";
 import { Options } from "./Options";
+import { FileListEditor } from "./FileListEditor";
 
 function FlagChecks({ flags, onChange }: { flags: MatchFlags; onChange: (f: MatchFlags) => void }) {
   return (
@@ -907,6 +908,8 @@ export function Dialogs() {
       return <KeyboardShortcuts />;
     case "rename":
       return <AdvancedRename />;
+    case "fileListEditor":
+      return <FileListEditor />;
     case "undoHistory":
       return <UndoHistory />;
   }

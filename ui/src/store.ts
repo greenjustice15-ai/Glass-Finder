@@ -83,7 +83,8 @@ export type Dialog =
   | { kind: "addColumns" }
   | { kind: "keyboard" }
   | { kind: "rename" }
-  | { kind: "undoHistory" };
+  | { kind: "undoHistory" }
+  | { kind: "fileListEditor" };
 
 export interface UiState {
   request: SearchRequest;
@@ -702,6 +703,26 @@ export const actions = {
     } catch {
       // Keeps the old list.
     }
+  },
+  /** File > Open File List (EFU-008): searches run on the list until it is
+   * closed. `path` null asks with the Open dialog. */
+  async openFileList(path: string | null): Promise<void> {
+    try {
+      const opened = await api.openFileList(path);
+      if (!opened) return;
+      useUi.setState({ message: `File list ` });
+      actions.setStatus(await api.getStatus());
+      actions.search();
+    } catch (e) {
+      useUi.setState({ message: String(e) });
+    }
+  },
+  /** File > Close File List: back to the index. */
+  async closeFileList(): Promise<void> {
+    if (!(await api.closeFileList())) return;
+    useUi.setState({ message: null });
+    actions.setStatus(await api.getStatus());
+    actions.search();
   },
   /** Ctrl+S (ACT-018): every row, or the selection when `selection`. */
   async exportResults(selection: boolean): Promise<void> {

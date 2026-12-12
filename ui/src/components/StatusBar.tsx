@@ -10,6 +10,18 @@ function IndexText() {
   const status = useUi((s) => s.status);
   if (!status) return <span>Starting…</span>;
   const roots = status.roots.join(" ");
+  if (status.fileList) {
+    const name = status.fileList.split(/[\\/]/).pop() ?? status.fileList;
+    return (
+      <span
+        className="cursor-default font-medium"
+        title={`Searching the file list ${status.fileList}. Double-click to close it and search the index again.`}
+        onDoubleClick={() => void actions.closeFileList()}
+      >
+        File list: {name}
+      </span>
+    );
+  }
   if (status.state === "indexing" && status.snapshotSavedMs !== null) {
     const loaded = status.snapshotLoadMs !== null ? `, loaded in ${status.snapshotLoadMs} ms` : "";
     return (
