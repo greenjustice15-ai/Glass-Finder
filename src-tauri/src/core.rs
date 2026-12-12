@@ -495,6 +495,42 @@ pub struct Core {
     user: Mutex<UserData>,
     /// File actions that can be undone (M3.5).
     undo: Mutex<crate::fileops::UndoHistory>,
+    /// What is indexed besides the volumes, and what is left out (M3.7).
+    extras: Mutex<IndexExtras>,
+}
+
+/// A folder index (IDX-030): a root named by its full path.
+#[derive(Clone, Debug)]
+pub struct FolderRoot {
+    /// Where to list and the root's name (`D:\Projects`).
+    pub root: CrawlRoot,
+    /// Index the folders below too (`folder_subfolders`).
+    pub subfolders: bool,
+}
+
+/// What the app indexes besides the volumes it passes to
+/// [`Core::start_indexing`], and what every index leaves out (M3.7).
+#[derive(Clone, Debug, Default)]
+pub struct IndexExtras {
+    /// Folder indexes.
+    pub folders: Vec<FolderRoot>,
+    /// File lists (`.efu`) whose entries join the index.
+    pub file_lists: Vec<PathBuf>,
+    /// Exclusions.
+    pub exclusions: gf_engine::index::exclude::Exclusions,
+    /// The optional columns (`index_size`, `index_date_*`,
+    /// `index_attributes`).
+    pub columns: ColumnConfig,
+}
+
+impl IndexExtras {
+    /// The columns to build with: attributes too when hidden or system items
+    /// are left out.
+    pub fn build_columns(&self) -> ColumnConfig {
+        let mut c = self.columns;
+        c.attributes |= self.exclusions.needs_attributes();
+        c
+    }
 }
 
 impl std::fmt::Debug for dyn VolumeSource {
@@ -1143,19 +1179,25 @@ impl Core {
                     return;
                 }
                 let partials = first && !restored;
+                // The volumes and the folder indexes in one crawl (M3.7).
+                let extras = core.extras();
+                let mut all = roots.clone();
+                all.extend(extras.folders.iter().map(|f| f.root.clone()));
                 let options = CrawlOptions {
+                    columns: extras.build_columns(),
                     partial_every: partials.then_some(Duration::from_millis(750)),
                     ..CrawlOptions::default()
                 };
-                let done = crawl(&roots, &options, &progress, &cancel, |store| {
+                let done = crawl(&all, &options, &progress, &cancel, |store| {
                     if core.is_current(id) {
                         core.install(store, true);
                         core.announce(&*notify);
                     }
                 });
-                if let Ok(done) = done
+                if let Ok(mut done) = done
                     && core.is_current(id)
                 {
+                    core.finish_extras(&mut done.store, &extras);
                     core.install(done.store, false);
                     core.finish_run(done.elapsed, false);
                     core.announce(&*notify);
@@ -1163,6 +1205,100 @@ impl Core {
                 }
             })
             .expect("start the indexing thread");
+    }
+
+    /// Sets what is indexed besides the volumes and what is left out; the
+    /// next indexing run uses it (M3.7).
+    pub fn set_extras(&self, extras: IndexExtras) {
+        *lock(&self.extras) = extras;
+    }
+
+    /// The extras now.
+    pub fn extras(&self) -> IndexExtras {
+        lock(&self.extras).clone()
+    }
+
+    /// Crawls `volumes` (volumes the source does not serve) and the folder
+    /// indexes, reads the file lists and leaves out the exclusions: the
+    /// roots to graft next to the served volumes. `None` when there is
+    /// nothing besides them.
+    fn crawl_extras(&self, volumes: &[CrawlRoot], cancel: &AtomicBool) -> Option<Store> {
+        let extras = self.extras();
+        let mut roots: Vec<CrawlRoot> = volumes.to_vec();
+        roots.extend(extras.folders.iter().map(|f| f.root.clone()));
+        if roots.is_empty() && extras.file_lists.is_empty() {
+            return None;
+        }
+        let columns = extras.build_columns();
+        let mut store = if roots.is_empty() {
+            Store::new(columns)
+        } else {
+            let options = CrawlOptions {
+                columns,
+                ..CrawlOptions::default()
+            };
+            crawl(&roots, &options, &CrawlProgress::default(), cancel, |_| {})
+                .ok()?
+                .store
+        };
+        self.finish_extras(&mut store, &extras);
+        Some(store)
+    }
+
+    /// Folder depth limits, file lists and exclusions on a crawled store.
+    fn finish_extras(&self, store: &mut Store, extras: &IndexExtras) {
+        use gf_engine::index::exclude;
+        let flat: Vec<String> = extras
+            .folders
+            .iter()
+            .filter(|f| !f.subfolders)
+            .map(|f| f.root.name.to_lowercase())
+            .collect();
+        if !flat.is_empty() {
+            exclude::limit_depth(store, 1, |n| flat.contains(&n.to_lowercase()));
+        }
+        let options = gf_engine::efu::EfuReadOptions {
+            columns: store.config(),
+            base_dir: None,
+        };
+        for list in &extras.file_lists {
+            match gf_engine::efu::read_efu_file(list, &options) {
+                Ok(Ok((s, _))) => {
+                    if let Err(e) = exclude::graft(store, &s) {
+                        eprintln!("Glass Finder: file list {}: {e:?}", list.display());
+                    }
+                }
+                Ok(Err(e)) => eprintln!("Glass Finder: file list {}: {e:?}", list.display()),
+                Err(e) => eprintln!("Glass Finder: file list {}: {e}", list.display()),
+            }
+        }
+        exclude::apply(store, &extras.exclusions);
+    }
+
+    /// A journal change as the exclusions allow it: an item they leave out
+    /// becomes a removal (so it leaves the index if it was there).
+    fn filter_change(
+        ex: &gf_engine::index::exclude::Exclusions,
+        store: &Store,
+        map: &VolumeMap,
+        change: &RecordChange,
+    ) -> Option<RecordChange> {
+        let RecordChange::Upsert(s) = change else {
+            return None;
+        };
+        let first = s.names.first()?;
+        let name = first.name.as_name().to_string_lossy().into_owned();
+        let parent = map
+            .entry(store, first.parent.record)
+            .map(|p| store.full_path(p));
+        let path = parent.map_or_else(|| name.clone(), |p| format!("{p}\\{name}"));
+        ex.excludes(&path, &name, s.folder, s.meta.attributes)
+            .then_some(RecordChange::Remove(
+                gf_engine::source::ntfs::FileReference {
+                    record: s.record,
+                    sequence: s.sequence,
+                },
+            ))
     }
 
     fn is_current(&self, id: u64) -> bool {
@@ -1191,22 +1327,30 @@ impl Core {
             return false;
         };
         let available = source.volumes();
-        let letters: Option<Vec<u8>> = roots
+        // The volumes the source serves; the rest are crawled with the folder
+        // indexes and grafted next to them (M3.7).
+        let served_letter =
+            |r: &CrawlRoot| drive_letter(r).filter(|l| available.iter().any(|v| v.letter == *l));
+        let (served, rest): (Vec<CrawlRoot>, Vec<CrawlRoot>) = roots
             .iter()
-            .map(|r| drive_letter(r).filter(|l| available.iter().any(|v| v.letter == *l)))
-            .collect();
-        let Some(letters) = letters.filter(|l| !l.is_empty()) else {
+            .cloned()
+            .partition(|r| served_letter(r).is_some());
+        let letters: Vec<u8> = served.iter().filter_map(served_letter).collect();
+        if letters.is_empty() {
             return false;
-        };
+        }
+        let all = roots;
+        let roots = served.as_slice();
         if restored {
-            match self.replay(id, roots, &letters, &available, &source, notify) {
+            match self.replay(id, all, roots, &rest, &letters, &available, &source, notify) {
                 Ok(()) => return true,
                 Err(why) => eprintln!("Glass Finder: reading the volumes again: {why}"),
             }
         }
         let start = Instant::now();
         let scanned = lock(&self.crawling).scanned.clone();
-        let mut builder = NtfsBuilder::new(ColumnConfig::DEFAULT, 1 << 20);
+        let extras = self.extras();
+        let mut builder = NtfsBuilder::new(extras.build_columns(), 1 << 20);
         let mut starts = Vec::with_capacity(letters.len());
         for (root, &letter) in roots.iter().zip(&letters) {
             let volume = builder.add_volume(&root.name);
@@ -1234,6 +1378,21 @@ impl Core {
         if !self.is_current(id) {
             return true;
         }
+        let (mut store, mut maps) = (built.store, built.maps);
+        if let Some((_, ids)) = gf_engine::index::exclude::apply(&mut store, &extras.exclusions) {
+            for m in &mut maps {
+                m.remap(&ids);
+            }
+        }
+        let cancel = lock(&self.crawling).cancel.clone();
+        if let Some(x) = self.crawl_extras(&rest, &cancel)
+            && let Err(e) = gf_engine::index::exclude::graft(&mut store, &x)
+        {
+            eprintln!("Glass Finder: adding folder indexes and file lists: {e:?}");
+        }
+        if !self.is_current(id) {
+            return true;
+        }
         let now = gf_engine::source::crawler::filetime(SystemTime::now());
         let volumes: Vec<VolumeRecord> = roots
             .iter()
@@ -1248,9 +1407,9 @@ impl Core {
                 ..VolumeRecord::default()
             })
             .collect();
-        let sort = SortIndex::build(&built.store);
+        let sort = SortIndex::build(&store);
         self.install_index(Index {
-            store: built.store.clone(),
+            store: store.clone(),
             sort: sort.clone(),
             partial: false,
             saved_ms: None,
@@ -1258,16 +1417,7 @@ impl Core {
         });
         self.finish_run(start.elapsed(), true);
         self.go_live(
-            id,
-            roots,
-            &letters,
-            &starts,
-            built.store,
-            built.maps,
-            sort,
-            volumes,
-            &source,
-            notify,
+            id, all, &letters, &starts, store, maps, sort, volumes, &source, notify,
         );
         self.save_current();
         true
@@ -1279,10 +1429,13 @@ impl Core {
     /// when that cannot give the volumes' current content: the drives
     /// changed, a journal was recreated or no longer holds the checkpoint, or
     /// the snapshot has no MFT record numbers (written before M1.7).
+    #[allow(clippy::too_many_arguments, reason = "the whole replay setup")]
     fn replay(
         self: &Arc<Self>,
         id: u64,
+        all: &[CrawlRoot],
         roots: &[CrawlRoot],
+        rest: &[CrawlRoot],
         letters: &[u8],
         available: &[SourceVolume],
         source: &Arc<dyn VolumeSource>,
@@ -1337,16 +1490,44 @@ impl Core {
         let elapsed = lock(&self.crawling)
             .started
             .map_or(Duration::ZERO, |s| s.elapsed());
+        // The roots besides the volumes (folder indexes, crawled volumes,
+        // file lists) are read again and replace the saved ones (M3.7).
+        let mut store = store.clone();
+        let mut sort = index.sort.clone();
+        let names: Vec<String> = saved.iter().map(|v| v.name.to_lowercase()).collect();
+        let stale = gf_engine::index::exclude::delete_roots(&mut store, |n| {
+            !names.contains(&n.to_lowercase())
+        });
+        let cancel = lock(&self.crawling).cancel.clone();
+        let fresh = self.crawl_extras(rest, &cancel);
+        if let Some(x) = &fresh
+            && let Err(e) = gf_engine::index::exclude::graft(&mut store, x)
+        {
+            eprintln!("Glass Finder: adding folder indexes and file lists: {e:?}");
+        }
+        if !self.is_current(id) {
+            return Ok(());
+        }
+        if stale > 0 || fresh.is_some() {
+            sort = SortIndex::build(&store);
+            self.install_index(Index {
+                store: store.clone(),
+                sort: sort.clone(),
+                partial: false,
+                saved_ms: index.saved_ms,
+                volumes: saved.clone(),
+            });
+        }
         lock(&self.crawling).replay = true;
         self.finish_run(elapsed, true);
         self.go_live(
             id,
-            roots,
+            all,
             letters,
             &starts,
-            store.clone(),
+            store,
             maps,
-            index.sort.clone(),
+            sort,
             saved.clone(),
             source,
             notify,
@@ -1421,6 +1602,8 @@ impl Core {
         let spawned = std::thread::Builder::new()
             .name(format!("gf-follow-{}", char::from(letter)))
             .spawn(move || {
+                // Items the exclusions leave out stay out (M3.7).
+                let ex = core.extras().exclusions;
                 let end = source.follow(letter, start, &mut |usn, changes| {
                     let mut live = lock(&core.live);
                     let Some(l) = live.as_mut().filter(|l| l.id == id) else {
@@ -1428,7 +1611,12 @@ impl Core {
                     };
                     let mut stats = ApplyStats::default();
                     for c in &changes {
-                        l.maps[volume].apply(&mut l.store, c, &mut stats);
+                        let filtered = if ex.is_empty() {
+                            None
+                        } else {
+                            Self::filter_change(&ex, &l.store, &l.maps[volume], c)
+                        };
+                        l.maps[volume].apply(&mut l.store, filtered.as_ref().unwrap_or(c), &mut stats);
                     }
                     l.dirty |= stats.changed();
                     add_stats(&mut l.stats, &stats);
@@ -2045,6 +2233,115 @@ mod tests {
         assert_eq!((s.source, s.indexed, s.live_volumes), ("crawl", 8, 0));
     }
 
+    // ----- folder indexes, file lists and exclusions (M3.7) --------------------------
+
+    fn extras_for(
+        other: &TempDir,
+        list: &std::path::Path,
+        subfolders: bool,
+        ex: &str,
+        files: &str,
+    ) -> IndexExtras {
+        IndexExtras {
+            folders: vec![FolderRoot {
+                root: CrawlRoot {
+                    path: other.0.clone(),
+                    name: r"F:\Projects".into(),
+                },
+                subfolders,
+            }],
+            file_lists: vec![list.to_path_buf()],
+            exclusions: gf_engine::index::exclude::Exclusions::parse(
+                false, false, ex, "", "", files,
+            )
+            .unwrap(),
+            columns: ColumnConfig::DEFAULT,
+        }
+    }
+
+    fn file_list(tag: &str) -> PathBuf {
+        let list = std::env::temp_dir().join(format!("gf-app-{tag}-{}.efu", std::process::id()));
+        std::fs::write(
+            &list,
+            "Filename,Size\r\n\"Z:\\Archive\\old-report.pdf\",5\r\n",
+        )
+        .unwrap();
+        list
+    }
+
+    #[test]
+    fn folder_indexes_file_lists_and_exclusions_join_a_crawl() {
+        let dir = TempDir::new("extras-vol");
+        let other = TempDir::new("extras-folder");
+        let list = file_list("extras-crawl");
+        let core = Arc::new(Core::new());
+        core.set_extras(extras_for(&other, &list, false, "music", "*.txt"));
+        let roots = vec![CrawlRoot {
+            path: dir.0.clone(),
+            name: "T:".into(),
+        }];
+        core.start_indexing(roots, false, |_| {});
+        wait_for(&core, "the crawl", |s| s.state == "ready");
+        // The file list's entry, the volume's reports; the folder index
+        // without subfolders has only its first level.
+        assert_eq!(
+            names(&core, "report"),
+            [
+                "reports",
+                "old-report.pdf",
+                "Report-2025.pdf",
+                "report-2026.pdf"
+            ]
+        );
+        assert_eq!(names(&core, "docs"), ["docs", "docs"]);
+        assert!(names(&core, "song").is_empty(), "music is excluded");
+        assert!(names(&core, "notes").is_empty(), "*.txt is excluded");
+        let r = core.search(&request(r"F:\Projects\", "name", false));
+        assert_eq!(r.count, 1, "only docs below the folder index");
+        let _ = std::fs::remove_file(&list);
+    }
+
+    #[test]
+    fn served_volumes_get_extras_and_excluded_changes_stay_out() {
+        let other = TempDir::new("extras-served");
+        let list = file_list("extras-served");
+        let (tx, rx) = mpsc::channel();
+        let source = Arc::new(FakeSource::new(9, Some(rx)));
+        let core = Arc::new(Core::new().with_volume_source(source));
+        core.set_extras(extras_for(&other, &list, true, "", "*.tmp"));
+        core.start_indexing(vec![CrawlRoot::drive('T')], false, |_| {});
+        let s = wait_for(&core, "the scan", |s| {
+            s.state == "ready" && s.live_volumes == 1
+        });
+        assert_eq!(s.source, "service");
+        assert_eq!(
+            names(&core, "report"),
+            [
+                "reports",
+                "old-report.pdf",
+                "Report-2025.pdf",
+                "report-2026.pdf",
+                "report-2026.pdf"
+            ]
+        );
+        assert_eq!(names(&core, "song"), ["song.mp3"]);
+        tx.send(vec![
+            RecordChange::Upsert(rec(41, false, 30, "scratch.tmp", 1)),
+            RecordChange::Upsert(rec(42, false, 30, "kept.pdf", 1)),
+        ])
+        .unwrap();
+        // The excluded file counts as nothing: it was never in the index.
+        wait_for(&core, "the changes", |s| s.live_changes == 1);
+        let start = Instant::now();
+        while names(&core, "kept") != ["kept.pdf"] {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(QUIET_AFTER_TYPING + PUBLISH_EVERY);
+        }
+        assert!(names(&core, "scratch").is_empty());
+        drop(tx);
+        let _ = std::fs::remove_file(&list);
+    }
+
     // ----- replaying the journal at start (M1.7) ----------------------------------------
 
     /// A snapshot path, removed with its backup before and after the test.
@@ -2095,6 +2392,46 @@ mod tests {
             );
             std::thread::sleep(QUIET_AFTER_TYPING + PUBLISH_EVERY);
         }
+    }
+
+    #[test]
+    fn replaying_reads_the_folder_indexes_again() {
+        let file = SnapFile::new("replay-extras");
+        let other = TempDir::new("replay-extras");
+        let list = file_list("replay-extras");
+        let start = |extras: IndexExtras| {
+            let source = Arc::new(FakeSource::new(9, None));
+            let core =
+                Arc::new(Core::with_snapshot(file.0.clone()).with_volume_source(source.clone()));
+            core.set_extras(extras);
+            core.start_indexing(vec![CrawlRoot::drive('T')], true, |_| {});
+            wait_for(&core, "following", |s| {
+                s.state == "ready" && s.live_volumes == 1
+            });
+            core.save_current();
+            (core, source)
+        };
+        let (core, _) = start(extras_for(&other, &list, true, "", ""));
+        assert_eq!(names(&core, "song"), ["song.mp3"]);
+        drop(core);
+        // The folder changed while Glass Finder was not running; the next
+        // start replays the volume and reads the folder again.
+        std::fs::write(other.0.join("music").join("new-song.mp3"), b"x").unwrap();
+        let (core, source) = start(extras_for(&other, &list, true, "", ""));
+        assert_eq!(source.scans(), 0);
+        assert!(core.status().replay);
+        assert_eq!(names(&core, "song"), ["new-song.mp3", "song.mp3"]);
+        assert_eq!(
+            names(&core, "old-report"),
+            ["old-report.pdf"],
+            "the file list once"
+        );
+        drop(core);
+        // Without extras the saved folder index is dropped.
+        let (core, _) = start(IndexExtras::default());
+        assert!(names(&core, "song").is_empty());
+        assert_eq!(names(&core, "report"), ["report-2026.pdf"]);
+        let _ = std::fs::remove_file(&list);
     }
 
     #[test]

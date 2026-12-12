@@ -52,6 +52,43 @@ pub fn fixed_drives() -> Vec<char> {
     }
 }
 
+/// How a drive is attached (`GetDriveTypeW`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveKind {
+    /// A fixed disk.
+    Fixed,
+    /// A removable disk (USB sticks, card readers).
+    Removable,
+    /// A mapped network drive.
+    Remote,
+    /// CD-ROM, RAM disk or unknown.
+    Other,
+}
+
+/// A drive letter with its kind and file system (`NTFS`, `ReFS`, `FAT32`,
+/// `exFAT`; empty when there is no medium).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drive {
+    /// The letter.
+    pub letter: char,
+    /// How it is attached.
+    pub kind: DriveKind,
+    /// The file system name.
+    pub file_system: String,
+}
+
+/// Every drive letter in use with its kind and file system (M3.7).
+pub fn drives() -> Vec<Drive> {
+    #[cfg(windows)]
+    {
+        win::drives()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 /// Opens a file or folder the way Explorer's double-click does
 /// (`ShellExecuteW` with the default verb), on a thread of its own with COM
 /// initialised, as the shell asks. Returns at once; errors are shown by the
@@ -205,6 +242,63 @@ mod win {
         // SAFETY: `params` is fully initialised with its size; the strings are
         // NUL-terminated and outlive the call, which blocks until closed.
         unsafe { MessageBoxIndirectW(&params) };
+    }
+
+    pub fn drives() -> Vec<super::Drive> {
+        use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+        use windows_sys::Win32::System::WindowsProgramming::{DRIVE_REMOTE, DRIVE_REMOVABLE};
+        // SAFETY: no arguments; returns a bit mask of the drive letters.
+        let mask = unsafe { GetLogicalDrives() };
+        (0..26u8)
+            .filter(|i| mask & (1 << i) != 0)
+            .map(|i| char::from(b'A' + i))
+            .map(|letter| {
+                let root = wide(&format!("{letter}:\\"));
+                // SAFETY: `root` is a NUL-terminated `X:\` that outlives the call.
+                let kind = match unsafe { GetDriveTypeW(root.as_ptr()) } {
+                    DRIVE_FIXED => super::DriveKind::Fixed,
+                    DRIVE_REMOVABLE => super::DriveKind::Removable,
+                    DRIVE_REMOTE => super::DriveKind::Remote,
+                    _ => super::DriveKind::Other,
+                };
+                // A disconnected network drive can make the query wait; its file
+                // system does not decide anything (network drives are their own
+                // kind).
+                if kind == super::DriveKind::Remote {
+                    return super::Drive {
+                        letter,
+                        kind,
+                        file_system: String::new(),
+                    };
+                }
+                let mut fs = [0u16; 32];
+                // SAFETY: `root` is NUL-terminated; `fs` is a writable buffer of
+                // the length given; the other outputs are not asked for (null).
+                let ok = unsafe {
+                    GetVolumeInformationW(
+                        root.as_ptr(),
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        fs.as_mut_ptr(),
+                        fs.len() as u32,
+                    )
+                };
+                let n = fs.iter().position(|&c| c == 0).unwrap_or(fs.len());
+                let file_system = if ok != 0 {
+                    String::from_utf16_lossy(&fs[..n])
+                } else {
+                    String::new()
+                };
+                super::Drive {
+                    letter,
+                    kind,
+                    file_system,
+                }
+            })
+            .collect()
     }
 
     pub fn fixed_drives() -> Vec<char> {

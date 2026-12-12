@@ -4,7 +4,8 @@
 // page carries the shortcut editor of M3.4, the Advanced page every key.
 
 import { useEffect, useMemo, useState } from "react";
-import { api, type OptionDef, type OptionsDto } from "../api";
+import { api, type DriveRow, type OptionDef, type OptionsDto } from "../api";
+import { folderRows, folderValues, joinList, splitList } from "../indexlists";
 import { shortcutOf } from "../keys";
 import { actions } from "../store";
 import { Button, Dialog } from "./Dialog";
@@ -65,6 +66,135 @@ function HotkeyInput({ value, disabled, onChange }: { value: string; disabled: b
   );
 }
 
+/** A list setting: one row per item, Add (picker or typed), Remove. */
+function ListEditor({ pick, value, disabled, onChange }: { pick: "folder" | "file" | "text"; value: string; disabled: boolean; onChange: (v: string) => void }) {
+  const items = splitList(value);
+  const [typed, setTyped] = useState("");
+  const add = (item: string | null) => {
+    if (item && item.trim() !== "" && !items.includes(item.trim())) onChange(joinList([...items, item.trim()]));
+  };
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="max-h-40 min-h-12 overflow-auto rounded border border-neutral-300 dark:border-neutral-600">
+        {items.map((it, i) => (
+          <div key={it} className="flex items-center gap-2 border-b border-neutral-200 px-2 py-0.5 dark:border-neutral-700">
+            <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={it}>
+              {it}
+            </span>
+            <Button disabled={disabled} onClick={() => onChange(joinList(items.filter((_, j) => j !== i)))}>
+              Remove
+            </Button>
+          </div>
+        ))}
+      </div>
+      <div className="flex items-center gap-1">
+        <input className={`${INPUT} flex-1`} disabled={disabled} placeholder="Type a path or filter" value={typed} onChange={(e) => setTyped(e.target.value)} />
+        <Button
+          disabled={disabled || typed.trim() === ""}
+          onClick={() => {
+            add(typed);
+            setTyped("");
+          }}
+        >
+          Add
+        </Button>
+        {pick !== "text" && (
+          <Button disabled={disabled} onClick={() => void (pick === "folder" ? api.pickFolder() : api.pickFileList()).then(add, () => {})}>
+            {pick === "folder" ? "Add Folder..." : "Add File List..."}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The drives with their own include choice (OPTS-012). */
+function DrivesTable({ onChoice }: { onChoice: (values: [string, string][]) => void }) {
+  const [drives, setDrives] = useState<DriveRow[] | null>(null);
+  useEffect(() => {
+    void api.indexDrives().then(setDrives, () => setDrives([]));
+  }, []);
+  if (!drives) return <p>Reading the drives...</p>;
+  return (
+    <table className="w-full border-collapse">
+      <thead>
+        <tr className="text-left text-neutral-500">
+          <th className="px-2">Drive</th>
+          <th className="px-2">File system</th>
+          <th className="px-2">Kind</th>
+          <th className="px-2">Indexed</th>
+        </tr>
+      </thead>
+      <tbody>
+        {drives.map((d) => (
+          <tr key={d.letter} className="border-t border-neutral-200 dark:border-neutral-700">
+            <td className="px-2">{d.letter}:</td>
+            <td className="px-2">{d.fileSystem || "-"}</td>
+            <td className="px-2">{d.kind}</td>
+            <td className="px-2">
+              <input
+                type="checkbox"
+                disabled={d.family === "none" || d.family === "network"}
+                checked={d.included}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  void api.driveChoice(d.letter, on).then((values) => {
+                    onChoice(values);
+                    setDrives(drives.map((x) => (x.letter === d.letter ? { ...x, included: on } : x)));
+                  });
+                }}
+              />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** Folder indexes with their subfolder flags (OPTS-013). */
+function FoldersPage({ value, set }: { value: (k: string) => string; set: (k: string, v: string) => void }) {
+  const rows = folderRows(value("folders"), value("folder_subfolders"));
+  const save = (next: { path: string; subfolders: boolean }[]) => {
+    const [f, s] = folderValues(next);
+    set("folders", f);
+    set("folder_subfolders", s);
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-neutral-600 dark:text-neutral-300">
+        Folders are read when Glass Finder starts and when the settings change; each one becomes a root named by its path. Changes in them are not followed yet.
+      </p>
+      <div className="overflow-auto rounded border border-neutral-300 dark:border-neutral-600">
+        {rows.map((r, i) => (
+          <div key={r.path} className="flex items-center gap-2 border-b border-neutral-200 px-2 py-0.5 dark:border-neutral-700">
+            <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{r.path}</span>
+            <label className="flex items-center gap-1">
+              <input type="checkbox" checked={r.subfolders} onChange={(e) => save(rows.map((x, j) => (j === i ? { ...x, subfolders: e.target.checked } : x)))} />
+              Subfolders
+            </label>
+            <Button onClick={() => save(rows.filter((_, j) => j !== i))}>Remove</Button>
+          </div>
+        ))}
+      </div>
+      <div>
+        <Button
+          onClick={() =>
+            void api.pickFolder().then((p) => {
+              if (p && !rows.some((r) => r.path.toLowerCase() === p.toLowerCase())) save([...rows, { path: p, subfolders: true }]);
+            }, () => {})
+          }
+        >
+          Add Folder...
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Keys a page draws itself, so the generic rows leave them out. */
+const CUSTOM_KEYS = new Set(["folders", "folder_subfolders", "ntfs_volume_paths", "ntfs_volume_includes", "refs_volume_paths", "refs_volume_includes", "fat_volume_paths", "fat_volume_includes"]);
+
 function Setting({
   def,
   value,
@@ -104,6 +234,8 @@ function Setting({
         </select>
       ) : kind.type === "hotkey" ? (
         <HotkeyInput value={value} disabled={disabled} onChange={onChange} />
+      ) : kind.type === "list" ? (
+        <ListEditor pick={kind.pick} value={value} disabled={disabled} onChange={onChange} />
       ) : (
         <input
           className={`${INPUT} ${kind.type === "number" ? "w-24" : "w-full"}`}
@@ -286,7 +418,11 @@ export function Options({ page: first }: { page?: string }) {
             <Advanced dto={dto} value={value} onChange={set} />
           ) : (
             <>
-              {onPage.map((def) => (
+              {page === "folders" && <FoldersPage value={value} set={set} />}
+              {page === "volumes" && (
+                <DrivesTable onChoice={(values) => setEdits((e) => ({ ...e, ...Object.fromEntries(values) }))} />
+              )}
+              {onPage.filter((def) => !CUSTOM_KEYS.has(def.key)).map((def) => (
                 <Setting key={def.key} def={def} value={value(def.key)} onChange={(v) => set(def.key, v)} />
               ))}
               {page === "keyboard" && (
@@ -309,8 +445,8 @@ function IndexesPage() {
   return (
     <div className="flex flex-col gap-2">
       <p className="text-neutral-600 dark:text-neutral-300">
-        Glass Finder indexes every fixed NTFS and ReFS volume through the Glass Finder service, or by reading the folders when the service is not running.
-        Folder, FAT, network and file list indexes, exclusions and property indexing come with the indexing options (M3.7).
+        Glass Finder reads NTFS volumes through the Glass Finder service when it runs and follows their changes; other drives, folder indexes and file lists
+        are read when it starts and when these settings change. Changing what is indexed, or which columns, indexes again.
       </p>
       <div>
         <Button onClick={() => void api.rebuildIndex()}>Force Rebuild</Button>

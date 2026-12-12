@@ -291,6 +291,10 @@ export const api = {
   setOptions: (values: [string, string][]) => invoke<void>("set_options", { values }),
   exportSettings: () => invoke<string | null>("export_settings"),
   importSettings: () => invoke<[number, string[]] | null>("import_settings"),
+  indexDrives: () => invoke<DriveRow[]>("index_drives"),
+  driveChoice: (letter: string, on: boolean) => invoke<[string, string][]>("drive_choice", { letter, on }),
+  pickFolder: () => invoke<string | null>("pick_folder"),
+  pickFileList: () => invoke<string | null>("pick_file_list"),
   appInfo: () => invoke<AppInfo>("app_info"),
   benchmarkDone: (report: unknown) => invoke<void>("benchmark_done", { report }),
 };
@@ -309,7 +313,8 @@ export type OptionKind =
   | { type: "number"; min: number; max: number }
   | { type: "text" }
   | { type: "choice"; options: [string, string][] }
-  | { type: "hotkey" };
+  | { type: "hotkey" }
+  | { type: "list"; pick: "folder" | "file" | "text" };
 
 /** One setting of the Options dialog. */
 export interface OptionDef {
@@ -328,4 +333,13 @@ export interface OptionsDto {
   pages: [string, string][];
   options: OptionDef[];
   values: [string, string, string][];
+}
+
+/** A drive for the volume pages of the Options (M3.7). */
+export interface DriveRow {
+  letter: string;
+  kind: "fixed" | "removable" | "remote" | "other";
+  fileSystem: string;
+  family: "ntfs" | "refs" | "fat" | "network" | "none";
+  included: boolean;
 }

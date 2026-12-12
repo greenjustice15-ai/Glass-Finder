@@ -25,6 +25,9 @@ pub enum Kind {
     },
     /// A keyboard shortcut (`Ctrl+Alt+Space`).
     Hotkey,
+    /// A list in Everything's form (`"a,b",c`): `pick` is `folder`, `file`
+    /// or `text` (typed only).
+    List { pick: &'static str },
 }
 
 /// One setting of the dialog.
@@ -59,6 +62,10 @@ pub const PAGES: &[(&str, &str)] = &[
     ("keyboard", "Keyboard"),
     ("history", "History"),
     ("indexes", "Indexes"),
+    ("volumes", "NTFS, ReFS, FAT, Network"),
+    ("folders", "Folders"),
+    ("filelists", "File Lists"),
+    ("exclude", "Exclude"),
     ("advanced", "Advanced"),
 ];
 
@@ -526,7 +533,138 @@ pub const OPTIONS: &[OptionDef] = &[
             max: 36_500,
         },
     ),
+    // Indexes, volumes, folders, file lists, exclude (M3.7).
+    o("index_size", "indexes", "Index file size", B),
+    o("index_date_modified", "indexes", "Index date modified", B),
+    o("index_date_created", "indexes", "Index date created", B),
+    o("index_date_accessed", "indexes", "Index date accessed", B),
+    o("index_attributes", "indexes", "Index attributes", B),
+    o(
+        "auto_include_fixed_volumes",
+        "volumes",
+        "Automatically include new fixed NTFS volumes",
+        B,
+    ),
+    o(
+        "auto_include_removable_volumes",
+        "volumes",
+        "Automatically include new removable NTFS volumes",
+        B,
+    ),
+    o(
+        "auto_include_fixed_refs_volumes",
+        "volumes",
+        "Automatically include new fixed ReFS volumes",
+        B,
+    ),
+    o(
+        "auto_include_removable_refs_volumes",
+        "volumes",
+        "Automatically include new removable ReFS volumes",
+        B,
+    ),
+    o(
+        "auto_include_fixed_fat_volumes",
+        "volumes",
+        "Automatically include new fixed FAT and exFAT volumes",
+        B,
+    ),
+    o(
+        "auto_include_removable_fat_volumes",
+        "volumes",
+        "Automatically include new removable FAT and exFAT volumes",
+        B,
+    ),
+    o(
+        "auto_include_remote_volumes",
+        "volumes",
+        "Automatically include mapped network drives",
+        B,
+    ),
+    o(
+        "ntfs_volume_paths",
+        "volumes",
+        "NTFS drives with their own choice",
+        LIST,
+    ),
+    o(
+        "ntfs_volume_includes",
+        "volumes",
+        "Their choices (1 include, 0 leave out)",
+        T,
+    ),
+    o(
+        "refs_volume_paths",
+        "volumes",
+        "ReFS drives with their own choice",
+        LIST,
+    ),
+    o("refs_volume_includes", "volumes", "Their choices", T),
+    o(
+        "fat_volume_paths",
+        "volumes",
+        "FAT drives with their own choice",
+        LIST,
+    ),
+    o("fat_volume_includes", "volumes", "Their choices", T),
+    o(
+        "folders",
+        "folders",
+        "Folders",
+        Kind::List { pick: "folder" },
+    ),
+    o(
+        "folder_subfolders",
+        "folders",
+        "Index subfolders (1 or 0 per folder)",
+        T,
+    ),
+    o(
+        "filelists",
+        "filelists",
+        "File lists",
+        Kind::List { pick: "file" },
+    ),
+    o("exclude_list_enabled", "exclude", "Enable exclude list", B),
+    o(
+        "exclude_hidden_files_and_folders",
+        "exclude",
+        "Exclude hidden files and folders",
+        B,
+    ),
+    o(
+        "exclude_system_files_and_folders",
+        "exclude",
+        "Exclude system files and folders",
+        B,
+    ),
+    o(
+        "exclude_folders",
+        "exclude",
+        "Exclude folders (paths, or filters with * ? or regex:)",
+        Kind::List { pick: "folder" },
+    ),
+    o(
+        "include_only_folders",
+        "exclude",
+        "Include only these folders",
+        Kind::List { pick: "folder" },
+    ),
+    o(
+        "include_only_files",
+        "exclude",
+        "Include only files (; list, * ? or regex:)",
+        T,
+    ),
+    o(
+        "exclude_files",
+        "exclude",
+        "Exclude files (; list, * ? or regex:)",
+        T,
+    ),
 ];
+
+const LIST: Kind = Kind::List { pick: "text" };
 
 const CONTEXT: Kind = Kind::Choice {
     options: &[("1", "Show"), ("2", "Show with Shift"), ("0", "Hide")],

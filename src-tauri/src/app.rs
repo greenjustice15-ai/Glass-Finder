@@ -14,7 +14,6 @@ use crate::core::{Core, IndexStatus, Notice, RowsReply, SearchReply, SearchReque
 use crate::userapi;
 use crate::userdata::UserData;
 use gf_engine::index::snapshot;
-use gf_engine::source::crawler::CrawlRoot;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -569,14 +568,76 @@ async fn get_options(state: State<'_, AppState>) -> Result<crate::options::Optio
 /// is set when one is not valid.
 #[tauri::command]
 async fn set_options(
+    app: AppHandle,
     state: State<'_, AppState>,
     values: Vec<(String, String)>,
 ) -> Result<(), String> {
     if let Some(p) = values.iter().find_map(|(k, v)| crate::options::check(k, v)) {
         return Err(p);
     }
+    // A changed index setting means indexing again (EXC-004, M3.7).
+    let reindex = values
+        .iter()
+        .any(|(k, _)| crate::indexing::KEYS.contains(&k.as_str()));
     userapi::set_settings(&state.core, values);
+    if reindex {
+        start_indexing(&app, false);
+    }
     Ok(())
+}
+
+/// The drives for the volume pages of the Options (M3.7).
+#[tauri::command]
+async fn index_drives(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::indexing::DriveRow>, String> {
+    let drives = tauri::async_runtime::spawn_blocking(system_drives)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(crate::indexing::drive_rows(
+        &state.core.user().settings,
+        &drives,
+    ))
+}
+
+/// The settings that include or leave out one drive, for the dialog to save
+/// with its other changes.
+#[tauri::command]
+async fn drive_choice(
+    state: State<'_, AppState>,
+    letter: char,
+    on: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let drives = tauri::async_runtime::spawn_blocking(system_drives)
+        .await
+        .map_err(|e| e.to_string())?;
+    let d = drives
+        .iter()
+        .find(|d| d.letter == letter)
+        .ok_or("no such drive")?;
+    let mut s = state.core.user().settings.clone();
+    crate::indexing::set_included(&mut s, d, on);
+    Ok(crate::indexing::KEYS
+        .iter()
+        .filter(|k| k.contains("_volume_"))
+        .map(|k| ((*k).to_owned(), s.get(k)))
+        .collect())
+}
+
+/// A folder from the folder picker (Options > Folders, M3.7).
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+    on_main(&app, |hwnd| {
+        gf_winapp::shell::pick_folder(hwnd, "Add Folder")
+    })
+}
+
+/// A file list from the Open dialog (Options > File Lists, M3.7).
+#[tauri::command]
+async fn pick_file_list(app: AppHandle) -> Result<Option<String>, String> {
+    on_main(&app, |hwnd| {
+        gf_winapp::shell::open_file(hwnd, "Add File List", &[("File lists", "efu")])
+    })
 }
 
 /// Tools > Export Settings: the settings to a file chosen in Save As.
@@ -829,12 +890,33 @@ fn toggle_main(app: &AppHandle) {
     }
 }
 
+/// The drives the system has, for the indexing plan.
+fn system_drives() -> Vec<crate::indexing::Drive> {
+    use crate::indexing::{Drive, DriveKind};
+    gf_winapp::drives()
+        .into_iter()
+        .map(|d| Drive {
+            letter: d.letter,
+            kind: match d.kind {
+                gf_winapp::DriveKind::Fixed => DriveKind::Fixed,
+                gf_winapp::DriveKind::Removable => DriveKind::Removable,
+                gf_winapp::DriveKind::Remote => DriveKind::Remote,
+                gf_winapp::DriveKind::Other => DriveKind::Other,
+            },
+            file_system: d.file_system,
+        })
+        .collect()
+}
+
 fn start_indexing(app: &AppHandle, first: bool) {
     let state = app.state::<AppState>();
-    let roots: Vec<CrawlRoot> = gf_winapp::fixed_drives()
-        .into_iter()
-        .map(CrawlRoot::drive)
-        .collect();
+    // What to index, from the settings (M3.7).
+    let (roots, extras, problems) =
+        crate::indexing::plan(&state.core.user().settings, &system_drives());
+    for p in problems {
+        eprintln!("Glass Finder: {p}");
+    }
+    state.core.set_extras(extras);
     let handle = app.clone();
     state
         .core
@@ -1001,6 +1083,10 @@ pub fn run() {
             export_results,
             open_rows,
             set_zoom,
+            index_drives,
+            drive_choice,
+            pick_folder,
+            pick_file_list,
             get_options,
             set_options,
             export_settings,
