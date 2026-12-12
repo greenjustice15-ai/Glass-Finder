@@ -260,6 +260,16 @@ Code: `gf_engine::efu::{export, ExportFormat, ExportColumn, write_efu_entries}`;
 - **Export writes raw values** in the engine (`efu::export`), with the columns and their kinds from the app, so the same code serves the window, the command line (M3.8) and IPC (M3.9).
 - **Not built in this part.** Everything's per-item context menu settings and `custom_open_commands` (M3.6), the command-line rename and copy forms (M3.8), restoring from the Recycle Bin, reading properties on demand (P5).
 
+#### Decisions made in M3.6 (Options)
+
+Code: `options.rs` in the app (`OPTIONS`, `PAGES`, `check`, `describe`, `exported`, `import`, `restore_page`, `syntax`, `typed_text`), the commands `get_options`, `set_options`, `export_settings`, `import_settings` and `set_zoom`, `gf_winapp::shell::open_file`; in the UI `components/Options.tsx` and `appearance.ts`.
+
+- **One list describes the dialog.** Each setting has its key, page, label, kind (on or off, number with a range, text, choice, hotkey), and, when Glass Finder does not act on it yet, the milestone that will; the UI draws the pages from it, so a setting is added in one place. A test keeps the list and the defaults in `settings.rs` in step.
+- **Checked twice, saved once.** The dialog checks values as they are typed and the server checks them again; one invalid value saves nothing. OK saves and closes, Apply saves; Restore Defaults fills the page's defaults for OK to save.
+- **Most settings apply at once.** The window reads the settings it already loads, so search as you type, the delay, the view, the theme and the scale change at once; the syntax settings reach the engine through `options::syntax` on every search. The tray, background and hotkeys are read when the app starts (they are set up once), and the dialog says so.
+- **The look is CSS variables.** The theme sets `.dark` on the root (Tailwind's dark variant is class-based now), the accent colour and the row font size are variables, and the row height follows the font; the scale is the WebView's zoom, and the context menu's position is scaled with it.
+- **Import takes known keys only.** Import applies keys that have a default and a valid value, names the rest, and leaves the lists and the history alone (they have files of their own, as Everything's wizard leaves them out).
+
 
 ### 3.4 Memory budget and the WebView2 caveat
 

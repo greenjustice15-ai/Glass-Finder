@@ -645,6 +645,7 @@ Started 2026-12-09, right after M1.4. M3.1 (full grammar, estimated 7 units, abo
 | M3.3 Search features | Done locally: filters, bookmarks, user macros, search and run history in Everything's CSV files, the global regex toggle, Advanced Search, highlighting options; menus, dialogs and shortcuts in the UI | 2026-12-11 | f4b2b76 |
 | M3.4 Results view | Done locally: any column, secondary and tertiary sorts, sort-mix, columns shown, moved, resized and saved, size formats, multi-selection, type-ahead, selection size in the status bar, editable keyboard shortcuts, Edit, View and Tools menus | 2026-12-11 | b0dac5c, 6e556f2 |
 | M3.5 File actions | Done locally: copy, cut and paste of files, Recycle Bin and permanent delete, rename in place, Advanced Rename, Copy To, Move To, Properties, the Explorer context menu, drag out, undo, export in eight formats, open commands | 2026-12-12 | 01f81b0 |
+| M3.6 Options | Done locally: the Options dialog with twelve pages from one list, checks on both sides, Restore Defaults, Advanced, export and import; search, view, theme, scale, tray, hotkey and Home settings applied | 2026-12-12 | fb0bbd1 |
 
 ### M3.1a Values and the indexed columns
 
@@ -1131,3 +1132,44 @@ Design: ARCHITECTURE 3.3 ("Decisions made in M3.5"); PARITY 3.6, 4.2 and 5; D-05
 - Undo does not restore items from the Recycle Bin (VERIFY what Everything 1.5 does); undo of a copy moves the copies to the Recycle Bin.
 - The export's value formats are Glass Finder's own (D-054, VERIFY against Everything's CSV export).
 - `custom_open_commands`, `explore_*_command2`, `context_menu_remove_verbs` and the per-item settings of Everything's own menu items come with the Options (M3.6); the command-line forms of rename, copy and move with M3.8; reading properties on demand (Ctrl+E) with P5.
+
+### M3.6 Options
+
+Design: ARCHITECTURE 3.3 ("Decisions made in M3.6"); PARITY section 6; D-055 (options).
+
+**Built**
+
+- App, `options.rs`: the twelve pages (General, UI, Home, Search, Results, View, Context Menu, Fonts and Colors, Keyboard, History, Indexes, Advanced) and 74 settings with their kinds, ranges and choices; settings Glass Finder does not act on yet are greyed with the milestone that will; checks, export, import, Restore Defaults per page. 51 new defaults in `settings.rs`.
+- Search page: `options::syntax` gives every search the wildcard, literal operator and precedence settings; forward slashes become backslashes outside regex searches; search as you type (off: Enter searches) and the search delay; select the search on the first click; focus the search when the window is activated.
+- Home page: match options, search text, sort and columns from the defaults or the last values (the match options are kept under Everything's `match_*` keys).
+- UI and View pages: run in background (off: closing exits), tray icon, single or double click on the tray, the toggle and show window hotkeys from the settings, the UI scale (WebView zoom); alternate rows, the row under the mouse, the selected item in the status bar.
+- Results page: hide results when the search is empty, single-click open, double-click in the path column; the M3.4 and M3.5 settings in one place.
+- Context Menu page: Glass Finder's four items shown, shown with Shift or hidden; shell verbs removed from the Explorer menu.
+- Fonts and Colors: theme (user default, dark, light) through a class-based dark variant, the result font size with the row height following, the accent colour.
+- Keyboard page: the hotkeys and the shortcut editor of M3.4; History page: the History Options of M3.3; Indexes page: Force Rebuild; Advanced page: every key with filter, only modified, edit and reset.
+- Tools > Options (Ctrl+P); History Options opens the History page.
+
+**Tests**
+
+- `options::tests` (4): every setting has a valid default on a known page and no key twice; values are checked by kind; the Search settings change the syntax and the typed text; export, import (unknown keys skipped, invalid values named) and Restore Defaults.
+- UI: `appearance.test.ts` (theme, accent, row height) and `options.test.ts` (changed values only, the same checks as the server, Home start values).
+
+**Results** The engine did not change (the options reach it through `SearchOptions`, which M3.1 already had), so `bench_report` was not run again; the window's benchmark mode uses the default row height, which is unchanged at 22 px.
+
+**Commands and results**
+
+| Command | Result |
+|---|---|
+| `cargo test --workspace` | Exit 0, 352 tests in 33 binaries |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` | Exit 0 |
+| `cargo deny check` | `advisories ok, bans ok, licenses ok, sources ok` |
+| `npx tsc --noEmit`, `npx vitest run`, `npx vite build` (in `ui`) | Exit 0; 32 tests in 10 files; 316 kB of JavaScript |
+
+**Limits**
+
+- Not seen in a window: the dialog, the theme switch, the zoom and the tray clicks were checked by the build, type checks and tests only.
+- The General page's installs (startup, shortcuts, URL protocol, EFU association, folder menu) are greyed until M3.11, which installs them only after asking; the index pages (FAT, NTFS, ReFS, network, folders, file lists, properties, exclude) come with M3.7, the server pages with M3.10.
+- The key names of D-055 that Everything's binary does not show are Glass Finder's own (VERIFY against an Everything.ini).
+- Font family, per-state colours, auto scroll, underline icon titles and a command per context menu item come with P4.
