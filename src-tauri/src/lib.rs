@@ -13,9 +13,11 @@
 //! installed (MFT, then live USN updates), otherwise with the folder crawler.
 //! The saved index is shown at start while that runs.
 
+pub mod actions;
 pub mod cli;
 pub mod columns;
 pub mod core;
+pub mod fileops;
 pub mod settings;
 pub mod userapi;
 pub mod userdata;

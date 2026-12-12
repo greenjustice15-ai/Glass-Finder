@@ -96,8 +96,26 @@ function useMenus(): { name: string; items: Item[] }[] {
     SEP,
     { label: "History Options...", run: () => actions.openDialog({ kind: "historyOptions" }) },
   ];
+  const undoLabels = useUi((s) => s.undoLabels);
+  const file: Item[] = [
+    { label: "Export...", keys: k("file.export"), run: () => void actions.exportResults(false) },
+    { label: "Export Selection...", run: () => void actions.exportResults(true) },
+  ];
   const edit: Item[] = [
+    { label: undoLabels[0] ?? "Undo", keys: k("edit.undo"), disabled: undoLabels.length === 0, run: () => void actions.undo() },
+    { label: "Undo History...", run: () => actions.openDialog({ kind: "undoHistory" }) },
+    SEP,
+    { label: "Cut", keys: k("list.cutFiles"), run: () => void actions.copyFiles(true) },
+    { label: "Copy", keys: k("list.copyFiles"), run: () => void actions.copyFiles(false) },
+    { label: "Paste", keys: k("list.paste"), run: () => void actions.pasteFiles() },
     { label: "Copy Full Path", keys: k("list.copyPath"), run: () => void actions.copyPath(actions.target()) },
+    SEP,
+    { label: "Rename...", keys: k("list.rename"), run: () => actions.startRename() },
+    { label: "Advanced Rename...", run: () => actions.openDialog({ kind: "rename" }) },
+    { label: "Copy To...", keys: k("list.copyTo"), run: () => void actions.transfer("copy") },
+    { label: "Move To...", keys: k("list.moveTo"), run: () => void actions.transfer("move") },
+    { label: "Delete", keys: k("list.delete"), run: () => void actions.deleteFiles(false) },
+    { label: "Properties", keys: k("list.properties"), run: () => void actions.properties() },
     SEP,
     { label: "Select All", keys: k("list.selectAll"), run: () => actions.selectAll() },
     { label: "Invert Selection", keys: k("list.invertSelection"), run: () => actions.invertSelection() },
@@ -120,6 +138,7 @@ function useMenus(): { name: string; items: Item[] }[] {
   ];
   const tools: Item[] = [{ label: "Keyboard Shortcuts...", keys: k("tools.keyboard"), run: () => actions.openDialog({ kind: "keyboard" }) }];
   return [
+    { name: "File", items: file },
     { name: "Edit", items: edit },
     { name: "View", items: view },
     { name: "Search", items: search },

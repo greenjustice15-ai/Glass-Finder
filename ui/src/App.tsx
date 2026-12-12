@@ -56,9 +56,38 @@ function runCommand(id: string, input: HTMLInputElement | null): void {
     case "list.copyPath":
       return void actions.copyPath(actions.target());
     case "list.openPath":
-      return void actions.open(actions.target(), true);
+      return void actions.openSelection(true);
     case "tools.keyboard":
       return actions.openDialog({ kind: "keyboard" });
+    case "list.copyFiles":
+      return void actions.copyFiles(false);
+    case "list.cutFiles":
+      return void actions.copyFiles(true);
+    case "list.paste":
+      return void actions.pasteFiles();
+    case "list.delete":
+      return void actions.deleteFiles(false);
+    case "list.deletePermanently":
+      return void actions.deleteFiles(true);
+    case "list.rename":
+      return actions.startRename();
+    case "list.properties":
+      return void actions.properties();
+    case "list.contextMenu": {
+      const row = actions.target();
+      const el = document.querySelector(`[aria-rowindex="${row + 1}"]`)?.getBoundingClientRect();
+      return void actions.shellMenu(row, el ? [el.left + 40, el.bottom] : null, false);
+    }
+    case "list.copyTo":
+      return void actions.transfer("copy");
+    case "list.moveTo":
+      return void actions.transfer("move");
+    case "edit.undo":
+      return void actions.undo();
+    case "file.export":
+      return void actions.exportResults(false);
+    case "view.reload":
+      return actions.search();
   }
 }
 
@@ -106,7 +135,7 @@ function typeAheadKey(e: KeyboardEvent): boolean {
 /** Keyboard handling for the whole window, Everything-style. */
 function onKeyDown(e: KeyboardEvent, input: HTMLInputElement | null): void {
   const s = useUi.getState();
-  if (s.dialog) return;
+  if (s.dialog || s.renaming !== null) return;
   if (commandKeys(e, input)) return;
   const ctrl = e.ctrlKey || e.metaKey;
   const page = pageRows(ROW_HEIGHT, Math.max(ROW_HEIGHT, window.innerHeight - 90));
@@ -151,7 +180,7 @@ function onKeyDown(e: KeyboardEvent, input: HTMLInputElement | null): void {
       // Enter in the search box selects the most-run result and moves to
       // the list (HIST-008); in the list it opens the selection.
       if (document.activeElement === input && !ctrl && !e.shiftKey) void actions.enterFromSearch();
-      else void actions.open(actions.target(), ctrl);
+      else void actions.openSelection(ctrl);
       return;
     case "Escape":
       e.preventDefault();

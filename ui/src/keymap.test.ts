@@ -19,6 +19,14 @@ describe("keymap", () => {
     // Ctrl+A selects text in the search box and rows in the list.
     expect(commandFor(key("a", { ctrl: true }, "KeyA"), "search", {})).toBeNull();
     expect(commandFor(key("a", { ctrl: true }, "KeyA"), "list", {})).toBe("list.selectAll");
+    // File actions work in the list only (M3.5).
+    expect(commandFor(key("Delete"), "list", {})).toBe("list.delete");
+    expect(commandFor(key("Delete", { shift: true }), "list", {})).toBe("list.deletePermanently");
+    expect(commandFor(key("Delete"), "search", {})).toBeNull();
+    expect(commandFor(key("c", { ctrl: true }, "KeyC"), "search", {})).toBeNull();
+    expect(commandFor(key("Insert", { shift: true }), "list", {})).toBe("list.paste");
+    expect(commandFor(key("Enter", { alt: true }), "list", {})).toBe("list.properties");
+    expect(commandFor(key("F2"), "list", {})).toBe("list.rename");
   });
 
   it("changes keys, saves them and falls back to the defaults", () => {

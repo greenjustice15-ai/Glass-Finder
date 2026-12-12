@@ -8,13 +8,15 @@
 
 pub(crate) mod csv;
 mod date;
+mod export;
 mod read;
 mod write;
 
+pub use export::{ExportColumn, ExportFormat, export, iso8601};
 pub use read::{
     EfuError, EfuReadOptions, EfuReport, SkipReason, SkippedRow, read_efu, read_efu_file,
 };
-pub use write::write_efu;
+pub use write::{write_efu, write_efu_entries};
 
 #[cfg(test)]
 mod tests;

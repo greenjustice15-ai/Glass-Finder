@@ -61,6 +61,32 @@ export interface Row {
   values?: (number | string | null)[];
 }
 
+/** Inclusive row ranges (a selection). */
+export type Ranges = [number, number][];
+
+/** What a file action did (src-tauri/src/actions.rs). */
+export interface Outcome {
+  finished: boolean;
+  message: string;
+  failed: [string, string][];
+}
+
+/** A planned rename and its problem, if any. */
+export interface PlannedRename {
+  from: string;
+  to: string;
+  problem: string | null;
+}
+
+/** How the multi-file rename makes names (src-tauri/src/fileops.rs). */
+export type RenameRule =
+  | { mode: "format"; old: string; new: string }
+  | { mode: "replace"; find: string; replace: string; matchCase: boolean }
+  | { mode: "regex"; pattern: string; replace: string; matchCase: boolean }
+  | { mode: "case"; case: "upper" | "lower" | "title" }
+  | { mode: "number"; before: string; after: string; start: number; step: number; digits: number; keepExtension: boolean }
+  | { mode: "list"; names: string[] };
+
 /** A column the results can show (src-tauri/src/columns.rs). */
 export interface ColumnInfo {
   name: string;
@@ -212,6 +238,28 @@ export const api = {
   getColumns: () => invoke<ColumnInfo[]>("get_columns"),
   findRow: (viewId: number, prefix: string, from: number) =>
     invoke<number | null>("find_row", { viewId, prefix, from }),
+  selectedPaths: (viewId: number, ranges: Ranges) => invoke<string[]>("selected_paths", { viewId, ranges }),
+  copyFiles: (viewId: number, ranges: Ranges, cut: boolean) => invoke<number>("copy_files", { viewId, ranges, cut }),
+  pasteFiles: (viewId: number, row: number) => invoke<Outcome>("paste_files", { viewId, row }),
+  deleteFiles: (viewId: number, ranges: Ranges, permanent: boolean) =>
+    invoke<Outcome>("delete_files", { viewId, ranges, permanent }),
+  renameItems: (viewId: number, ranges: Ranges, names: string[]) =>
+    invoke<Outcome>("rename_items", { viewId, ranges, names }),
+  renamePreview: (viewId: number, ranges: Ranges, rule: RenameRule) =>
+    invoke<PlannedRename[]>("rename_preview", { viewId, ranges, rule }),
+  renameMany: (viewId: number, ranges: Ranges, rule: RenameRule) =>
+    invoke<Outcome>("rename_many", { viewId, ranges, rule }),
+  transferFiles: (viewId: number, ranges: Ranges, op: "copy" | "move", folder: string | null) =>
+    invoke<Outcome | null>("transfer_files", { viewId, ranges, op, folder }),
+  showProperties: (viewId: number, ranges: Ranges) => invoke<void>("show_properties", { viewId, ranges }),
+  shellMenu: (viewId: number, ranges: Ranges, at: [number, number] | null, extended: boolean, own: string[]) =>
+    invoke<string>("shell_menu", { viewId, ranges, at, extended, own }),
+  dragOut: (viewId: number, ranges: Ranges) => invoke<boolean>("drag_out", { viewId, ranges }),
+  undoLast: () => invoke<Outcome>("undo_last"),
+  undoList: () => invoke<string[]>("undo_list"),
+  exportResults: (viewId: number, ranges: Ranges, columns: string[]) =>
+    invoke<string | null>("export_results", { viewId, ranges, columns }),
+  openRows: (viewId: number, ranges: Ranges, reveal: boolean) => invoke<number>("open_rows", { viewId, ranges, reveal }),
   selectionSummary: (viewId: number, ranges: [number, number][], includeFolders: boolean) =>
     invoke<SelectionSummary | null>("selection_summary", { viewId, ranges, includeFolders }),
   getStatus: () => invoke<IndexStatus>("get_status"),

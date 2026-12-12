@@ -8,6 +8,7 @@
 //! `index_status` (indexing progress), `focus_search` (the window was shown by
 //! the hotkey, the tray or a second start).
 
+use crate::actions;
 use crate::cli::{Benchmark, Launch};
 use crate::core::{Core, IndexStatus, Notice, RowsReply, SearchReply, SearchRequest};
 use crate::userapi;
@@ -127,6 +128,415 @@ async fn open_result(
         gf_winapp::shell_open(&path);
     }
     Ok(())
+}
+
+// File actions (M3.5): the Windows shell behind `actions::Shell`, run off
+// the async runtime with COM, and the pickers and menus on the UI thread.
+
+/// The Windows shell, with dialogs owned by the main window.
+struct WinShell(isize);
+
+impl actions::Shell for WinShell {
+    fn run(
+        &self,
+        op: actions::Op,
+        sources: &[String],
+        to: &[String],
+        paired: bool,
+    ) -> Result<bool, String> {
+        use gf_winapp::shell::FileOp;
+        let op = match op {
+            actions::Op::Copy => FileOp::Copy,
+            actions::Op::Move => FileOp::Move,
+            actions::Op::Recycle => FileOp::Recycle,
+            actions::Op::Delete => FileOp::Delete,
+        };
+        gf_winapp::shell::file_operation(self.0, op, sources, to, paired, false)
+    }
+}
+
+/// The main window's handle, as a number (0 when there is none).
+fn main_hwnd(app: &AppHandle) -> isize {
+    app.get_webview_window(MAIN)
+        .and_then(|w| w.hwnd().ok())
+        .map_or(0, |h| h.0 as isize)
+}
+
+/// Runs `f` with the main window's handle on the UI thread and waits.
+fn on_main<T: Send + 'static>(
+    app: &AppHandle,
+    f: impl FnOnce(isize) -> T + Send + 'static,
+) -> Result<T, String> {
+    let hwnd = main_hwnd(app);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f(hwnd));
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv().map_err(|e| e.to_string())
+}
+
+/// Runs `f` on a blocking thread with COM, as the shell asks.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || gf_winapp::shell::with_com(f))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// At most this many items per action.
+const MAX_ITEMS: usize = 100_000;
+
+fn selected(
+    state: &AppState,
+    view_id: u64,
+    ranges: &[(u64, u64)],
+) -> Result<Vec<(String, bool)>, String> {
+    let paths = state
+        .core
+        .paths(view_id, ranges, MAX_ITEMS)
+        .ok_or_else(|| "the results changed; try again".to_string())?;
+    if paths.is_empty() {
+        return Err("nothing is selected".into());
+    }
+    Ok(paths)
+}
+
+fn only_paths(items: Vec<(String, bool)>) -> Vec<String> {
+    items.into_iter().map(|(p, _)| p).collect()
+}
+
+/// Records an action for undo and returns its outcome.
+fn recorded(
+    state: &AppState,
+    result: Result<(actions::Outcome, Option<crate::fileops::Action>), String>,
+) -> Result<actions::Outcome, String> {
+    let (outcome, action) = result?;
+    if let Some(a) = action {
+        state.core.undo().push(a);
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+async fn selected_paths(
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+) -> Result<Vec<String>, String> {
+    selected(&state, view_id, &ranges).map(only_paths)
+}
+
+/// Ctrl+C and Ctrl+X: the files on the clipboard (ACT-005).
+#[tauri::command]
+async fn copy_files(
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+    cut: bool,
+) -> Result<usize, String> {
+    let paths = only_paths(selected(&state, view_id, &ranges)?);
+    let n = paths.len();
+    blocking(move || gf_winapp::shell::set_clipboard_files(&paths, cut)).await??;
+    Ok(n)
+}
+
+/// Ctrl+V: the clipboard's files into the selected folder, or the folder
+/// of the selected file (ACT-005).
+#[tauri::command]
+async fn paste_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    view_id: u64,
+    row: u64,
+) -> Result<actions::Outcome, String> {
+    let (path, folder) = selected(&state, view_id, &[(row, row)])?.remove(0);
+    let target = actions::paste_folder(&path, folder);
+    let hwnd = main_hwnd(&app);
+    let result = blocking(move || {
+        let (files, cut) =
+            gf_winapp::shell::clipboard_files().ok_or("the clipboard holds no files")?;
+        let op = if cut {
+            actions::Op::Move
+        } else {
+            actions::Op::Copy
+        };
+        let r = actions::transfer(&WinShell(hwnd), op, &files, &target);
+        if cut && r.is_ok() {
+            // A cut is pasted once, as in Explorer.
+            gf_winapp::shell::clear_clipboard();
+        }
+        r
+    })
+    .await?;
+    recorded(&state, result)
+}
+
+/// Delete and Shift+Delete (ACT-007).
+#[tauri::command]
+async fn delete_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+    permanent: bool,
+) -> Result<actions::Outcome, String> {
+    let paths = only_paths(selected(&state, view_id, &ranges)?);
+    let hwnd = main_hwnd(&app);
+    let result = blocking(move || actions::delete(&WinShell(hwnd), &paths, permanent)).await?;
+    recorded(&state, result)
+}
+
+/// F2: renames the selected items to `names`, one per item (ACT-008).
+#[tauri::command]
+async fn rename_items(
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+    names: Vec<String>,
+) -> Result<actions::Outcome, String> {
+    let paths = only_paths(selected(&state, view_id, &ranges)?);
+    if paths.len() != names.len() {
+        return Err("the selection changed; try again".into());
+    }
+    recorded(&state, actions::rename(&paths, &names))
+}
+
+/// The multi-file rename's preview (ACT-009, ACT-010).
+#[tauri::command]
+async fn rename_preview(
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+    rule: crate::fileops::RenameRule,
+) -> Result<Vec<crate::fileops::PlannedRename>, String> {
+    let paths = only_paths(selected(&state, view_id, &ranges)?);
+    actions::preview(&paths, &rule)
+}
+
+/// Runs the multi-file rename.
+#[tauri::command]
+async fn rename_many(
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+    rule: crate::fileops::RenameRule,
+) -> Result<actions::Outcome, String> {
+    let paths = only_paths(selected(&state, view_id, &ranges)?);
+    let plan = actions::preview(&paths, &rule)?;
+    let names: Vec<String> = plan.into_iter().map(|p| p.to).collect();
+    recorded(&state, actions::rename(&paths, &names))
+}
+
+/// Copy To and Move To (ACT-010): into `folder`, or a folder picked now.
+#[tauri::command]
+async fn transfer_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+    op: String,
+    folder: Option<String>,
+) -> Result<Option<actions::Outcome>, String> {
+    let paths = only_paths(selected(&state, view_id, &ranges)?);
+    let op = if op == "move" {
+        actions::Op::Move
+    } else {
+        actions::Op::Copy
+    };
+    let folder = match folder {
+        Some(f) => f,
+        None => {
+            let title = if op == actions::Op::Move {
+                "Move To"
+            } else {
+                "Copy To"
+            };
+            match on_main(&app, move |hwnd| gf_winapp::shell::pick_folder(hwnd, title))? {
+                Some(f) => f,
+                None => return Ok(None),
+            }
+        }
+    };
+    let hwnd = main_hwnd(&app);
+    let result = blocking(move || actions::transfer(&WinShell(hwnd), op, &paths, &folder)).await?;
+    recorded(&state, result).map(Some)
+}
+
+/// Alt+Enter (ACT-011).
+#[tauri::command]
+async fn show_properties(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+) -> Result<(), String> {
+    let paths = only_paths(selected(&state, view_id, &ranges)?);
+    on_main(&app, move |hwnd| {
+        gf_winapp::shell::show_properties(hwnd, &paths)
+    })?
+}
+
+/// The Explorer context menu (ACT-012) at the cursor, or at `x`, `y`
+/// (window client pixels, from the keyboard). Returns `rename` when the
+/// user chose Rename, which the list does itself.
+#[tauri::command]
+async fn shell_menu(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+    at: Option<(f64, f64)>,
+    extended: bool,
+    own: Vec<String>,
+) -> Result<String, String> {
+    let paths = only_paths(selected(&state, view_id, &ranges)?);
+    let point = match (at, app.get_webview_window(MAIN)) {
+        (Some((x, y)), Some(w)) => {
+            let scale = w.scale_factor().unwrap_or(1.0);
+            let origin = w.inner_position().map_err(|e| e.to_string())?;
+            Some((origin.x + (x * scale) as i32, origin.y + (y * scale) as i32))
+        }
+        _ => None,
+    };
+    let choice = on_main(&app, move |hwnd| {
+        gf_winapp::shell::context_menu(hwnd, &paths, point, extended, &own)
+    })??;
+    Ok(match choice {
+        gf_winapp::shell::MenuChoice::Own(verb) => verb,
+        _ => String::new(),
+    })
+}
+
+/// Drags the selected items out of the window (ACT-014).
+#[tauri::command]
+async fn drag_out(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+) -> Result<bool, String> {
+    let paths = only_paths(selected(&state, view_id, &ranges)?);
+    let (dropped, _moved) = on_main(&app, move |hwnd| gf_winapp::shell::drag_files(hwnd, &paths))??;
+    Ok(dropped)
+}
+
+/// Ctrl+Z (ACT-015): undoes the last file action.
+#[tauri::command]
+async fn undo_last(app: AppHandle, state: State<'_, AppState>) -> Result<actions::Outcome, String> {
+    let action = state.core.undo().pop().ok_or("there is nothing to undo")?;
+    let hwnd = main_hwnd(&app);
+    let a = action.clone();
+    let result = blocking(move || actions::undo(&WinShell(hwnd), &a)).await?;
+    if result.is_err() && !action.undoable() {
+        // Kept, so Undo History still lists it.
+        state.core.undo().push(action);
+    }
+    result
+}
+
+/// Edit > Undo History: what Undo would undo, newest first.
+#[tauri::command]
+async fn undo_list(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    Ok(state
+        .core
+        .undo()
+        .list()
+        .iter()
+        .map(crate::fileops::Action::label)
+        .collect())
+}
+
+/// Ctrl+S (ACT-018): the rows (or the selected rows) in a file chosen in
+/// the Save As dialog. Returns the path written, or `None` when cancelled.
+#[tauri::command]
+async fn export_results(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+    columns: Vec<String>,
+) -> Result<Option<String>, String> {
+    use gf_engine::efu::ExportFormat;
+    let chosen = on_main(&app, |hwnd| {
+        let types: Vec<(&str, &str)> = ExportFormat::ALL
+            .iter()
+            .map(|f| (f.description(), f.extension()))
+            .collect();
+        gf_winapp::shell::save_file(hwnd, "Export", "Results", &types)
+    })?;
+    let Some((path, index)) = chosen else {
+        return Ok(None);
+    };
+    let format = std::path::Path::new(&path)
+        .extension()
+        .and_then(|e| ExportFormat::from_extension(&e.to_string_lossy()))
+        .unwrap_or(ExportFormat::ALL[index.min(ExportFormat::ALL.len() - 1)]);
+    let file = std::fs::File::create(&path).map_err(|e| format!("{path}: {e}"))?;
+    state
+        .core
+        .export(view_id, &ranges, &columns, format, file)
+        .ok_or("the results changed; try again")?
+        .map_err(|e| format!("{path}: {e}"))?;
+    Ok(Some(path))
+}
+
+/// Opens the selected rows (Enter), or their folders (Ctrl+Enter), with the
+/// commands of the settings when set (ACT-001 to ACT-004).
+#[tauri::command]
+async fn open_rows(
+    state: State<'_, AppState>,
+    view_id: u64,
+    ranges: Vec<(u64, u64)>,
+    reveal: bool,
+) -> Result<usize, String> {
+    let items = selected(&state, view_id, &ranges)?;
+    let n = items.len();
+    let commands = {
+        let user = state.core.user();
+        let s = &user.settings;
+        (
+            s.get("open_file_command2"),
+            s.get("open_folder_command2"),
+            s.get("open_path_command2"),
+        )
+    };
+    for (i, (path, folder)) in items.into_iter().enumerate() {
+        let template = if reveal {
+            &commands.2
+        } else if folder {
+            &commands.1
+        } else {
+            &commands.0
+        };
+        if !reveal {
+            // Opening counts in the run history (HIST-006).
+            let mut row = None;
+            let mut seen = 0u64;
+            for &(a, b) in &ranges {
+                let len = b - a + 1;
+                if (i as u64) < seen + len {
+                    row = Some(a + i as u64 - seen);
+                    break;
+                }
+                seen += len;
+            }
+            if let Some(r) = row {
+                let _ = state.core.record_run(view_id, r);
+            }
+        }
+        match actions::command_line(template, &path) {
+            Some((program, args)) => {
+                use std::os::windows::process::CommandExt;
+                std::process::Command::new(&program)
+                    .raw_arg(&args)
+                    .spawn()
+                    .map_err(|e| format!("{program}: {e}"))?;
+            }
+            None if reveal => gf_winapp::reveal_in_explorer(&path),
+            None => gf_winapp::shell_open(&path),
+        }
+    }
+    Ok(n)
 }
 
 #[tauri::command]
@@ -454,6 +864,21 @@ pub fn run() {
             get_columns,
             find_row,
             selection_summary,
+            selected_paths,
+            copy_files,
+            paste_files,
+            delete_files,
+            rename_items,
+            rename_preview,
+            rename_many,
+            transfer_files,
+            show_properties,
+            shell_menu,
+            drag_out,
+            undo_last,
+            undo_list,
+            export_results,
+            open_rows,
             get_lists,
             set_filters,
             set_bookmarks,

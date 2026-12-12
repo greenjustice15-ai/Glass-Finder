@@ -493,6 +493,8 @@ pub struct Core {
     saved_generation: AtomicU64,
     /// Filters, macros, bookmarks, histories and settings (M3.3).
     user: Mutex<UserData>,
+    /// File actions that can be undone (M3.5).
+    undo: Mutex<crate::fileops::UndoHistory>,
 }
 
 impl std::fmt::Debug for dyn VolumeSource {
@@ -525,6 +527,11 @@ impl Core {
     pub fn with_user_data(self, user: UserData) -> Self {
         *lock(&self.user) = user;
         self
+    }
+
+    /// The undo history of file actions (locked).
+    pub fn undo(&self) -> std::sync::MutexGuard<'_, crate::fileops::UndoHistory> {
+        lock(&self.undo)
     }
 
     /// The user's lists and settings (locked).
@@ -748,6 +755,81 @@ impl Core {
                 })
             })
             .map(|r| r as u64)
+    }
+
+    /// Full paths of rows `ranges` (inclusive) of view `view_id`, at most
+    /// `max`, with whether each is a folder. `None` for a stale view.
+    pub fn paths(
+        &self,
+        view_id: u64,
+        ranges: &[(u64, u64)],
+        max: usize,
+    ) -> Option<Vec<(String, bool)>> {
+        let v = self.view().filter(|v| v.id == view_id)?;
+        let store = &v.index.store;
+        let mut out = Vec::new();
+        for &(a, b) in ranges {
+            for row in a..=b {
+                if out.len() >= max {
+                    return Some(out);
+                }
+                let Some(id) = v.results.id_at(row as usize) else {
+                    break;
+                };
+                let mut path = store.full_path(id);
+                if store.is_root(id) && path.ends_with(':') {
+                    path.push('\\');
+                }
+                out.push((path, store.is_folder(id)));
+            }
+        }
+        Some(out)
+    }
+
+    /// Writes rows `ranges` of view `view_id` (every row when empty) in
+    /// `format` with `columns` (ACT-018). `None` for a stale view.
+    pub fn export(
+        &self,
+        view_id: u64,
+        ranges: &[(u64, u64)],
+        columns: &[String],
+        format: gf_engine::efu::ExportFormat,
+        out: impl std::io::Write,
+    ) -> Option<std::io::Result<()>> {
+        let v = self.view().filter(|v| v.id == view_id)?;
+        let store = &v.index.store;
+        let n = v.results.len() as u64;
+        let all = [(0, n.saturating_sub(1))];
+        let ranges = if ranges.is_empty() && n > 0 {
+            &all[..]
+        } else {
+            ranges
+        };
+        let rows = ranges
+            .iter()
+            .flat_map(|&(a, b)| a..=b.min(n.saturating_sub(1)))
+            .filter_map(|row| v.results.id_at(row as usize));
+        let runs = {
+            let mut user = lock(&self.user);
+            (!user.run_history.is_empty()).then(|| RunValues(user.run_entries(store)))
+        };
+        let props = columns::property_ids(columns);
+        let heads: Vec<gf_engine::efu::ExportColumn> = props
+            .iter()
+            .map(|&p| gf_engine::efu::ExportColumn {
+                title: columns::title_of(gf_engine::props::info(p).name),
+                kind: gf_engine::props::info(p).kind,
+            })
+            .collect();
+        let mut made = lock(&v.columns);
+        Some(gf_engine::efu::export(
+            store,
+            rows,
+            format,
+            &heads,
+            |id| made.values(store, id, &props, runs.as_ref()),
+            out,
+        ))
     }
 
     /// Counts and sizes of rows `ranges` (inclusive) of view `view_id`, or of

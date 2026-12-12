@@ -10,6 +10,8 @@ import {
   type AppInfo,
   type Bookmark,
   type ColumnInfo,
+  type Outcome,
+  type Ranges,
   type IndexStatus,
   type Lists,
   type MatchFlags,
@@ -77,7 +79,9 @@ export type Dialog =
   | { kind: "setRunCount"; row: number; count: number }
   | { kind: "historyOptions" }
   | { kind: "addColumns" }
-  | { kind: "keyboard" };
+  | { kind: "keyboard" }
+  | { kind: "rename" }
+  | { kind: "undoHistory" };
 
 export interface UiState {
   request: SearchRequest;
@@ -109,6 +113,10 @@ export interface UiState {
   /** The last 200 of those, for the median and p95. */
   latencies: number[];
   menu: MenuState | null;
+  /** The row being renamed in place (F2), if any. */
+  renaming: number | null;
+  /** What Edit > Undo would undo, newest first. */
+  undoLabels: string[];
   message: string | null;
   lists: Lists;
   settings: Record<string, string>;
@@ -172,6 +180,8 @@ export const useUi = create<UiState>(() => ({
   suggestions: null,
   focusList: 0,
   focusSearch: 0,
+  renaming: null,
+  undoLabels: [],
 }));
 
 export const rowCache = new RowCache(
@@ -490,11 +500,157 @@ export const actions = {
     actions.select(top ?? 0);
     useUi.setState((x) => ({ focusList: x.focusList + 1 }));
   },
+  /** The selected rows, or the focused row when nothing is selected. */
+  ranges(): Ranges {
+    const s = useUi.getState();
+    if (s.selection.ranges.length > 0) return s.selection.ranges.map(([a, b]) => [a, b] as [number, number]);
+    const row = actions.target();
+    return row >= 0 && row < s.count ? [[row, row]] : [];
+  },
+  /** Runs a file action and shows what it did. */
+  async fileAction(run: () => Promise<Outcome | null>): Promise<void> {
+    try {
+      const out = await run();
+      if (!out) return;
+      const failed = out.failed.length > 0 ? ` (${out.failed.length} failed: ${out.failed[0]![1]})` : "";
+      useUi.setState({ message: `${out.message}${out.finished ? "" : " (cancelled)"}${failed}` });
+      void actions.refreshUndo();
+    } catch (e) {
+      useUi.setState({ message: String(e) });
+    }
+  },
+  /** Enter and Ctrl+Enter on the selection (ACT-001, ACT-002), with the
+   * warning for many items (ACT-019). */
+  async openSelection(reveal: boolean): Promise<void> {
+    const ranges = actions.ranges();
+    const n = Sel.count({ ranges, anchor: -1, focus: -1 });
+    const threshold = Number(useUi.getState().settings["open_many_files_warning_threshold"] ?? 32);
+    if (n === 0) return;
+    if (n === 1) return actions.open(ranges[0]![0], reveal);
+    if (threshold > 0 && n > threshold && !window.confirm(`Open ${n} items?`)) return;
+    const { viewId, request } = useUi.getState();
+    try {
+      await api.openRows(viewId, ranges, reveal);
+      if (useUi.getState().settings["close_on_execute"] === "1") void api.hideWindow();
+      void api.recordSearch(request.text);
+    } catch (e) {
+      useUi.setState({ message: String(e) });
+    }
+  },
+  /** Ctrl+C and Ctrl+X (ACT-005). */
+  async copyFiles(cut: boolean): Promise<void> {
+    const ranges = actions.ranges();
+    if (ranges.length === 0) return;
+    try {
+      const n = await api.copyFiles(useUi.getState().viewId, ranges, cut);
+      useUi.setState({ message: `${cut ? "Cut" : "Copied"} ${n === 1 ? "1 item" : `${n} items`}` });
+    } catch (e) {
+      useUi.setState({ message: String(e) });
+    }
+  },
+  /** Ctrl+V (ACT-005). */
+  pasteFiles(): Promise<void> {
+    const row = actions.target();
+    if (row < 0) return Promise.resolve();
+    return actions.fileAction(() => api.pasteFiles(useUi.getState().viewId, row));
+  },
+  /** Delete and Shift+Delete (ACT-007); the shell asks to confirm. */
+  deleteFiles(permanent: boolean): Promise<void> {
+    const ranges = actions.ranges();
+    if (ranges.length === 0) return Promise.resolve();
+    return actions.fileAction(() => api.deleteFiles(useUi.getState().viewId, ranges, permanent));
+  },
+  /** F2 (ACT-008): one row is renamed in place, several in the Advanced
+   * Rename dialog (ACT-009). */
+  startRename(): void {
+    const ranges = actions.ranges();
+    const n = Sel.count({ ranges, anchor: -1, focus: -1 });
+    if (n === 0) return;
+    if (n > 1) return actions.openDialog({ kind: "rename" });
+    useUi.setState({ renaming: ranges[0]![0], menu: null });
+  },
+  cancelRename(): void {
+    useUi.setState((s) => ({ renaming: null, focusList: s.focusList + 1 }));
+  },
+  async commitRename(name: string): Promise<void> {
+    const row = useUi.getState().renaming;
+    useUi.setState((s) => ({ renaming: null, focusList: s.focusList + 1 }));
+    if (row === null || name === rowCache.get(row)?.name) return;
+    await actions.fileAction(() => api.renameItems(useUi.getState().viewId, [[row, row]], [name]));
+  },
+  /** Copy To and Move To (ACT-010). */
+  transfer(op: "copy" | "move"): Promise<void> {
+    const ranges = actions.ranges();
+    if (ranges.length === 0) return Promise.resolve();
+    return actions.fileAction(() => api.transferFiles(useUi.getState().viewId, ranges, op, null));
+  },
+  /** Alt+Enter (ACT-011). */
+  async properties(): Promise<void> {
+    const ranges = actions.ranges();
+    if (ranges.length === 0) return;
+    try {
+      await api.showProperties(useUi.getState().viewId, ranges);
+    } catch (e) {
+      useUi.setState({ message: String(e) });
+    }
+  },
+  /** The Explorer context menu with Glass Finder's items on top (ACT-012,
+   * ACT-013); Glass Finder's own menu when the shell's cannot be shown. */
+  async shellMenu(row: number, at: [number, number] | null, extended: boolean): Promise<void> {
+    const { viewId } = useUi.getState();
+    const own: [string, () => void][] = [
+      ["Open Path", () => void actions.open(row, true)],
+      ["Copy Full Path", () => void actions.copyPath(row)],
+      ["Copy Name", () => void actions.copyName(row)],
+      ["Set Run Count...", () => actions.openDialog({ kind: "setRunCount", row, count: rowCache.get(row)?.runCount ?? 0 })],
+    ];
+    try {
+      const choice = await api.shellMenu(viewId, actions.ranges(), at, extended, own.map(([l]) => l));
+      if (choice === "rename") actions.startRename();
+      else if (choice.startsWith("item:")) own[Number(choice.slice(5))]?.[1]();
+    } catch {
+      const rect = at ?? [window.innerWidth / 2, window.innerHeight / 2];
+      actions.openMenu({ x: rect[0], y: rect[1], row });
+    }
+  },
+  /** Drags the selection out of the window (ACT-014). */
+  async dragOut(): Promise<void> {
+    const ranges = actions.ranges();
+    if (ranges.length === 0) return;
+    try {
+      await api.dragOut(useUi.getState().viewId, ranges);
+    } catch (e) {
+      useUi.setState({ message: String(e) });
+    }
+  },
+  /** Ctrl+Z (ACT-015). */
+  undo(): Promise<void> {
+    return actions.fileAction(() => api.undoLast());
+  },
+  async refreshUndo(): Promise<void> {
+    try {
+      useUi.setState({ undoLabels: await api.undoList() });
+    } catch {
+      // Keeps the old list.
+    }
+  },
+  /** Ctrl+S (ACT-018): every row, or the selection when `selection`. */
+  async exportResults(selection: boolean): Promise<void> {
+    const s = useUi.getState();
+    const ranges = selection ? actions.ranges() : [];
+    try {
+      const path = await api.exportResults(s.viewId, ranges, s.columns.map((c) => c.name));
+      if (path) useUi.setState({ message: `Exported to ${path}` });
+    } catch (e) {
+      useUi.setState({ message: String(e) });
+    }
+  },
   async open(row: number, reveal: boolean): Promise<void> {
     const { viewId, request } = useUi.getState();
     if (row < 0) return;
     try {
       await api.openResult(viewId, row, reveal);
+      if (useUi.getState().settings["close_on_execute"] === "1") void api.hideWindow();
       // An action on a result records the search (HIST-001).
       void api.recordSearch(request.text);
       rowCache.reset(viewId, useUi.getState().count, true);
@@ -507,7 +663,10 @@ export const actions = {
     const { viewId } = useUi.getState();
     if (row < 0) return;
     try {
-      const path = await api.fullPath(viewId, row);
+      const ranges = useUi.getState().selection.ranges;
+      const many = ranges.length > 0 && Sel.contains(useUi.getState().selection, row) ? await api.selectedPaths(viewId, ranges) : [await api.fullPath(viewId, row)];
+      const quote = useUi.getState().settings["double_quote_copy_as_path"] === "1";
+      const path = many.map((p) => (quote ? `"${p}"` : p)).join("\r\n");
       await navigator.clipboard.writeText(path);
       useUi.setState({ message: `Copied ${path}` });
     } catch (e) {

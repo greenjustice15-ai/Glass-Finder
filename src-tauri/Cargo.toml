@@ -23,10 +23,12 @@ custom-protocol = ["tauri/custom-protocol"]
 [dependencies]
 gf-engine.workspace = true
 gf-winapp.workspace = true
+regex.workspace = true
 serde.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tauri.workspace = true
+gf-winapp = { workspace = true, features = ["shell"] }
 tauri-plugin-global-shortcut.workspace = true
 tauri-plugin-single-instance.workspace = true
 gf-service.workspace = true

@@ -195,7 +195,7 @@ pub(super) fn days_from_civil(y: i64, m: u8, d: u8) -> i64 {
 }
 
 /// The date of a day number from [`days_from_civil`].
-pub(super) fn civil_from_days(z: i64) -> (i64, u8, u8) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, u8, u8) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

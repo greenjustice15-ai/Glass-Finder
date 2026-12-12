@@ -28,6 +28,7 @@
 
 mod attr;
 mod date;
+pub(crate) use date::civil_from_days;
 mod duration;
 mod ext;
 mod parts;

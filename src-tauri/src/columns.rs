@@ -94,7 +94,7 @@ pub struct RowColumns {
 }
 
 impl RowColumns {
-    /// The values of `names` for `entry`, in order.
+    /// The values of `names` for `entry`, in order, as the UI shows them.
     pub fn cells(
         &mut self,
         store: &Store,
@@ -102,23 +102,35 @@ impl RowColumns {
         names: &[PropertyId],
         runs: Option<&RunValues>,
     ) -> Vec<Cell> {
+        self.values(store, entry, names, runs)
+            .into_iter()
+            .zip(names)
+            .map(|(v, &p)| cell(p, v))
+            .collect()
+    }
+
+    /// The raw values of `names` for `entry`, in order (dates as FILETIME).
+    pub fn values(
+        &mut self,
+        store: &Store,
+        entry: EntryId,
+        names: &[PropertyId],
+        runs: Option<&RunValues>,
+    ) -> Vec<props::Value> {
         names
             .iter()
-            .map(|&p| {
-                let value = match runs.filter(|r| r.has(p)) {
-                    Some(r) => r.value(p, entry),
-                    None if p == ids::RUN_COUNT || p == ids::DATE_RUN => props::Value::Unknown,
-                    None => {
-                        let column = self.made.entry(p).or_insert_with(|| {
-                            Arc::new(
-                                props::Column::new(store, p, &CancelToken::never())
-                                    .expect("a token that is never cancelled"),
-                            )
-                        });
-                        column.value(store, entry)
-                    }
-                };
-                cell(p, value)
+            .map(|&p| match runs.filter(|r| r.has(p)) {
+                Some(r) => r.value(p, entry),
+                None if p == ids::RUN_COUNT || p == ids::DATE_RUN => props::Value::Unknown,
+                None => {
+                    let column = self.made.entry(p).or_insert_with(|| {
+                        Arc::new(
+                            props::Column::new(store, p, &CancelToken::never())
+                                .expect("a token that is never cancelled"),
+                        )
+                    });
+                    column.value(store, entry)
+                }
             })
             .collect()
     }
@@ -223,7 +235,7 @@ pub fn all_columns() -> Vec<ColumnInfo> {
 }
 
 /// `date-created` → `Date Created`.
-fn title_of(name: &str) -> String {
+pub fn title_of(name: &str) -> String {
     name.split('-')
         .map(|w| {
             let mut c = w.chars();
@@ -357,5 +369,22 @@ mod tests {
         );
         assert_eq!(core.find_row(r.view_id, "a", 2), Some(0));
         assert_eq!(core.find_row(r.view_id, "zz", 0), None);
+        // Export of the rows with the shown columns (ACT-018).
+        let mut csv = Vec::new();
+        core.export(
+            r.view_id,
+            &[(0, 0)],
+            &["name".into(), "size".into()],
+            gf_engine::efu::ExportFormat::Csv,
+            &mut csv,
+        )
+        .unwrap()
+        .unwrap();
+        let csv = String::from_utf8(csv).unwrap();
+        assert!(csv.starts_with("\u{feff}Name,Size\r\n"), "{csv}");
+        assert_eq!(csv.lines().count(), 2, "{csv}");
+        let paths = core.paths(r.view_id, &[(0, 2)], 2).unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(!paths[0].1);
     }
 }

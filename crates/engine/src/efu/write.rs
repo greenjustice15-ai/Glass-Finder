@@ -25,6 +25,24 @@ use std::io::{self, Write};
 /// reader recreates them from the paths below). Unpaired surrogates, which
 /// UTF-8 cannot hold, are written as U+FFFD.
 pub fn write_efu<W: Write>(store: &Store, out: W) -> io::Result<()> {
+    write_efu_entries(
+        store,
+        store.iter().filter(|&id| !store.is_reconstructed(id)),
+        out,
+    )
+}
+
+/// Writes `entries` of a store as an EFU file list, in the given order, in
+/// the format of [`write_efu`] (an export of results, ACT-018).
+///
+/// # Errors
+///
+/// The writer's errors.
+pub fn write_efu_entries<W: Write>(
+    store: &Store,
+    entries: impl Iterator<Item = EntryId>,
+    out: W,
+) -> io::Result<()> {
     let config = store.config();
     let mut w = io::BufWriter::with_capacity(1 << 20, out);
     let mut header = String::from("Filename");
@@ -47,10 +65,7 @@ pub fn write_efu<W: Write>(store: &Store, out: W) -> io::Result<()> {
     let mut line = Vec::with_capacity(512);
     let mut parent_path = Vec::with_capacity(512);
     let mut cached_parent: Option<EntryId> = None;
-    for id in store.iter() {
-        if store.is_reconstructed(id) {
-            continue;
-        }
+    for id in entries {
         let is_folder = store.is_folder(id);
         let meta = store.meta(id);
         line.clear();

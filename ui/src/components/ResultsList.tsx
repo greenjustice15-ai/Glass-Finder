@@ -156,6 +156,65 @@ function Highlighted({ text, ranges }: { text: string; ranges: [number, number][
   );
 }
 
+/** Starts dragging the selection out once the pressed mouse moves 5
+ * pixels (ACT-014); `click` runs when it is released without moving. */
+function watchDrag(x: number, y: number, click: () => void): void {
+  const move = (m: MouseEvent) => {
+    if ((m.buttons & 1) === 0) return done();
+    if (Math.abs(m.clientX - x) + Math.abs(m.clientY - y) < 5) return;
+    done();
+    void actions.dragOut();
+  };
+  const up = () => {
+    done();
+    click();
+  };
+  const done = () => {
+    window.removeEventListener("mousemove", move);
+    window.removeEventListener("mouseup", up);
+  };
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", up);
+}
+
+/** The name being edited in place (F2): Enter renames, Escape cancels;
+ * only the name without its extension is selected at first
+ * (`rename_select_filepart_only`, ACT-008). */
+function RenameBox({ name, folder }: { name: string; folder: boolean }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    const dot = name.lastIndexOf(".");
+    const stemOnly = useUi.getState().settings["rename_select_filepart_only"] !== "0";
+    el.setSelectionRange(0, stemOnly && !folder && dot > 0 ? dot : name.length);
+  }, [name, folder]);
+  const finish = (commit: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    if (commit) void actions.commitRename(ref.current?.value ?? name);
+    else actions.cancelRename();
+  };
+  return (
+    <input
+      ref={ref}
+      defaultValue={name}
+      aria-label="New name"
+      className="min-w-0 flex-1 border border-blue-500 bg-white px-1 text-neutral-900 outline-none dark:bg-neutral-900 dark:text-neutral-100"
+      onMouseDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") finish(true);
+        else if (e.key === "Escape") finish(false);
+      }}
+      onBlur={() => finish(true)}
+    />
+  );
+}
+
 function ResultRow({
   row,
   index,
@@ -173,6 +232,7 @@ function ResultRow({
   const info = useUi((s) => s.columnInfo);
   const display = useUi((s) => s.display);
   const values = valueColumns(columns);
+  const renaming = useUi((s) => s.renaming === index);
   return (
     <div
       role="row"
@@ -185,9 +245,18 @@ function ResultRow({
       } ${focused ? "outline outline-1 -outline-offset-1 outline-blue-400" : ""}`}
       style={{ top, height: ROW_HEIGHT, gridTemplateColumns: template(columns), minWidth: totalWidth(columns) }}
       onMouseDown={(e) => {
+        if (renaming) return;
         if (e.button === 0) {
           const ctrl = e.ctrlKey || e.metaKey;
-          actions.select(index, false, e.shiftKey ? (ctrl ? "extendKeep" : "extend") : ctrl ? "toggle" : "single");
+          const inSelection = Sel.contains(useUi.getState().selection, index);
+          // A press on a selected row keeps the selection, so it can be
+          // dragged out (ACT-014); a click without moving selects the row.
+          if (!(inSelection && !ctrl && !e.shiftKey)) {
+            actions.select(index, false, e.shiftKey ? (ctrl ? "extendKeep" : "extend") : ctrl ? "toggle" : "single");
+          }
+          watchDrag(e.clientX, e.clientY, () => {
+            if (inSelection && !ctrl && !e.shiftKey) actions.select(index, false);
+          });
         } else if (e.button === 2 && !Sel.contains(useUi.getState().selection, index)) {
           actions.select(index, false);
         }
@@ -199,7 +268,8 @@ function ResultRow({
       }}
       onContextMenu={(e) => {
         e.preventDefault();
-        actions.openMenu({ x: e.clientX, y: e.clientY, row: index });
+        if (useUi.getState().settings["allow_context_menu"] === "0") actions.openMenu({ x: e.clientX, y: e.clientY, row: index });
+        else void actions.shellMenu(index, null, e.shiftKey);
       }}
     >
       {row ? (
@@ -209,9 +279,13 @@ function ResultRow({
             return (
               <div key={c.name} data-column="name" className="flex min-w-0 items-center gap-1.5 px-2">
                 {row.folder ? <FolderIcon /> : <FileIcon />}
-                <span className="truncate" title={row.name}>
-                  <Highlighted text={row.name} ranges={row.nameHighlights} />
-                </span>
+                {renaming ? (
+                  <RenameBox name={row.name} folder={row.folder} />
+                ) : (
+                  <span className="truncate" title={row.name}>
+                    <Highlighted text={row.name} ranges={row.nameHighlights} />
+                  </span>
+                )}
               </div>
             );
           }

@@ -45,6 +45,15 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("show_size_in_statusbar", "1"),
     ("include_selected_folder_size_in_statusbar", "0"),
     ("keyboard_shortcuts", ""),
+    // File actions (M3.5).
+    ("close_on_execute", "0"),
+    ("double_quote_copy_as_path", "0"),
+    ("rename_select_filepart_only", "1"),
+    ("open_many_files_warning_threshold", "32"),
+    ("allow_context_menu", "1"),
+    ("open_file_command2", ""),
+    ("open_folder_command2", ""),
+    ("open_path_command2", ""),
 ];
 
 /// An INI file's values.

@@ -13,6 +13,11 @@
 //! Windows-only behaviour in a crate that builds everywhere: elsewhere the
 //! functions do nothing.
 
+pub mod dropfiles;
+#[cfg(all(windows, feature = "shell"))]
+#[allow(unsafe_code, reason = "Win32 and COM FFI")]
+pub mod shell;
+
 /// The title of Glass Finder's message boxes.
 pub const TITLE: &str = "Glass Finder";
 

@@ -8,6 +8,8 @@ import {
   type Bookmark,
   type Filter,
   type MatchFlags,
+  type PlannedRename,
+  type RenameRule,
   type RunHistoryItem,
   type SearchHistoryItem,
   type SortKey,
@@ -670,6 +672,203 @@ function KeyboardShortcuts() {
   );
 }
 
+type RenameMode = RenameRule["mode"];
+
+/** Advanced Rename (ACT-009, ACT-010): a rule for the selected items with
+ * a preview of every new name and its problem. */
+function AdvancedRename() {
+  const viewId = useUi((s) => s.viewId);
+  const [ranges] = useState(() => actions.ranges());
+  const [mode, setMode] = useState<RenameMode>("format");
+  const [a, setA] = useState("*");
+  const [b, setB] = useState("%1");
+  const [matchCase, setMatchCase] = useState(false);
+  const [textCase, setTextCase] = useState<"upper" | "lower" | "title">("title");
+  const [num, setNum] = useState({ start: "1", step: "1", digits: "2", keepExtension: true });
+  const [list, setList] = useState<string | null>(null);
+  const [preview, setPreview] = useState<PlannedRename[]>([]);
+  const [error, setError] = useState("");
+
+  const rule = (): RenameRule => {
+    switch (mode) {
+      case "format":
+        return { mode, old: a, new: b };
+      case "replace":
+        return { mode, find: a, replace: b, matchCase };
+      case "regex":
+        return { mode, pattern: a, replace: b, matchCase };
+      case "case":
+        return { mode, case: textCase };
+      case "number":
+        return {
+          mode,
+          before: a,
+          after: b,
+          start: Number(num.start) || 0,
+          step: Number(num.step) || 1,
+          digits: Math.min(12, Number(num.digits) || 1),
+          keepExtension: num.keepExtension,
+        };
+      case "list":
+        return { mode, names: (list ?? "").split("\n") };
+    }
+  };
+
+  // The names as they are, for Edit All Names.
+  useEffect(() => {
+    void api.renamePreview(viewId, ranges, { mode: "case", case: "title" }).then(
+      (p) => setList((l) => l ?? p.map((x) => x.from.slice(x.from.lastIndexOf("\\") + 1)).join("\n")),
+      () => {},
+    );
+  }, [viewId, ranges]);
+
+  const key = JSON.stringify([mode, a, b, matchCase, textCase, num, mode === "list" ? list : ""]);
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      api.renamePreview(viewId, ranges, rule()).then(
+        (p) => {
+          setPreview(p);
+          setError("");
+        },
+        (e: unknown) => setError(String(e)),
+      );
+    }, 120);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, viewId, ranges]);
+
+  const problems = preview.filter((p) => p.problem).length;
+  const ok = () => {
+    if (problems > 0 || error) return;
+    actions.openDialog(null);
+    void actions.fileAction(() => api.renameMany(viewId, ranges, rule()));
+  };
+  const labels: Record<RenameMode, [string, string]> = {
+    format: ["Old format (* and ? capture)", "New format (%1 to %9 put them back)"],
+    replace: ["Find", "Replace with"],
+    regex: ["Regular expression", "Replace with ($1, ${name})"],
+    case: ["", ""],
+    number: ["Before the number", "After the number"],
+    list: ["", ""],
+  };
+  return (
+    <Dialog
+      title={`Advanced Rename (${preview.length} items)`}
+      width={720}
+      footer={
+        <Button primary onClick={ok} disabled={problems > 0 || error !== ""}>
+          Rename
+        </Button>
+      }
+    >
+      <div className="flex flex-col gap-2">
+        <Select<RenameMode>
+          label="Mode"
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: "format", label: "Old and new format" },
+            { value: "replace", label: "Find and replace" },
+            { value: "regex", label: "Regular expression" },
+            { value: "case", label: "Change case" },
+            { value: "number", label: "Number" },
+            { value: "list", label: "Edit all names" },
+          ]}
+        />
+        {(mode === "format" || mode === "replace" || mode === "regex" || mode === "number") && (
+          <div className="grid grid-cols-2 gap-2">
+            <Field label={labels[mode][0]} value={a} onChange={setA} />
+            <Field label={labels[mode][1]} value={b} onChange={setB} />
+          </div>
+        )}
+        {(mode === "replace" || mode === "regex") && <Check label="Match case" checked={matchCase} onChange={setMatchCase} />}
+        {mode === "case" && (
+          <Select<"upper" | "lower" | "title">
+            label="Case"
+            value={textCase}
+            onChange={setTextCase}
+            options={[
+              { value: "title", label: "Title Case" },
+              { value: "upper", label: "UPPER CASE" },
+              { value: "lower", label: "lower case" },
+            ]}
+          />
+        )}
+        {mode === "number" && (
+          <div className="grid grid-cols-4 items-end gap-2">
+            <Field label="Start" value={num.start} onChange={(v) => setNum({ ...num, start: v })} />
+            <Field label="Step" value={num.step} onChange={(v) => setNum({ ...num, step: v })} />
+            <Field label="Digits" value={num.digits} onChange={(v) => setNum({ ...num, digits: v })} />
+            <Check label="Keep extension" checked={num.keepExtension} onChange={(v) => setNum({ ...num, keepExtension: v })} />
+          </div>
+        )}
+        {mode === "list" && (
+          <textarea
+            aria-label="New names, one per line"
+            className="h-40 rounded border border-neutral-300 bg-white p-1 font-mono text-xs dark:border-neutral-600 dark:bg-neutral-900"
+            value={list ?? ""}
+            onChange={(e) => setList(e.target.value)}
+          />
+        )}
+        {error && <div className="text-xs text-red-600">{error}</div>}
+        <div className="h-56 overflow-auto rounded border border-neutral-300 bg-white text-xs dark:border-neutral-600 dark:bg-neutral-900">
+          <table className="w-full">
+            <thead className="sticky top-0 bg-neutral-100 dark:bg-neutral-800">
+              <tr>
+                <th className="px-2 text-left">Old name</th>
+                <th className="px-2 text-left">New name</th>
+              </tr>
+            </thead>
+            <tbody>
+              {preview.map((p) => (
+                <tr key={p.from} className={p.problem ? "text-red-600" : ""} title={p.problem ?? p.from}>
+                  <td className="truncate px-2">{p.from.slice(p.from.lastIndexOf("\\") + 1)}</td>
+                  <td className="truncate px-2">
+                    {p.to}
+                    {p.problem ? ` (${p.problem})` : ""}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+/** Edit > Undo History (ACT-015). */
+function UndoHistory() {
+  const labels = useUi((s) => s.undoLabels);
+  useEffect(() => {
+    void actions.refreshUndo();
+  }, []);
+  return (
+    <Dialog
+      title="Undo History"
+      width={420}
+      footer={
+        <Button primary onClick={() => void actions.undo()} disabled={labels.length === 0}>
+          Undo
+        </Button>
+      }
+    >
+      {labels.length === 0 ? (
+        <span>Nothing to undo.</span>
+      ) : (
+        <ol className="flex flex-col gap-0.5">
+          {labels.map((l, i) => (
+            <li key={i} className={i === 0 ? "font-semibold" : "opacity-70"}>
+              {l}
+            </li>
+          ))}
+        </ol>
+      )}
+      <p className="mt-2 text-xs opacity-70">Undo works newest first. Items moved to the Recycle Bin are restored from the Recycle Bin.</p>
+    </Dialog>
+  );
+}
+
 /** The open dialog, if any. */
 export function Dialogs() {
   const dialog = useUi((s) => s.dialog);
@@ -695,5 +894,9 @@ export function Dialogs() {
       return <AddColumns />;
     case "keyboard":
       return <KeyboardShortcuts />;
+    case "rename":
+      return <AdvancedRename />;
+    case "undoHistory":
+      return <UndoHistory />;
   }
 }
